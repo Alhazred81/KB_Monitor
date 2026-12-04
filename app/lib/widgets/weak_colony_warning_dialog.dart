@@ -666,3 +666,85 @@ Future<bool> showFunctionChangeTowerMismatchDialog({
   }
   return false;
 }
+
+/// 8. FIGYELMEZTETÉS: PROPOLISZHÁLÓ ÉS MÉZTÉR / TETŐETETŐ ÖSSZEFÉRHETETLENSÉGE!
+Future<bool> showPropolisConflictDialog({
+  required BuildContext context,
+  required HiveData hive,
+  required String conflictType,
+  VoidCallback? onConfirm,
+}) async {
+  String title;
+  String badgeText;
+  String primaryMessage;
+  String biologicalExplanation;
+  String confirmationQuestion;
+
+  if (conflictType == 'adding_propolis_with_honey_and_feeder') {
+    title = 'Propoliszháló felhelyezése';
+    badgeText = 'Méztéri fiók ÉS Tetőetető van a kaptáron!';
+    primaryMessage =
+        'Propoliszháló felhelyezése előtt a méztéri fiókokat és a tetőetetőt is javasolt levenni!';
+    biologicalExplanation =
+        '• A méztéri fiókok elvonják a méheket a felső propoliszrács beépítésétől.\n'
+        '• A tetőetető / szirupetetés hatására a méhek viasztermelésbe kezdenek, és tiszta propolisz helyett viasszal keverve építik be a propoliszhálót!\n\n'
+        'Ha megerősíted, a propoliszháló felkerül és a család feladata automatikusan Propoliszgyűjtésre áll át.';
+    confirmationQuestion =
+        'Biztosan felrakod a propoliszhálót méztér és etető mellett is?';
+  } else if (conflictType == 'adding_propolis_with_honey') {
+    title = 'Propoliszháló felhelyezése';
+    badgeText = 'Méztéri fiók van a kaptáron!';
+    primaryMessage =
+        'Fennlévő méztéri fiók mellett a propoliszháló hatékonysága erősen romlik!';
+    biologicalExplanation =
+        'A nagy méztéri légtér lehűti a kaptár felső részét és elvonja a gyűjtő- és építőméheket a propoliszháló beragasztásától.\n\n'
+        'Ha megerősíted, a propoliszháló felkerül és a család feladata automatikusan Propoliszgyűjtésre áll át.';
+    confirmationQuestion = 'Biztosan felrakod a propoliszhálót a méztér fölé?';
+  } else if (conflictType == 'adding_propolis_with_feeder') {
+    title = 'Propoliszháló felhelyezése';
+    badgeText = 'Tetőetető / aktív etetés van a kaptáron!';
+    primaryMessage =
+        'Tetőetető és szirupetetés mellett a méhek viasszal szennyezik a propoliszhálót!';
+    biologicalExplanation =
+        'Szirupetetés hatására beindul a viaszmirigyek működése: a méhek tiszta propolisz helyett viasszal tömik be a háló réseit, ami rontja a propolisz minőségét.\n\n'
+        'Ha megerősíted, a propoliszháló felkerül és a család feladata automatikusan Propoliszgyűjtésre áll át.';
+    confirmationQuestion = 'Biztosan felrakod a propoliszhálót etető mellett is?';
+  } else if (conflictType == 'adding_honey_with_propolis') {
+    title = 'Méztér felhelyezése';
+    badgeText = 'Propoliszháló van a kaptáron!';
+    primaryMessage =
+        'Propoliszhálós családon nem javasolt méztéri fiókot felhelyezni!';
+    biologicalExplanation =
+        'A család jelenleg propoliszhálóval dolgozik. A méztéri fiók elvonja a méheket a propoliszgyűjtéstől.';
+    confirmationQuestion = 'Felhelyezed így is a méztéri fiókot?';
+  } else {
+    title = 'Tetőetető felhelyezése';
+    badgeText = 'Propoliszháló van a kaptáron!';
+    primaryMessage =
+        'Propoliszháló mellett a tetőetető rontja a gyűjtött propolisz tisztaságát!';
+    biologicalExplanation =
+        'A szirupetetés viaszépítésre serkenti a méheket, így viaszt kevernek a propoliszhálóba.';
+    confirmationQuestion = 'Felhelyezed így is a tetőetetőt?';
+  }
+
+  final result = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => _LargeBeekeepingWarningDialog(
+      title: title,
+      badgeText: badgeText,
+      primaryMessage: primaryMessage,
+      biologicalExplanation: biologicalExplanation,
+      targetHiveInfo: 'Kaptár: ${hive.name} (${hive.id})',
+      badgeColor: const Color(0xFFF59E0B),
+      confirmationQuestion: confirmationQuestion,
+      confirmButtonLabel: 'FELRAKÁS ÍGY IS',
+    ),
+  );
+
+  if (result == true) {
+    onConfirm?.call();
+    return true;
+  }
+  return false;
+}

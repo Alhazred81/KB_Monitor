@@ -187,20 +187,25 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
         stream: _sharedOneSecondTicker,
         builder: (context, _) {
           final startTime = box.statusUpdatedAt ?? DateTime.now();
-        final elapsedSec = DateTime.now().difference(startTime).inSeconds;
-        final remainingSec = (24 * 3600) - elapsedSec;
-        final bool isOverdue = remainingSec <= 0;
+          final DateTime dueDate = computeNextMorningEscapementDueDate(
+            startTime,
+            latitude: widget.hive.location.latitude,
+            longitude: widget.hive.location.longitude,
+          );
+          final String dueHm = formatTimeHm(dueDate);
+          final int remainingSec = dueDate.difference(DateTime.now()).inSeconds;
+          final bool isOverdue = remainingSec <= 0;
 
-        String timeStr;
-        if (isOverdue) {
-          timeStr = '00:00:00 (Lejárt!)';
-        } else {
-          final hrs = remainingSec ~/ 3600;
-          final mins = (remainingSec % 3600) ~/ 60;
-          final secs = remainingSec % 60;
-          timeStr =
-              '${hrs.toString().padLeft(2, '0')}:${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
-        }
+          String timeStr;
+          if (isOverdue) {
+            timeStr = '🌅 $dueHm (Lejárt!)';
+          } else {
+            final hrs = remainingSec ~/ 3600;
+            final mins = (remainingSec % 3600) ~/ 60;
+            final secs = remainingSec % 60;
+            timeStr =
+                '🌅 $dueHm • ${hrs.toString().padLeft(2, '0')}:${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
+          }
 
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
@@ -243,16 +248,17 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
     if (!box.isActive) {
       return 'Aljdeszka kihúzva';
     }
+    final int boardDays = HiveRepository.instance.varroaBoardDurationDays;
     if (box.statusUpdatedAt == null) {
-      return 'Aljdeszka betolva (3 napos kontroll)';
+      return 'Aljdeszka betolva ($boardDays napos kontroll)';
     }
 
     final difference = DateTime.now().difference(box.statusUpdatedAt!);
     final elapsedDays = difference.inDays;
-    final remainingDays = 3 - elapsedDays;
+    final remainingDays = boardDays - elapsedDays;
 
     if (remainingDays >= 3) {
-      return 'Ellenőrzés: 3 nap múlva';
+      return 'Ellenőrzés: $remainingDays nap múlva';
     } else if (remainingDays == 2) {
       return 'Ellenőrzés: 2 nap múlva';
     } else if (remainingDays == 1) {
@@ -262,8 +268,14 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
     }
   }
 
-  // Segédfüggvény: ha az adatbázisból "Elem" névvel jön a fiók, típus alapján elnevezzük
+  // Segédfüggvény: keretes fiókok szerepét az anyarács pozíciója és a Demaree-mód adja
   String _getBoxDisplayName(BoxElement box) {
+    if (box.isFrameBox) {
+      final String role = widget.hive.resolveBoxRole(box);
+      if (role == 'demaree') return 'Fészek (Demaree)';
+      if (role == 'honey') return 'Méztér';
+      return 'Fészek';
+    }
     final lowerName = box.name.trim().toLowerCase();
     final lowerType = box.type.trim().toLowerCase();
 
@@ -309,6 +321,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
       return 'Szöktető';
     }
     if (lowerType == 'vent' || lowerType == '12') return 'Szellőző';
+    if (isPropolisGridBox(box)) return 'Propoliszháló';
     if (lowerType == 'pollen_trap' || lowerType == '11') return 'Pollengyűjtő';
     if (lowerType == 'bottom' || lowerType == '15') return 'Aljdeszka';
     if (lowerType == 'roof' ||
@@ -333,11 +346,17 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
   // A méhész számára nem szükséges a keretméretet (Dadant, Fél Dadant, Hunor) kiírni
   String _getBoxFormattedTitle(BoxElement box) {
     final raw = _getBoxDisplayName(box);
-    if (raw.contains('Demaree')) return 'Szaporító (Demaree)';
+    if (raw.contains('Demaree')) return 'Fészek (Demaree)';
     return raw.replaceAll(RegExp(r'\s*\([^)]*\)'), '').trim();
   }
 
   IconData _getBoxIcon(BoxElement box) {
+    if (box.isFrameBox) {
+      final String role = widget.hive.resolveBoxRole(box);
+      if (role == 'demaree') return Icons.call_split;
+      if (role == 'honey') return Icons.inventory_2;
+      return Icons.hive;
+    }
     final lowerType = box.type.toLowerCase();
     final lowerName = _getBoxDisplayName(box).toLowerCase();
 
@@ -367,6 +386,9 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
             !lowerName.contains('szoktet') &&
             !lowerName.contains('etet'))) {
       return Icons.roofing;
+    }
+    if (isPropolisGridBox(box)) {
+      return Icons.texture;
     }
     if (lowerName.contains('pollen') ||
         lowerType.contains('trap') ||
@@ -595,6 +617,30 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                   ),
                                 if (widget.hive.hasFeeder)
                                   _buildSyrupStatusBadge(widget.hive.feederStatus, isMini: true),
+                                if (repository.isHivePendingSync(widget.hive.id))
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                                    decoration: BoxDecoration(
+                                      color: Colors.cyan.withAlpha(40),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(color: Colors.cyanAccent, width: 1.2),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Icons.sync_rounded, size: 13, color: Colors.cyanAccent),
+                                        SizedBox(width: 4),
+                                        Text(
+                                          'Szinkronra vár',
+                                          style: TextStyle(
+                                            color: Colors.cyanAccent,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                               ],
                             ),
                             const SizedBox(height: 4),
@@ -883,12 +929,15 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                   box.type == 'escapement' ||
                   box.type == '13');
 
-              final bool canBeEscaped = (!isBottomBroodBox &&
+              final bool canBeEscaped = (box.isFrameBox &&
+                  !isBottomBroodBox &&
                   !isFeeder &&
                   !isEscapement &&
+                  !isQueenExcluderBox(box) &&
                   box.type != 'roof' &&
                   box.type != 'bottom' &&
                   box.type != 'pollen_trap' &&
+                  box.type != 'vent' &&
                   !widget.hive.isQuarantined);
 
               final int currentBoxIndex = widget.hive.boxes.indexOf(box);
@@ -896,9 +945,9 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                   (escapementIndex != -1 && currentBoxIndex == escapementIndex + 1);
               final bool isEscapedByBoard =
                   (escapementIndex != -1 && currentBoxIndex > escapementIndex && canBeEscaped);
-              final bool isEscapementOverdue = isEscapement &&
-                  box.statusUpdatedAt != null &&
-                  now.difference(box.statusUpdatedAt!).inMinutes >= 24 * 60;
+              final bool isEscapementOverdue =
+                  isEscapement &&
+                  isHiveEscapementOverdue(widget.hive, box, now: now);
 
               final Color boxBorderColor = _getBoxBorderColor(
                 box: box,
@@ -955,12 +1004,12 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                   _getBottomBoardStatusText(box),
                                   style: TextStyle(
                                     color: box.statusUpdatedAt != null &&
-                                            DateTime.now().difference(box.statusUpdatedAt!).inDays >= 3
+                                            DateTime.now().difference(box.statusUpdatedAt!).inHours >= HiveRepository.instance.varroaBoardDurationHours
                                         ? Colors.amberAccent
                                         : Colors.white60,
                                     fontSize: 10.5,
                                     fontWeight: box.statusUpdatedAt != null &&
-                                            DateTime.now().difference(box.statusUpdatedAt!).inDays >= 3
+                                            DateTime.now().difference(box.statusUpdatedAt!).inHours >= HiveRepository.instance.varroaBoardDurationHours
                                         ? FontWeight.bold
                                         : FontWeight.normal,
                                   ),
@@ -1197,6 +1246,43 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                     ),
                   ),
                 );
+              } else if (isQueenExcluderBox(box)) {
+                final Color exColor =
+                    (widget.hive.isQuarantined || box.isQuarantined)
+                    ? Colors.redAccent
+                    : const Color(0xFF00E5FF);
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8.0),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: () => widget.onConfigurePressed(),
+                    child: Container(
+                      width: double.infinity,
+                      height: 24,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF083344),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: exColor, width: 1.8),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.grid_4x4, color: exColor, size: 14),
+                          const SizedBox(width: 8),
+                          Text(
+                            'ANYARÁCS',
+                            style: TextStyle(
+                              color: exColor,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 11,
+                              letterSpacing: 1.4,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
               } else {
                 final bool isBottomBroodBox =
                     (bottomBroodBox != null && box.code == bottomBroodBox.code);
@@ -1211,13 +1297,16 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                     box.type == 'escapement' ||
                     box.type == '13');
 
-                // Bármely méztér VAGY felső fészekfiók leszöktethető (kivéve ha a torony karantén alatt áll)
-                final bool canBeEscaped = (!isBottomBroodBox &&
+                // Bármely méztér VAGY felső fészekfiók leszöktethető (kivéve kellékek és karantén)
+                final bool canBeEscaped = (box.isFrameBox &&
+                    !isBottomBroodBox &&
                     !isFeeder &&
                     !isEscapement &&
+                    !isQueenExcluderBox(box) &&
                     box.type != 'roof' &&
                     box.type != 'bottom' &&
                     box.type != 'pollen_trap' &&
+                    box.type != 'vent' &&
                     !widget.hive.isQuarantined);
 
                 final int escapementIndex = widget.hive.boxes.indexWhere(
@@ -1228,9 +1317,9 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                     (escapementIndex != -1 && currentBoxIndex == escapementIndex + 1);
                 final bool isEscapedByBoard =
                     (escapementIndex != -1 && currentBoxIndex > escapementIndex && canBeEscaped);
-                final bool isEscapementOverdue = isEscapement &&
-                    box.statusUpdatedAt != null &&
-                    DateTime.now().difference(box.statusUpdatedAt!).inMinutes >= 24 * 60;
+                final bool isEscapementOverdue =
+                    isEscapement &&
+                    isHiveEscapementOverdue(widget.hive, box);
 
                 final IconData boxIcon = _getBoxIcon(box);
                 final String boxTitle = _getBoxFormattedTitle(box);
@@ -1254,6 +1343,9 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                         _openFeederSettingsDialog(context, widget.hive);
                       } else if (isEscapement) {
                         // Szöktető kártyára kattintva nem nyitunk fészekfiókot
+                      } else if (!box.isFrameBox) {
+                        // Anyarács / Tető / Szellőző érintésekor a toronykonfigurációt nyitjuk meg
+                        widget.onConfigurePressed();
                       } else {
                         () async {
                           await Navigator.push(
@@ -1450,47 +1542,31 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                     child: InkWell(
                                       borderRadius: BorderRadius.circular(8),
                                       onTap: () {
-                                        void doInsertEscapement() {
-                                          repository.insertEscapeBoardUnderBox(
-                                            widget.hive,
-                                            box,
-                                          );
-                                          setState(() {});
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                'Leszöktetés elindítva: Szöktető behelyezve a(z) "$boxTitle" alá!\n'
-                                                'A felette levő mézterek max. 24 órán belül elveendők.',
-                                              ),
-                                              backgroundColor: Colors.teal,
-                                              duration: const Duration(seconds: 4),
-                                            ),
-                                          );
-                                        }
-
-                                        final escMismatch =
-                                            evaluateFamilyFunctionBoxMismatch(
-                                              hive: widget.hive,
-                                              boxType: 'escapement',
-                                              boxName: 'Méhszöktető',
+                                        repository.insertEscapeBoardUnderBox(
+                                          widget.hive,
+                                          box,
+                                        );
+                                        setState(() {});
+                                        final DateTime dueLocal =
+                                            computeNextMorningEscapementDueDate(
+                                              DateTime.now(),
+                                              latitude:
+                                                  widget.hive.location.latitude,
+                                              longitude: widget
+                                                  .hive
+                                                  .location
+                                                  .longitude,
                                             );
-                                        if (escMismatch != null) {
-                                          showFamilyFunctionBoxMismatchDialog(
-                                            context: context,
-                                            hive: widget.hive,
-                                            mismatch: escMismatch,
-                                            onConfirm: () {
-                                              repository.logHistoryEvent(
-                                                widget.hive.id,
-                                                'nem_megfelelo_elem_felulbiralas',
-                                                'Figyelmeztetés felülbírálva (${escMismatch.functionLabel}): Méhszöktető behelyezve a(z) "$boxTitle" alá.',
-                                              );
-                                              doInsertEscapement();
-                                            },
-                                          );
-                                          return;
-                                        }
-                                        doInsertEscapement();
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              'Leszöktetés elindítva: Szöktető behelyezve a(z) "$boxTitle" alá! '
+                                              'Másnap reggelre (napkelte + 1 óra: ${formatTimeHm(dueLocal)}) szökteti le a méheket.',
+                                            ),
+                                            backgroundColor: Colors.teal,
+                                            duration: const Duration(seconds: 4),
+                                          ),
+                                        );
                                       },
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(
@@ -1725,7 +1801,8 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
       }
       final bool isDue = box.isVarroaCheckDue ||
           (box.statusUpdatedAt != null &&
-              DateTime.now().difference(box.statusUpdatedAt!).inDays >= 3);
+              DateTime.now().difference(box.statusUpdatedAt!).inHours >=
+                  HiveRepository.instance.varroaBoardDurationHours);
       return isDue ? Colors.redAccent : Colors.amberAccent;
     }
 
@@ -1734,7 +1811,17 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
       return box.isActive ? Colors.orangeAccent : Colors.greenAccent;
     }
 
-    // 3. Méhszöktető
+    // 3. Anyarács
+    if (isQueenExcluderBox(box)) {
+      return const Color(0xFF00E5FF);
+    }
+
+    // 3b. Propoliszháló
+    if (isPropolisGridBox(box)) {
+      return Colors.amberAccent;
+    }
+
+    // 4. Méhszöktető
     if (lowerType == 'escapement' ||
         lowerType == '13' ||
         lowerName.contains('szöktet') ||
@@ -2023,7 +2110,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
       statusIcon = Icons.lock_clock;
       statusTitle = 'Család állapota: Anyásítás folyamatban (Szoktatás • Zárt zárka)';
       helpMsg =
-          'Új anya (${hive.queen?.id ?? ""}) zárt kalitkában beadva (3 napos beszoktatási időszak).\n\nA család ismerkedik az anya feromonjával. 3 nap múlva esedékes az anyakalitka kirágósra állítása!';
+          'Új anya (${hive.queen?.id ?? ""}) zárt kalitkában beadva (${HiveRepository.instance.queenCageDurationDays} napos beszoktatási időszak).\n\nA család ismerkedik az anya feromonjával. ${HiveRepository.instance.queenCageDurationDays} nap múlva esedékes az anyakalitka kirágósra állítása!';
     } else if (isAllGreen) {
       statusColor = isQuietLock ? Colors.tealAccent : Colors.greenAccent;
       statusIcon = isQuietLock ? Icons.lock : Icons.check_circle_rounded;
@@ -2095,14 +2182,15 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
 
     if (hive.queenReplacementState == 'introduced_cage') {
       final cageStart = hive.queenIntroducedAt ?? now;
-      final dueDate = cageStart.add(const Duration(days: 3));
+      final dueDate = HiveRepository.instance.computeQueenCageDueDate(cageStart);
+      final int cageDays = HiveRepository.instance.queenCageDurationDays;
       final bool alreadyInTasks = allTasks.any((t) => (t['title'] as String).contains('kirágósra állítása'));
       if (!alreadyInTasks) {
         allTasks.add({
           'id': 'QUEEN_CAGE_${hive.id}',
-          'title': 'Anyakalitka kirágósra állítása (3 nap)',
+          'title': 'Anyakalitka kirágósra állítása ($cageDays nap)',
           'description':
-              'A 3 napos beszoktatási idő letelt. Nyisd meg a cukorlepényes kirágónyílást a kalitkán, hogy a méhek ki tudják rágni az anyát!',
+              'A $cageDays napos beszoktatási idő letelt. Nyisd meg a cukorlepényes kirágónyílást a kalitkán, hogy a méhek ki tudják rágni az anyát!',
           'date': dueDate,
           'type': 'queen_cage_switch',
         });
@@ -2115,12 +2203,17 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
     if (escapementIndex != -1) {
       final escapementBox = hive.boxes[escapementIndex];
       final startTime = escapementBox.statusUpdatedAt ?? now;
-      final dueDate = startTime.add(const Duration(hours: 24));
+      final dueDate = computeNextMorningEscapementDueDate(
+        startTime,
+        latitude: hive.location.latitude,
+        longitude: hive.location.longitude,
+      );
+      final String dueHm = formatTimeHm(dueDate);
       allTasks.insert(0, {
         'id': 'ESCAPEMENT_${escapementBox.code}',
         'title': 'Leszöktetett fiókok elvétele',
         'description':
-            'A méhszöktető méhteleníti a felrakott méztereket. 24 órán belül el kell venni a méztereket a kaptárról!',
+            'A méhszöktető másnap reggelre (napkelte + 1 óra: $dueHm) méhteleníti a felette lévő fiókokat. Ekkor el kell venni a leszöktetett fiókokat a kaptárról!',
         'date': dueDate,
         'type': 'escapement_harvest',
         'box': escapementBox,
@@ -2130,7 +2223,9 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
     for (var box in hive.boxes) {
       if (box.type == 'bottom' && box.isActive) {
         final start = box.statusUpdatedAt ?? now.subtract(const Duration(days: 1));
-        final dueDate = start.add(const Duration(days: 3));
+        final dueDate = start.add(
+          Duration(hours: HiveRepository.instance.varroaBoardDurationHours),
+        );
         allTasks.add({
           'id': 'BOTTOM_${box.code}',
           'title': 'Aljdeszka Varroa ellenőrzés & tisztítás',
@@ -2224,14 +2319,14 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
           '${targetDate.hour.toString().padLeft(2, '0')}:${targetDate.minute.toString().padLeft(2, '0')}';
 
       if (taskMap['type'] == 'escapement_harvest') {
-        final escapementBox = taskMap['box'] as BoxElement;
-        final startTime = escapementBox.statusUpdatedAt ?? now;
-        final remainingSec = (24 * 3600) - now.difference(startTime).inSeconds;
+        final int remainingSec = targetDate.difference(now).inSeconds;
         if (remainingSec <= 0) {
-          return '24h LEJÁRT! AZONNAL!';
+          return 'REGGEL ($timeStr) LEJÁRT! AZONNAL!';
         }
-        final remainingHours = (remainingSec + 3599) ~/ 3600;
-        return 'AZNAPI • ~$remainingHours ÓRA (MAX. 24h)';
+        final int remainingHours = (remainingSec + 3599) ~/ 3600;
+        return diffDays <= 0
+            ? 'MA REGGEL $timeStr (NAPKELTE+1Ó • ~${remainingHours}ó)'
+            : 'HOLNAP $timeStr (NAPKELTE+1Ó • ~${remainingHours}ó)';
       }
       if (diffDays < 0) {
         return 'LEJÁRT (${diffDays.abs()} napja késik!)';
@@ -2255,9 +2350,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
         return hive.worstStatus == 'flashing_red' ? 'flashing_red' : 'red';
       }
       if (tType == 'escapement_harvest') {
-        final escapementBox = taskMap['box'] as BoxElement;
-        final startTime = escapementBox.statusUpdatedAt ?? now;
-        final remainingSec = (24 * 3600) - now.difference(startTime).inSeconds;
+        final int remainingSec = targetDate.difference(now).inSeconds;
         return remainingSec <= 0 ? 'flashing_red' : 'flashing_orange';
       }
       bool isSevereScheduled = false;
@@ -2895,7 +2988,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
           ],
 
           // 3. BOXKESZTYŰBARÁT AKCIÓGOMBOK: VIZSGÁLATOK, KEZELÉSEK, OSZTÁLYOZÁS
-          if (!hive.hasExtraBoxes) ...[
+          if (!hive.hasBlockingBoxesForTreatment) ...[
             const SizedBox(height: 14),
             _buildGloveFriendlyActionButtons(context, hive, repository),
           ],
@@ -2996,6 +3089,24 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
             );
           } else if (type == 'scheduled') {
             final task = next['task'] as ScheduledTask;
+            if (isOxalicSublimationTaskTitle(task.title)) {
+              guardOxalicSublimationFeeder(context, hive, repository).then((ok) {
+                if (!ok || !mounted) return;
+                setState(() {
+                  task.isCompleted = true;
+                });
+                repository.completeTask(task.id);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Feladat készre jelentve: ${next['title']}'),
+                      backgroundColor: Colors.teal,
+                    ),
+                  );
+                }
+              });
+              return;
+            }
             setState(() {
               task.isCompleted = true;
             });
@@ -3064,7 +3175,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
     HiveData hive,
     HiveRepository repository,
   ) {
-    if (hive.hasExtraBoxes) {
+    if (hive.hasBlockingBoxesForTreatment) {
       return const SizedBox.shrink();
     }
     return LayoutBuilder(
@@ -3085,7 +3196,19 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
               padding: const EdgeInsets.symmetric(horizontal: 8),
             ),
             onPressed: () async {
-              await InvestigationsScreen.open(context, hive, repository);
+              final liveHive = repository.resolveLiveHive(hive);
+              if (liveHive.hasExtraBoxes) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Családot csak akkor vizsgálunk, ha nincs fenn egyetlen extra elem sem!',
+                    ),
+                    backgroundColor: Colors.orange,
+                  ),
+                );
+                return;
+              }
+              await InvestigationsScreen.open(context, liveHive, repository);
               if (mounted) setState(() {});
             },
             child: const Row(
@@ -4054,12 +4177,23 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                   child: const Text('Mégse', style: TextStyle(color: Colors.white54)),
                 ),
                 ElevatedButton(
-                  onPressed: () {
+                  onPressed: () async {
+                    final String finalTitle = taskTitle.trim().isNotEmpty
+                        ? taskTitle
+                        : 'Egyedi teendő';
+                    if (isOxalicSublimationTaskTitle(finalTitle)) {
+                      final ok = await guardOxalicSublimationFeeder(
+                        dialogCtx,
+                        hive,
+                        repository,
+                      );
+                      if (!ok || !dialogCtx.mounted) return;
+                    }
                     final newTask = ScheduledTask(
                       id: 'TASK_${hive.id}_${DateTime.now().millisecondsSinceEpoch}',
                       hiveId: hive.id,
                       category: selectedCategory,
-                      title: taskTitle.trim().isNotEmpty ? taskTitle : 'Egyedi teendő',
+                      title: finalTitle,
                       description: taskDescription,
                       scheduledDate: selectedDate,
                       isCompleted: false,
@@ -4067,12 +4201,14 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                     repository.addScheduledTask(newTask);
                     Navigator.pop(dialogCtx);
                     setState(() {});
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Feladat ütemezve: ${newTask.title}'),
-                        backgroundColor: Colors.teal,
-                      ),
-                    );
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Feladat ütemezve: ${newTask.title}'),
+                          backgroundColor: Colors.teal,
+                        ),
+                      );
+                    }
                   },
                   style: ElevatedButton.styleFrom(backgroundColor: Colors.amberAccent),
                   child: const Text('Rögzítés', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
@@ -4689,6 +4825,8 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                         onPressed: () {
                                           hive.queenReplacementState = null;
                                           if (hive.queen != null) hive.queen!.needsReplacement = false;
+                                          repository.clearOpenQueenReplacementTasks(hive.id);
+                                          repository.clearHiveWorkflow(hive.id, 'anyasitas');
                                           repository.updateHive(
                                             hive,
                                             historyEventType: 'anyacsere_visszavonas',
@@ -4731,6 +4869,11 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                     ),
                                     onPressed: () {
                                       hive.queenReplacementState = 'needs_replacement';
+                                      HiveRepository.instance.setHiveWorkflowStep(
+                                        hive.id,
+                                        'anyasitas',
+                                        'needs_replacement',
+                                      );
                                       hive.status = 'red';
                                       if (hive.queen != null) hive.queen!.needsReplacement = true;
                                       repository.updateHive(

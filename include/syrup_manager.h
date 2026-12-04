@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <LittleFS.h>
 #include "config.h"
+#include "ultrasonic_feeder.h"
 
 // ─── SZIRUP ÁLLAPOTOK (ZÖLD - SÁRGA - NARANCS - PIROS - VILLOGÓ PIROS) ───────
 enum SyrupState : uint8_t {

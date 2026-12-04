@@ -231,9 +231,9 @@ class TreatmentAdviser {
           id: 'OX_SINGLE_${hiveId}_${startDate.millisecondsSinceEpoch}',
           hiveId: hiveId,
           category: 'oxalsav',
-          title: 'Oxálsavas egyszeri kezelés',
+          title: 'Oxálsavas egyszeri szublimálás',
           description:
-              'Fiasításmentes időszaki egyszeri csurgatás vagy szublimálás.',
+              'Fiasításmentes időszaki egyszeri oxálsavas szublimálás.',
           scheduledDate: startDate,
         ),
       ];

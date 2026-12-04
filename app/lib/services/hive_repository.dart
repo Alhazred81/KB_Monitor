@@ -10,6 +10,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../hive_model.dart';
 import 'treatment_adviser.dart';
+import 'workflow_engine.dart';
 
 /// Egyetlen kaptár adott naptári napra eső feladata a csoportosított naptárban.
 class HiveCalendarTaskEntry {
@@ -82,6 +83,24 @@ class GroupedCalendarTask {
   }
 }
 
+/// Egy héten belüli (`diffDays <= 7`, beleértve a lejártakat is) feladatok száma
+/// a kaptárak / feladatok sürgősségi színkódolása szerint lebontva.
+class WeeklyTaskUrgencyCounts {
+  final int red;
+  final int orange;
+  final int yellow;
+  final int green;
+
+  const WeeklyTaskUrgencyCounts({
+    this.red = 0,
+    this.orange = 0,
+    this.yellow = 0,
+    this.green = 0,
+  });
+
+  int get total => red + orange + yellow + green;
+}
+
 /// Alkalmazáson belüli riasztási esemény (borulás, vihar/fagy, szivattyú vészretesz, zárlat stb.)
 class AppAlertEvent {
   final String id;
@@ -113,11 +132,17 @@ class HiveRepository extends ChangeNotifier {
     _initializeStartup();
   }
 
+  Future<void>? _startupLoadFuture;
+
   Future<void> _initializeStartup() async {
     evaluateColonyRelapses(notify: false);
-    await _loadConfig(notify: false);
-    await _loadHivesBoxesLocally(notify: false);
-    await _loadOfflineQueue();
+    final loadFuture = () async {
+      await _loadConfig(notify: false);
+      await _loadHivesBoxesLocally(notify: false);
+      await _loadOfflineQueue();
+    }();
+    _startupLoadFuture = loadFuture;
+    await loadFuture;
     if (_supabaseUrl.isNotEmpty && _supabaseAnonKey.isNotEmpty) {
       notifyListeners();
       syncWithSupabase();
@@ -150,6 +175,20 @@ class HiveRepository extends ChangeNotifier {
   // Offline műveletek várólistája (queue)
   List<Map<String, dynamic>> _offlineQueue = [];
   final Set<String> _locallyPersistedHiveIds = {};
+  Map<String, DateTime>? _userModifiedStateAtMap;
+  Map<String, DateTime>? _userModifiedTowerAtMap;
+  Set<String>? _stateDirtyHiveIdsSet;
+  Set<String>? _towerDirtyHiveIdsSet;
+  Map<String, Future<void>>? _towerSyncInFlightMap;
+
+  Map<String, DateTime> get _userStateAt =>
+      _userModifiedStateAtMap ??= <String, DateTime>{};
+  Map<String, DateTime> get _userTowerAt =>
+      _userModifiedTowerAtMap ??= <String, DateTime>{};
+  Set<String> get _stateDirtyHives => _stateDirtyHiveIdsSet ??= <String>{};
+  Set<String> get _towerDirtyHives => _towerDirtyHiveIdsSet ??= <String>{};
+  Map<String, Future<void>> get _towerSyncInFlight =>
+      _towerSyncInFlightMap ??= <String, Future<void>>{};
   List<Map<String, dynamic>>? _customCatalogItems;
   List<Map<String, dynamic>> get customCatalogItems =>
       _customCatalogItems ??= <Map<String, dynamic>>[];
@@ -226,6 +265,14 @@ class HiveRepository extends ChangeNotifier {
     );
   }
 
+  /// Azonnali kényszerített helyi mentés (pl. app kilövése / tálcázás kezdetekor).
+  void flushPendingLocalStateImmediately() {
+    _localSaveDebounceTimer?.cancel();
+    _localSaveDebounceTimer = null;
+    _flushHivesBoxesLocallyNow();
+    _saveOfflineQueue();
+  }
+
   /// Alkalmazás életciklus váltás (háttérben leállítjuk a felesleges hálózati poll-t és azonnal mentünk)
   void setAppLifecycleActive(bool active) {
     if (_isAppInForeground == active) return;
@@ -233,11 +280,7 @@ class HiveRepository extends ChangeNotifier {
     if (!active) {
       _healthCheckTimer?.cancel();
       _healthCheckTimer = null;
-      if (_localSaveDebounceTimer?.isActive == true) {
-        _localSaveDebounceTimer?.cancel();
-        _localSaveDebounceTimer = null;
-        _flushHivesBoxesLocallyNow();
-      }
+      flushPendingLocalStateImmediately();
     } else {
       _startHealthCheckTimer();
       checkConnectionHealth();
@@ -273,7 +316,41 @@ class HiveRepository extends ChangeNotifier {
   }
 
   String get syncStatusText => _syncStatusText;
-  int get offlineQueueLength => _offlineQueue.length;
+  bool get hasPendingSyncWork =>
+      _offlineQueue.isNotEmpty ||
+      _stateDirtyHives.isNotEmpty ||
+      _towerDirtyHives.isNotEmpty;
+  int get offlineQueueLength =>
+      _offlineQueue.length +
+      <String>{..._stateDirtyHives, ..._towerDirtyHives}.length;
+
+  /// Igaz, ha az adott kaptár állapota, tornya vagy hozzá tartozó művelete
+  /// megváltozott az utolsó visszaigazolt Supabase-szinkronizáció óta.
+  bool isHivePendingSync(String hiveId) {
+    final String id = hiveId.trim();
+    if (id.isEmpty) return false;
+    if (_stateDirtyHives.contains(id) || _towerDirtyHives.contains(id)) {
+      return true;
+    }
+    final String encodedId = Uri.encodeComponent(id);
+    for (final q in _offlineQueue) {
+      final String qf = (q['queryFilter'] ?? '').toString();
+      if (qf.contains(id) || qf.contains(encodedId)) {
+        return true;
+      }
+      final dynamic data = q['data'];
+      if (data is Map) {
+        final String mm =
+            (data['monitor_mac'] ??
+                    data['mac_address'] ??
+                    data['hive_id'] ??
+                    '')
+                .toString();
+        if (mm == id) return true;
+      }
+    }
+    return false;
+  }
 
   void _clearConnectionError() {
     _isOnline = true;
@@ -454,9 +531,14 @@ class HiveRepository extends ChangeNotifier {
           'entrance_heading': hive.entranceHeading,
           'updated_at': hive.updatedAt.toIso8601String(),
           'tower_updated_at': hive.towerUpdatedAt.toIso8601String(),
+          'user_state_updated_at': _userStateAt[hive.id]?.toIso8601String(),
+          'user_tower_updated_at': _userTowerAt[hive.id]?.toIso8601String(),
+          'state_dirty': _stateDirtyHives.contains(hive.id),
+          'tower_dirty': _towerDirtyHives.contains(hive.id),
           'status': hive.status,
           'protocol': hive.protocol,
           'family_function': hive.familyFunction,
+          'is_demaree': hive.isDemaree,
           'temp': hive.temp,
           'humidity': hive.humidity,
           'weight': hive.weight,
@@ -504,6 +586,10 @@ class HiveRepository extends ChangeNotifier {
       await prefs.setString(
         'local_scheduled_tasks',
         jsonEncode(_scheduledTasks.map((t) => t.toJson()).toList()),
+      );
+      await prefs.setString(
+        'local_workflows_cache',
+        jsonEncode(_workflowCacheJson()),
       );
       await prefs.setString(
         'local_custom_catalogs',
@@ -554,6 +640,8 @@ class HiveRepository extends ChangeNotifier {
   Future<void> _loadHivesBoxesLocally({bool notify = true}) async {
     try {
       final prefs = await _getPrefs();
+
+      _loadWorkflowCacheJson(prefs.getString('local_workflows_cache'));
 
       final String? queensStr = prefs.getString('local_queens');
       if (queensStr != null && queensStr.isNotEmpty) {
@@ -742,14 +830,46 @@ class HiveRepository extends ChangeNotifier {
                 );
                 if (dt != null) hive.towerUpdatedAt = dt;
               }
+              if (entry['user_state_updated_at'] != null) {
+                final dt = DateTime.tryParse(
+                  entry['user_state_updated_at'].toString(),
+                )?.toUtc();
+                if (dt != null) _userStateAt[hive.id] = dt;
+              } else if (entry['updated_at'] != null) {
+                // Korábbi helyi mentések migrálása, hogy az első újraindításkor is védettek legyenek
+                final dt = DateTime.tryParse(
+                  entry['updated_at'].toString(),
+                )?.toUtc();
+                if (dt != null) _userStateAt[hive.id] = dt;
+              }
+              if (entry['user_tower_updated_at'] != null) {
+                final dt = DateTime.tryParse(
+                  entry['user_tower_updated_at'].toString(),
+                )?.toUtc();
+                if (dt != null) _userTowerAt[hive.id] = dt;
+              } else if (entry['tower_updated_at'] != null) {
+                final dt = DateTime.tryParse(
+                  entry['tower_updated_at'].toString(),
+                )?.toUtc();
+                if (dt != null) _userTowerAt[hive.id] = dt;
+              }
+              if (entry['state_dirty'] == true) {
+                _stateDirtyHives.add(hive.id);
+              }
+              if (entry['tower_dirty'] == true) {
+                _towerDirtyHives.add(hive.id);
+              }
               if (entry['status'] is String) {
                 hive.status = entry['status'] as String;
               }
-              if (entry['protocol'] is String) {
-                hive.protocol = entry['protocol'] as String;
+              if (entry.containsKey('protocol')) {
+                hive.protocol = entry['protocol'] as String?;
               }
               if (entry['family_function'] is String) {
                 hive.familyFunction = entry['family_function'] as String;
+              }
+              if (entry['is_demaree'] is bool) {
+                hive.isDemaree = entry['is_demaree'] as bool;
               }
               if (entry['temp'] is num && (entry['temp'] as num) > 0) {
                 hive.temp = (entry['temp'] as num).toDouble();
@@ -818,33 +938,37 @@ class HiveRepository extends ChangeNotifier {
                 hive.feederRawDistanceMm =
                     (entry['feeder_raw_distance_mm'] as num).toInt();
               }
-              if (entry['paired_tank_id'] is String) {
-                hive.pairedTankId = entry['paired_tank_id'] as String;
+              if (entry.containsKey('paired_tank_id')) {
+                hive.pairedTankId = entry['paired_tank_id'] as String?;
               }
               if (entry['is_auto_paired'] is bool) {
                 hive.isAutoPaired = entry['is_auto_paired'] as bool;
               }
-              if (entry['queen'] is Map) {
-                hive.queen = QueenData.fromJson(
-                  Map<String, dynamic>.from(entry['queen'] as Map),
-                );
+              if (entry.containsKey('queen')) {
+                hive.queen = entry['queen'] is Map
+                    ? QueenData.fromJson(
+                        Map<String, dynamic>.from(entry['queen'] as Map),
+                      )
+                    : null;
               }
-              if (entry['queen_replacement_state'] is String) {
+              if (entry.containsKey('queen_replacement_state')) {
                 hive.queenReplacementState =
-                    entry['queen_replacement_state'] as String;
+                    entry['queen_replacement_state'] as String?;
               }
-              if (entry['queen_introduced_at'] != null) {
-                hive.queenIntroducedAt = DateTime.tryParse(
-                  entry['queen_introduced_at'].toString(),
-                );
+              if (entry.containsKey('queen_introduced_at')) {
+                hive.queenIntroducedAt = entry['queen_introduced_at'] != null
+                    ? DateTime.tryParse(
+                        entry['queen_introduced_at'].toString(),
+                      )
+                    : null;
               }
-              if (entry['locked_until'] != null) {
-                hive.lockedUntil = DateTime.tryParse(
-                  entry['locked_until'].toString(),
-                );
+              if (entry.containsKey('locked_until')) {
+                hive.lockedUntil = entry['locked_until'] != null
+                    ? DateTime.tryParse(entry['locked_until'].toString())
+                    : null;
               }
-              if (entry['lock_reason'] is String) {
-                hive.lockReason = entry['lock_reason'] as String;
+              if (entry.containsKey('lock_reason')) {
+                hive.lockReason = entry['lock_reason'] as String?;
               }
               if (entry['acoustic_sentinel_active'] is bool) {
                 hive.isAcousticSentinelActive =
@@ -866,25 +990,28 @@ class HiveRepository extends ChangeNotifier {
                     .map((e) => e.toString())
                     .toList();
               }
-              if (entry['last_strengthened_at'] != null) {
-                hive.lastStrengthenedAt = DateTime.tryParse(
-                  entry['last_strengthened_at'].toString(),
-                );
+              if (entry.containsKey('last_strengthened_at')) {
+                hive.lastStrengthenedAt =
+                    entry['last_strengthened_at'] != null
+                    ? DateTime.tryParse(
+                        entry['last_strengthened_at'].toString(),
+                      )
+                    : null;
               }
               if (entry['strengthening_count'] is num) {
                 hive.strengtheningCount = (entry['strengthening_count'] as num)
                     .toInt();
               }
-              if (entry['weight_at_strengthening'] is num) {
+              if (entry.containsKey('weight_at_strengthening')) {
                 hive.weightAtStrengthening =
-                    (entry['weight_at_strengthening'] as num).toDouble();
+                    (entry['weight_at_strengthening'] as num?)?.toDouble();
               }
               if (entry['has_relapsed_after_strengthening'] is bool) {
                 hive.hasRelapsedAfterStrengthening =
                     entry['has_relapsed_after_strengthening'] as bool;
               }
-              if (entry['relapse_reason'] is String) {
-                hive.relapseReason = entry['relapse_reason'] as String;
+              if (entry.containsKey('relapse_reason')) {
+                hive.relapseReason = entry['relapse_reason'] as String?;
               }
               final List<dynamic> boxList = (entry['boxes'] as List?) ?? [];
               hive.boxes = boxList
@@ -1010,7 +1137,7 @@ class HiveRepository extends ChangeNotifier {
         if (!wasOnline) {
           notifyListeners();
         }
-        if (!wasOnline || _offlineQueue.isNotEmpty) {
+        if (!wasOnline || hasPendingSyncWork) {
           await syncWithSupabase();
         }
       } else {
@@ -1033,6 +1160,7 @@ class HiveRepository extends ChangeNotifier {
   static List<BoxElement> createStandardBoxes(
     String mac, {
     required bool isHoneyProducer,
+    bool hasPropolisGrid = false,
   }) {
     final List<BoxElement> boxes = [
       BoxElement(
@@ -1042,13 +1170,14 @@ class HiveRepository extends ChangeNotifier {
         size: 'bottom',
         isActive: false,
       ),
-      BoxElement(
-        name: 'Pollengyűjtő',
-        code: '${mac}_POLLEN',
-        type: 'pollen_trap',
-        size: 'dadant',
-        isActive: false,
-      ),
+      if (!hasPropolisGrid)
+        BoxElement(
+          name: 'Pollengyűjtő',
+          code: '${mac}_POLLEN',
+          type: 'pollen_trap',
+          size: 'dadant',
+          isActive: false,
+        ),
       BoxElement(
         name: 'Fészekfiók',
         code: '${mac}_BROOD',
@@ -1059,7 +1188,18 @@ class HiveRepository extends ChangeNotifier {
       ),
     ];
 
-    if (isHoneyProducer) {
+    if (hasPropolisGrid) {
+      boxes.add(
+        BoxElement(
+          name: 'Propoliszháló',
+          code: '${mac}_PROPOLIS_GRID',
+          type: 'propolis_grid',
+          size: 'dadant',
+          status: 'green',
+          isActive: true,
+        ),
+      );
+    } else if (isHoneyProducer) {
       for (int i = 1; i <= 4; i++) {
         boxes.add(
           BoxElement(
@@ -1215,11 +1355,15 @@ class HiveRepository extends ChangeNotifier {
       batteryVoltage: 4.08,
       zcr: 3700.0,
       swarmIndex: 10.0,
-      feedingMode: 'auto_stim',
-      feederLevelPercent: 60.0,
-      pairedTankId: 'ABC tartály & Szivattyú',
-      isAutoPaired: true,
-      boxes: createStandardBoxes('AA:BB:CC:DD:EE:03', isHoneyProducer: true),
+      feedingMode: 'off',
+      feederLevelPercent: 0.0,
+      pairedTankId: null,
+      isAutoPaired: false,
+      boxes: createStandardBoxes(
+        'AA:BB:CC:DD:EE:03',
+        isHoneyProducer: false,
+        hasPropolisGrid: true,
+      ),
       serverConnection: 'Supabase OK',
     ),
     HiveData(
@@ -1410,7 +1554,7 @@ class HiveRepository extends ChangeNotifier {
 
     if (hive.queenReplacementState == 'introduced_cage') {
       final DateTime cageStart = hive.queenIntroducedAt ?? ref;
-      final DateTime dueDate = cageStart.add(const Duration(days: 3));
+      final DateTime dueDate = computeQueenCageDueDate(cageStart);
       final bool alreadyInTasks = result.any(
         (t) => t.title.contains('kirágósra állítása'),
       );
@@ -1418,9 +1562,9 @@ class HiveRepository extends ChangeNotifier {
         result.add(
           HiveTaskOverview(
             id: 'QUEEN_CAGE_${hive.id}',
-            title: 'Anyakalitka kirágósra állítása (3 nap)',
+            title: 'Anyakalitka kirágósra állítása ($queenCageDurationDays nap)',
             description:
-                'A 3 napos beszoktatási idő letelt. Nyisd meg a cukorlepényes kirágónyílást!',
+                'A $queenCageDurationDays napos beszoktatási idő letelt. Nyisd meg a cukorlepényes kirágónyílást!',
             dueDate: dueDate,
             type: 'queen_cage_switch',
             diffDays: computeTaskDiffDays(dueDate, now: ref),
@@ -1437,13 +1581,19 @@ class HiveRepository extends ChangeNotifier {
     if (escapementIndex != -1) {
       final BoxElement escBox = hive.boxes[escapementIndex];
       final DateTime startTime = escBox.statusUpdatedAt ?? ref;
-      final DateTime dueDate = startTime.add(const Duration(hours: 24));
+      final DateTime dueDate = computeNextMorningEscapementDueDate(
+        startTime,
+        latitude: hive.location.latitude,
+        longitude: hive.location.longitude,
+      );
       final bool isOverdue = !dueDate.isAfter(ref);
+      final String dueHm = formatTimeHm(dueDate);
       result.add(
         HiveTaskOverview(
           id: 'ESCAPEMENT_${escBox.code}',
           title: 'Leszöktetett fiókok elvétele',
-          description: '24 órán belül el kell venni a leszöktetett méztereket!',
+          description:
+              'Másnap reggel napkelte + 1 órakor ($dueHm) el kell venni a leszöktetett fiókokat!',
           dueDate: dueDate,
           type: 'escapement_harvest',
           diffDays: isOverdue ? -1 : computeTaskDiffDays(dueDate, now: ref),
@@ -1456,7 +1606,9 @@ class HiveRepository extends ChangeNotifier {
       if (box.type == 'bottom' && box.isActive) {
         final DateTime start =
             box.statusUpdatedAt ?? ref.subtract(const Duration(days: 1));
-        final DateTime dueDate = start.add(const Duration(days: 3));
+        final DateTime dueDate = start.add(
+          Duration(hours: varroaBoardDurationHours),
+        );
         result.add(
           HiveTaskOverview(
             id: 'BOTTOM_${box.code}',
@@ -1671,6 +1823,47 @@ class HiveRepository extends ChangeNotifier {
   }
 
   /// Csoportosított feladat összes ütemezett elemének egyszerre történő készre jelentése.
+  WeeklyTaskUrgencyCounts getWeeklyTaskCountsByUrgency({DateTime? now}) {
+    final groups = getGroupedTasksForWindow(
+      daysAhead: 7,
+      includeOverdue: true,
+      now: now,
+    );
+    int red = 0;
+    int orange = 0;
+    int yellow = 0;
+    int green = 0;
+
+    for (final group in groups) {
+      for (final entry in group.entries) {
+        switch (entry.urgencyCode) {
+          case 'flashing_red':
+          case 'red':
+            red++;
+            break;
+          case 'flashing_orange':
+          case 'orange':
+            orange++;
+            break;
+          case 'yellow':
+            yellow++;
+            break;
+          case 'green':
+          default:
+            green++;
+            break;
+        }
+      }
+    }
+
+    return WeeklyTaskUrgencyCounts(
+      red: red,
+      orange: orange,
+      yellow: yellow,
+      green: green,
+    );
+  }
+
   int completeGroupedTask(GroupedCalendarTask group) {
     int completedCount = 0;
     final String todayIso = DateTime.now().toIso8601String().split('T').first;
@@ -1709,7 +1902,7 @@ class HiveRepository extends ChangeNotifier {
     }
 
     if (completedCount > 0) {
-      _saveHivesBoxesLocally();
+      _saveHivesBoxesLocally(immediate: true);
       notifyListeners();
     }
     return completedCount;
@@ -2353,7 +2546,6 @@ class HiveRepository extends ChangeNotifier {
           _patchToSupabase('monitors', 'mac_address=eq.${h.id}', {
             'latitude': chosen.latitude,
             'longitude': chosen.longitude,
-            'updated_at': nowIso,
           });
         }
       }
@@ -2477,7 +2669,7 @@ class HiveRepository extends ChangeNotifier {
       'Méhanya rögzítve / frissítve: ${queen.id} (${queen.origin}, évjárat: ${queen.vintage}).',
       metadata: queen.toJson(),
     );
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -2506,38 +2698,240 @@ class HiveRepository extends ChangeNotifier {
     }
 
     sortHiveBoxes(hive.boxes);
-    hive.updatedAt = DateTime.now().toUtc();
-    hive.towerUpdatedAt = DateTime.now().toUtc();
+    final DateTime nowUtc = DateTime.now().toUtc();
+    hive.updatedAt = nowUtc;
+    hive.towerUpdatedAt = nowUtc;
+    for (final box in hive.boxes) {
+      box.updatedAt = nowUtc;
+    }
+    _userStateAt[hive.id] = nowUtc;
+    _userTowerAt[hive.id] = nowUtc;
+    _stateDirtyHives.add(hive.id);
+    _towerDirtyHives.add(hive.id);
     _hives.add(hive);
     _separateOverlappingHives(syncDb: false);
+    _saveHivesBoxesLocally(immediate: true);
+
     if (hive.queen != null) {
       _syncQueenToSupabase(hive.queen!);
     }
-    _postToSupabase('monitors', {
-      'mac_address': hive.id,
-      ..._buildMonitorPayload(hive),
-    });
+    _syncHiveStateToSupabase(hive);
+    _syncHiveTowerToSupabase(hive);
 
-    for (int i = 0; i < hive.boxes.length; i++) {
-      final box = hive.boxes[i];
-      box.updatedAt = hive.towerUpdatedAt;
-      _postToSupabase('bodies', _buildBodyPayload(hive.id, box, i + 1)).then((
-        inserted,
-      ) {
-        final int? newId = (inserted?['id'] as num?)?.toInt();
-        if (newId != null && box.dbId == null) {
-          box.dbId = newId;
-          _saveHivesBoxesLocally();
-        }
-      });
-    }
     logHistoryEvent(
       hive.id,
       'uj_kaptar',
       'Új kaptár regisztrálva: ${hive.name} (${hive.boxes.length} toronyelemmel, funkció: ${hive.familyFunction}).',
       metadata: _buildMonitorPayload(hive),
     );
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
+    notifyListeners();
+  }
+
+  /// Szinkronba hozza a keretes fiókok pozícióalapú szerepét ('brood_box' / 'honey' / 'demaree')
+  /// a memóriában ÉS a Supabase `bodies` táblájában.
+  void _syncPositionalBoxRoleChanges(HiveData hive, {BoxElement? skipBox}) {
+    final List<BoxElement> changed = hive.applyPositionalBoxRoles();
+    final String nowIso = DateTime.now().toUtc().toIso8601String();
+    for (final b in changed) {
+      if (identical(b, skipBox)) continue;
+      if (b.dbId != null) {
+        _patchToSupabase('bodies', 'id=eq.${b.dbId}', {
+          'body_function': b.type,
+          'name': b.name,
+          'updated_at': nowIso,
+        });
+      }
+    }
+  }
+
+  /// Atomikus, teljes kaptártorony szinkronizálás a Supabase `public.bodies` táblájába:
+  /// törli a kaptár régi (esetleg eltérő `body_function` kódú vagy árva) sorait, majd egyetlen
+  /// sorrendhű kötegben beszúrja az aktuális tornyot, és ellenőrzi, hogy a szerver befogadta-e.
+  Future<void> _syncHiveTowerToSupabase(HiveData targetHive) {
+    final HiveData hive = _canonicalHive(targetHive);
+    final String mac = hive.id;
+    _towerDirtyHives.add(mac);
+    _userTowerAt[mac] = hive.towerUpdatedAt;
+
+    final Future<void> prev = _towerSyncInFlight[mac] ?? Future<void>.value();
+    final Future<void> next = prev.then((_) async {
+      if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty || !_isOnline) {
+        return;
+      }
+      try {
+        final String encodedMac = Uri.encodeComponent(mac);
+        final delRes = await _httpClient
+            .delete(
+              Uri.parse(
+                '$_supabaseUrl/rest/v1/bodies?monitor_mac=eq.$encodedMac',
+              ),
+              headers: _headers,
+            )
+            .timeout(const Duration(seconds: 5));
+        if (delRes.statusCode < 200 || delRes.statusCode >= 300) {
+          return;
+        }
+
+        // Ellenőrizzük, hogy nem maradt-e bent régi sor (pl. hiányzó DELETE RLS jogosultság miatt)
+        final checkRes = await _httpClient
+            .get(
+              Uri.parse(
+                '$_supabaseUrl/rest/v1/bodies?select=id&monitor_mac=eq.$encodedMac&limit=1',
+              ),
+              headers: _headers,
+            )
+            .timeout(const Duration(seconds: 4));
+        if (checkRes.statusCode == 200) {
+          final remaining = jsonDecode(checkRes.body);
+          if (remaining is List && remaining.isNotEmpty) {
+            // A szerver RLS szabálya nem engedte a régi fióksorok törlését: a helyi torony marad a mérvadó!
+            return;
+          }
+        }
+
+        final List<BoxElement> snapshotBoxes = List<BoxElement>.from(
+          hive.boxes,
+        );
+        int insertedCount = 0;
+        for (int i = 0; i < snapshotBoxes.length; i++) {
+          final box = snapshotBoxes[i];
+          final payload = _buildBodyPayload(mac, box, i + 1);
+          final res = await _postWithSchemaFallback('bodies', payload);
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            insertedCount++;
+            if (res.body.isNotEmpty) {
+              final decoded = jsonDecode(res.body);
+              Map<String, dynamic>? row;
+              if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+                row = Map<String, dynamic>.from(decoded.first as Map);
+              } else if (decoded is Map) {
+                row = Map<String, dynamic>.from(decoded);
+              }
+              final int? newId = (row?['id'] as num?)?.toInt();
+              if (newId != null) {
+                box.dbId = newId;
+              }
+            }
+          }
+        }
+
+        await _patchWithSchemaFallback(
+          'monitors',
+          'mac_address=eq.$mac',
+          {
+            'tower_updated_at': hive.towerUpdatedAt.toUtc().toIso8601String(),
+            'updated_at': hive.updatedAt.toUtc().toIso8601String(),
+            'feeding_mode': hive.feedingMode,
+            'is_auto_paired': hive.isAutoPaired,
+            'paired_tank_id': hive.pairedTankId,
+          },
+        );
+
+        if (insertedCount == snapshotBoxes.length) {
+          _towerDirtyHives.remove(mac);
+          await _saveHivesBoxesLocally();
+          notifyListeners();
+        }
+      } catch (e) {
+        debugPrint('Torony Supabase szinkron hiba ($mac): $e');
+      }
+    });
+
+    _towerSyncInFlight[mac] = next.whenComplete(() {
+      if (identical(_towerSyncInFlight[mac], next)) {
+        _towerSyncInFlight.remove(mac);
+      }
+    });
+    return next;
+  }
+
+  /// Kaptár állapotának mentése a Supabase `public.monitors` táblájába visszaigazolás-ellenőrzéssel:
+  /// csak akkor törli a helyi `state_dirty` jelzőt, ha a szerver ténylegesen visszaadta a frissített sort!
+  Future<void> _syncHiveStateToSupabase(HiveData targetHive) async {
+    final HiveData hive = _canonicalHive(targetHive);
+    final String mac = hive.id;
+    _stateDirtyHives.add(mac);
+    _userStateAt[mac] = hive.updatedAt;
+    final payload = _buildMonitorPayload(hive);
+
+    if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty || !_isOnline) {
+      await _patchToSupabase('monitors', 'mac_address=eq.$mac', payload);
+      return;
+    }
+
+    try {
+      final res = await _patchWithSchemaFallback(
+        'monitors',
+        'mac_address=eq.$mac',
+        payload,
+      );
+      if (res.statusCode >= 200 && res.statusCode < 300 && res.body.isNotEmpty) {
+        final decoded = jsonDecode(res.body);
+        Map<String, dynamic>? savedRow;
+        if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+          savedRow = Map<String, dynamic>.from(decoded.first as Map);
+        } else if (decoded is Map) {
+          savedRow = Map<String, dynamic>.from(decoded);
+        }
+        if (savedRow != null &&
+            savedRow.containsKey('status') &&
+            savedRow.containsKey('family_function') &&
+            savedRow['status']?.toString() == hive.status &&
+            savedRow['family_function']?.toString() == hive.familyFunction) {
+          _stateDirtyHives.remove(mac);
+          await _saveHivesBoxesLocally();
+          _clearConnectionError();
+          notifyListeners();
+          return;
+        }
+      }
+      if (res.statusCode == 401 ||
+          res.statusCode == 403 ||
+          res.statusCode == 408 ||
+          res.statusCode == 429 ||
+          res.statusCode >= 500) {
+        _recordHttpConnectionError(res.statusCode, res.body);
+      }
+    } catch (e) {
+      _recordExceptionConnectionError(e);
+    }
+    // A `mac` a `_stateDirtyHives`-ban marad (és a `local_hives_boxes`-ban lemezre van mentve),
+    // így ha az appot kilövik vagy megszakad a kapcsolat, a következő induláskor a `syncWithSupabase()`
+    // automatikusan befejezi a legfrissebb állapot felküldését!
+  }
+
+  /// Demaree (szaporítás) mód be- vagy kikapcsolása a kaptártornyon:
+  /// ha aktív és van anyarács, a legfelső keretes fiók szerepe Fészek (Demaree) lesz!
+  void setHiveDemareeMode(HiveData targetHive, bool enabled) {
+    final HiveData hive = _canonicalHive(targetHive);
+    if (!identical(hive, targetHive)) {
+      _copyHiveMutableState(targetHive, hive);
+    }
+    hive.isDemaree = enabled;
+    final DateTime nowUtc = DateTime.now().toUtc();
+    hive.towerUpdatedAt = nowUtc;
+    hive.updatedAt = nowUtc;
+    _userStateAt[hive.id] = nowUtc;
+    _userTowerAt[hive.id] = nowUtc;
+    _stateDirtyHives.add(hive.id);
+    _towerDirtyHives.add(hive.id);
+    hive.applyPositionalBoxRoles();
+    _syncHiveTowerToSupabase(hive);
+    _syncHiveStateToSupabase(hive);
+
+    logHistoryEvent(
+      hive.id,
+      'demaree_valtas',
+      enabled
+          ? 'Demaree szaporítás bekapcsolva: az anyarács feletti legfelső fiók fészekként működik.'
+          : 'Demaree szaporítás kikapcsolva: az anyarács feletti fiókok méztérként működnek.',
+    );
+
+    if (!identical(hive, targetHive)) {
+      _copyHiveMutableState(hive, targetHive);
+    }
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -2566,6 +2960,7 @@ class HiveRepository extends ChangeNotifier {
         box.type == 'feeder' ||
         box.type == 'roof_feeder' ||
         box.name.toLowerCase().contains('etet');
+    final isPropolis = isPropolisGridBox(box);
 
     if (isRoof &&
         hive.boxes.any(
@@ -2603,6 +2998,9 @@ class HiveRepository extends ChangeNotifier {
         )) {
       return; // Egynél több tetőetető szigorúan tiltott
     }
+    if (isPropolis && hive.boxes.any(isPropolisGridBox)) {
+      return; // Egynél több propoliszháló szigorúan tiltott
+    }
     if (!hive.canFitAdditionalBox(box)) {
       debugPrint(
         'Toronymagasság korlát: ${hive.name} már elérte a max. 4 teljes fiókot (${hive.formattedBoxEquivalent}/4), ${box.name} nem adható hozzá!',
@@ -2612,13 +3010,20 @@ class HiveRepository extends ChangeNotifier {
 
     final DateTime nowLocal = DateTime.now();
     hive.towerUpdatedAt = nowLocal.toUtc();
+    hive.updatedAt = hive.towerUpdatedAt;
+    _userTowerAt[hive.id] = hive.towerUpdatedAt;
+    _userStateAt[hive.id] = hive.updatedAt;
+    _towerDirtyHives.add(hive.id);
+    _stateDirtyHives.add(hive.id);
     box.updatedAt = hive.towerUpdatedAt;
-    if (isEscapement) {
+    if (isEscapement || isPropolis) {
       box.isActive = true;
       box.statusUpdatedAt ??= nowLocal;
     }
     hive.boxes.add(box);
     sortHiveBoxes(hive.boxes); // Szigorú méhészeti szabályok betartása (pollengyűjtő közvetlenül az aljdeszkán, tetőetető közvetlenül a tető alatt)
+    // Pozícióalapú szerep (anyarács alatt: fészek, felette: méztér / Demaree legfelül: fészek)
+    hive.applyPositionalBoxRoles();
     final int calculatedPos = hive.boxes.indexOf(box) + 1;
 
     final Map<String, dynamic> bodyPayload = _buildBodyPayload(
@@ -2627,29 +3032,8 @@ class HiveRepository extends ChangeNotifier {
       calculatedPos,
     );
 
-    _postToSupabase('bodies', bodyPayload).then((inserted) {
-      final int? newId = (inserted?['id'] as num?)?.toInt();
-      if (newId != null && box.dbId == null) {
-        box.dbId = newId;
-        _saveHivesBoxesLocally();
-      }
-    });
-    // Az eltolódott felsőbb fiókok pozíciójának frissítése az adatbázisban is
-    for (int i = calculatedPos; i < hive.boxes.length; i++) {
-      final shifted = hive.boxes[i];
-      if (!identical(shifted, box) && shifted.dbId != null) {
-        _patchToSupabase('bodies', 'id=eq.${shifted.dbId}', {
-          'position_index': i + 1,
-        });
-      }
-    }
-    _patchToSupabase('monitors', 'mac_address=eq.${hive.id}', {
-      'tower_updated_at': hive.towerUpdatedAt.toIso8601String(),
-      'updated_at': hive.towerUpdatedAt.toIso8601String(),
-      'feeding_mode': hive.feedingMode,
-      'is_auto_paired': hive.isAutoPaired,
-      'paired_tank_id': hive.pairedTankId,
-    });
+    _syncHiveTowerToSupabase(hive);
+    _syncHiveStateToSupabase(hive);
     logHistoryEvent(
       hive.id,
       'torony_bovites',
@@ -2660,7 +3044,7 @@ class HiveRepository extends ChangeNotifier {
     if (!identical(hive, targetHive)) {
       _copyHiveMutableState(hive, targetHive);
     }
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -2683,7 +3067,7 @@ class HiveRepository extends ChangeNotifier {
         box.type == 'feeder' ||
         box.type == 'roof_feeder' ||
         box.name.toLowerCase().contains('etet');
-    if (isPollen || isFeeder) return;
+    if (isPollen || isFeeder || isPropolisGridBox(box)) return;
 
     final int currentIndex = hive.boxes.indexOf(box);
     if (currentIndex == -1) return;
@@ -2694,11 +3078,12 @@ class HiveRepository extends ChangeNotifier {
       targetIndex = currentIndex + 1;
       if (targetIndex >= hive.boxes.length) return;
       final target = hive.boxes[targetIndex];
-      // Nem lehet a tető vagy a tetőetető helyére / fölé tolni
+      // Nem lehet a tető, a tetőetető vagy a propoliszháló helyére / fölé tolni
       if (target.type == 'roof' ||
           target.type == 'feeder' ||
           target.type == 'roof_feeder' ||
-          target.name.toLowerCase().contains('etet')) {
+          target.name.toLowerCase().contains('etet') ||
+          isPropolisGridBox(target)) {
         return;
       }
 
@@ -2723,34 +3108,21 @@ class HiveRepository extends ChangeNotifier {
       hive.boxes[targetIndex] = temp;
     }
 
-    // Pozíciók újraindexelése a memóriában
+    // Pozíciók újraindexelése és pozícióalapú fiókszerepek frissítése (pl. anyarács áthelyezésekor!)
     hive.towerUpdatedAt = DateTime.now().toUtc();
+    _userTowerAt[hive.id] = hive.towerUpdatedAt;
+    _towerDirtyHives.add(hive.id);
     for (int i = 0; i < hive.boxes.length; i++) {
       hive.boxes[i].positionIndex = i;
     }
+    hive.applyPositionalBoxRoles();
 
-    // Hálózati optimalizáció: Csak a ténylegesen megcserélt két fiók pozícióját küldjük a szerverre
     // Szöktető esetén nem írjuk felül az updated_at mezőt, hogy a leszöktetés kezdési ideje sose vesszen el!
     final bCurrent = hive.boxes[currentIndex];
     final bTarget = hive.boxes[targetIndex];
-    final bool currentIsEscapement = bCurrent.type == 'escapement';
-    final bool targetIsEscapement = bTarget.type == 'escapement';
-    if (!currentIsEscapement) bCurrent.updatedAt = hive.towerUpdatedAt;
-    if (!targetIsEscapement) bTarget.updatedAt = hive.towerUpdatedAt;
-    if (bCurrent.dbId != null) {
-      _patchToSupabase('bodies', 'id=eq.${bCurrent.dbId}', {
-        'position_index': currentIndex + 1,
-        if (!currentIsEscapement)
-          'updated_at': bCurrent.updatedAt.toIso8601String(),
-      });
-    }
-    if (bTarget.dbId != null) {
-      _patchToSupabase('bodies', 'id=eq.${bTarget.dbId}', {
-        'position_index': targetIndex + 1,
-        if (!targetIsEscapement)
-          'updated_at': bTarget.updatedAt.toIso8601String(),
-      });
-    }
+    if (bCurrent.type != 'escapement') bCurrent.updatedAt = hive.towerUpdatedAt;
+    if (bTarget.type != 'escapement') bTarget.updatedAt = hive.towerUpdatedAt;
+    _syncHiveTowerToSupabase(hive);
 
     logHistoryEvent(
       hive.id,
@@ -2761,7 +3133,7 @@ class HiveRepository extends ChangeNotifier {
     if (!identical(hive, targetHive)) {
       _copyHiveMutableState(hive, targetHive);
     }
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -2810,7 +3182,6 @@ class HiveRepository extends ChangeNotifier {
     }
 
     final DateTime startLocal = DateTime.now();
-    final String startUtcIso = startLocal.toUtc().toIso8601String();
     final String escapementCode =
         '${hive.id}_ESCAPEMENT_${startLocal.millisecondsSinceEpoch.toString().substring(8)}';
 
@@ -2829,49 +3200,34 @@ class HiveRepository extends ChangeNotifier {
     // (a targetIndex pozícióra szúrjuk be, így a célfiók és a felette lévő összes fiók feljebb tolódik)
     hive.boxes.insert(targetIndex, escapementBox);
     hive.towerUpdatedAt = startLocal.toUtc();
+    hive.updatedAt = hive.towerUpdatedAt;
+    _userTowerAt[hive.id] = hive.towerUpdatedAt;
+    _userStateAt[hive.id] = hive.updatedAt;
+    _towerDirtyHives.add(hive.id);
 
     // Pozíciók újraindexelése
     for (int i = 0; i < hive.boxes.length; i++) {
       hive.boxes[i].positionIndex = i;
     }
 
-    // Új szöktető mentése Supabase-be a pontos kezdési UTC időbélyeggel (telefoncsere-biztos visszaszámláláshoz)
-    _postToSupabase(
-      'bodies',
-      _buildBodyPayload(hive.id, escapementBox, targetIndex + 1),
-    ).then((inserted) {
-      final int? newId = (inserted?['id'] as num?)?.toInt();
-      if (newId != null && escapementBox.dbId == null) {
-        escapementBox.dbId = newId;
-        _saveHivesBoxesLocally();
-      }
-    });
+    _syncHiveTowerToSupabase(hive);
 
-    _patchToSupabase('monitors', 'mac_address=eq.${hive.id}', {
-      'tower_updated_at': startUtcIso,
-      'updated_at': startUtcIso,
-    });
-
+    final DateTime dueLocal = computeNextMorningEscapementDueDate(
+      startLocal,
+      latitude: hive.location.latitude,
+      longitude: hive.location.longitude,
+    );
     logHistoryEvent(
       hive.id,
       'szoktetes',
-      'Méhszöktetés elindítva (${targetBox.name} alatt) – kezdete: $startUtcIso',
+      'Méhszöktetés elindítva (${targetBox.name} alatt) – esedékes másnap napkelte + 1 órakor (${formatTimeHm(dueLocal)})',
       metadata: {
         'target_box': targetBox.name,
         'escapement_code': escapementCode,
         'position_index': targetIndex + 1,
+        'due_at': dueLocal.toUtc().toIso8601String(),
       },
     );
-
-    // Csak a szöktető FELETT eltolódott elemek pozícióját frissítjük Supabase-ben (az alatta lévők indexe nem változott)
-    for (int i = targetIndex + 1; i < hive.boxes.length; i++) {
-      final b = hive.boxes[i];
-      if (!identical(b, escapementBox) && b.dbId != null) {
-        _patchToSupabase('bodies', 'id=eq.${b.dbId}', {
-          'position_index': i + 1,
-        });
-      }
-    }
 
     // Tisztítjuk az esetleges feladatokat, a méhszöktetés a toronyban lévő Szöktető kereten él visszaszámlálóval
     scheduledTasks.removeWhere(
@@ -2883,7 +3239,7 @@ class HiveRepository extends ChangeNotifier {
     if (!identical(hive, targetHive)) {
       _copyHiveMutableState(hive, targetHive);
     }
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -2911,14 +3267,19 @@ class HiveRepository extends ChangeNotifier {
           (box.code.isNotEmpty && b.code == box.code),
     );
     hive.towerUpdatedAt = DateTime.now().toUtc();
+    hive.updatedAt = hive.towerUpdatedAt;
+    _userTowerAt[hive.id] = hive.towerUpdatedAt;
+    _userStateAt[hive.id] = hive.towerUpdatedAt;
+    _towerDirtyHives.add(hive.id);
+    _stateDirtyHives.add(hive.id);
     for (int i = 0; i < hive.boxes.length; i++) {
       hive.boxes[i].positionIndex = i;
-      if (hive.boxes[i].dbId != null) {
-        _patchToSupabase('bodies', 'id=eq.${hive.boxes[i].dbId}', {
-          'position_index': i + 1,
-        });
-      }
     }
+    // Ha anyarácsot vagy legfelső fiókot vettünk ki, a fennmaradó fiókok szerepe automatikusan frissül!
+    if (!hive.hasQueenExcluder && hive.isDemaree) {
+      hive.isDemaree = false;
+    }
+    hive.applyPositionalBoxRoles();
 
     // Ha szöktetőt veszünk ki, töröljük a kapcsolódó 24 órás feladatot is
     if (box.type == 'escapement' ||
@@ -2938,26 +3299,8 @@ class HiveRepository extends ChangeNotifier {
       _syrupPump.pairedHiveNames.remove(hive.name);
     }
 
-    if (box.dbId != null) {
-      _deleteFromSupabase('bodies', 'id=eq.${box.dbId}');
-    } else if (removedIdx >= 0) {
-      _deleteFromSupabase(
-        'bodies',
-        'monitor_mac=eq.${hive.id}&body_function=eq.${box.type}&position_index=eq.${removedIdx + 1}',
-      );
-    } else {
-      _deleteFromSupabase(
-        'bodies',
-        'monitor_mac=eq.${hive.id}&body_function=eq.${box.type}',
-      );
-    }
-    _patchToSupabase('monitors', 'mac_address=eq.${hive.id}', {
-      'tower_updated_at': hive.towerUpdatedAt.toIso8601String(),
-      'updated_at': hive.towerUpdatedAt.toIso8601String(),
-      'feeding_mode': hive.feedingMode,
-      'is_auto_paired': hive.isAutoPaired,
-      'paired_tank_id': hive.pairedTankId,
-    });
+    _syncHiveTowerToSupabase(hive);
+    _syncHiveStateToSupabase(hive);
     logHistoryEvent(
       hive.id,
       'torony_csokkentes',
@@ -2968,7 +3311,7 @@ class HiveRepository extends ChangeNotifier {
     if (!identical(hive, targetHive)) {
       _copyHiveMutableState(hive, targetHive);
     }
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -3035,18 +3378,17 @@ class HiveRepository extends ChangeNotifier {
     // 2. Csere a megmaradó fiókokra (garantáltan érintetlen marad minden alsó fiók)
     hive.boxes.clear();
     hive.boxes.addAll(remainingBoxes);
+    hive.towerUpdatedAt = DateTime.now().toUtc();
+    hive.updatedAt = hive.towerUpdatedAt;
+    _userTowerAt[hive.id] = hive.towerUpdatedAt;
+    _userStateAt[hive.id] = hive.updatedAt;
+    _towerDirtyHives.add(hive.id);
+    _stateDirtyHives.add(hive.id);
 
-    // 3. Supabase-ből a konkrétan elvett fiókok törlése egyedi ID vagy típus alapján
-    for (var b in removedBoxes) {
-      if (b.dbId != null) {
-        _deleteFromSupabase('bodies', 'id=eq.${b.dbId}');
-      } else {
-        _deleteFromSupabase(
-          'bodies',
-          'monitor_mac=eq.${hive.id}&body_function=eq.${b.type}',
-        );
-      }
+    if (!hive.hasQueenExcluder && hive.isDemaree) {
+      hive.isDemaree = false;
     }
+    hive.applyPositionalBoxRoles();
 
     // 4. Kapcsolódó méhszöktetési feladatok törlése
     scheduledTasks.removeWhere(
@@ -3055,15 +3397,12 @@ class HiveRepository extends ChangeNotifier {
           (t.id.contains('ESCAPEMENT') || t.title.contains('Méhszöktetés')),
     );
 
-    // 5. Pozíciók újrarendezése és mentése (csak a megváltozott indexű felső elemre küldünk PATCH-et)
+    // 5. Pozíciók újrarendezése és atomikus Supabase toronyszinkron
     for (int i = 0; i < hive.boxes.length; i++) {
       hive.boxes[i].positionIndex = i;
-      if (i >= escapementIndex && hive.boxes[i].dbId != null) {
-        _patchToSupabase('bodies', 'id=eq.${hive.boxes[i].dbId}', {
-          'position_index': i + 1,
-        });
-      }
     }
+    _syncHiveTowerToSupabase(hive);
+    _syncHiveStateToSupabase(hive);
 
     final int removedSuperCount =
         removedBoxes.length - 1; // Szöktető nélkül az elvett mézterek száma
@@ -3078,7 +3417,7 @@ class HiveRepository extends ChangeNotifier {
     if (!identical(hive, targetHive)) {
       _copyHiveMutableState(hive, targetHive);
     }
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
     return removedSuperCount;
   }
@@ -3171,9 +3510,16 @@ class HiveRepository extends ChangeNotifier {
   ) {
     final HiveData hive = _canonicalHive(targetHive);
     final DateTime nowLocal = DateTime.now();
+    final DateTime nowUtc = nowLocal.toUtc();
+    hive.updatedAt = nowUtc;
+    hive.towerUpdatedAt = nowUtc;
+    _userStateAt[hive.id] = nowUtc;
+    _userTowerAt[hive.id] = nowUtc;
+    _stateDirtyHives.add(hive.id);
+    _towerDirtyHives.add(hive.id);
     box.isActive = newValue;
     box.statusUpdatedAt = newValue ? nowLocal : null;
-    box.updatedAt = nowLocal.toUtc();
+    box.updatedAt = nowUtc;
     for (final b in hive.boxes) {
       if (identical(b, box) ||
           (box.dbId != null && b.dbId == box.dbId) ||
@@ -3201,14 +3547,7 @@ class HiveRepository extends ChangeNotifier {
     if (box.dbId != null) {
       _patchToSupabase('bodies', 'id=eq.${box.dbId}', patchPayload);
     } else {
-      final String funcFilter = box.type == 'bottom'
-          ? 'eq.bottom'
-          : 'in.(${box.type},pollen_trap,pollen,viragpor,11)';
-      _patchToSupabase(
-        'bodies',
-        'monitor_mac=eq.${hive.id}&body_function=$funcFilter',
-        patchPayload,
-      );
+      _syncHiveTowerToSupabase(hive);
     }
 
     logHistoryEvent(
@@ -3220,7 +3559,7 @@ class HiveRepository extends ChangeNotifier {
     if (!identical(hive, targetHive)) {
       _copyHiveMutableState(hive, targetHive);
     }
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -3313,6 +3652,7 @@ class HiveRepository extends ChangeNotifier {
     to.status = from.status;
     to.familyFunction = from.familyFunction;
     to.protocol = from.protocol;
+    to.isDemaree = from.isDemaree;
     to.temp = from.temp;
     to.humidity = from.humidity;
     to.extTemp = from.extTemp;
@@ -3366,7 +3706,10 @@ class HiveRepository extends ChangeNotifier {
     bool skipRelapseCheck = false,
   }) {
     hive.name = sanitizeHiveDisplayName(hive.name);
-    hive.updatedAt = DateTime.now().toUtc();
+    final DateTime nowUtc = DateTime.now().toUtc();
+    hive.updatedAt = nowUtc;
+    _userStateAt[hive.id] = nowUtc;
+    _stateDirtyHives.add(hive.id);
     final HiveData canonical = _canonicalHive(hive);
     if (!identical(canonical, hive)) {
       _copyHiveMutableState(hive, canonical);
@@ -3383,7 +3726,7 @@ class HiveRepository extends ChangeNotifier {
       _syncQueenToSupabase(canonical.queen!);
     }
     final payload = _buildMonitorPayload(canonical);
-    _patchToSupabase('monitors', 'mac_address=eq.${canonical.id}', payload);
+    _syncHiveStateToSupabase(canonical);
     if (historyEventType != null &&
         historyDescription != null &&
         historyDescription.isNotEmpty) {
@@ -3394,7 +3737,7 @@ class HiveRepository extends ChangeNotifier {
         metadata: payload,
       );
     }
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -3618,6 +3961,10 @@ class HiveRepository extends ChangeNotifier {
     }
     hive.towerUpdatedAt = nowUtc;
     hive.updatedAt = nowUtc;
+    _userStateAt[hive.id] = nowUtc;
+    _userTowerAt[hive.id] = nowUtc;
+    _stateDirtyHives.add(hive.id);
+    _towerDirtyHives.add(hive.id);
 
     // Minden korábbi nyitott teendő törlése a kaptáron, helyette azonnali Hans-protokoll feladat
     _scheduledTasks.removeWhere((t) => t.hiveId == hive.id && !t.isCompleted);
@@ -3663,11 +4010,8 @@ class HiveRepository extends ChangeNotifier {
       tags: 'rotating_light,fire,biohazard',
     );
 
-    _patchToSupabase(
-      'monitors',
-      'mac_address=eq.${hive.id}',
-      _buildMonitorPayload(hive),
-    );
+    _syncHiveTowerToSupabase(hive);
+    _syncHiveStateToSupabase(hive);
     _saveHivesBoxesLocally(immediate: true);
     evaluateLiveEmergencies(notify: false);
     notifyListeners();
@@ -3714,6 +4058,7 @@ class HiveRepository extends ChangeNotifier {
     required bool withBroodFrames,
     required int broodFrameCount,
     required bool withNurseBees,
+    int nurseBeeFrameCount = 1,
     HiveData? donorHive,
   }) {
     final HiveData hive = _canonicalHive(targetHive);
@@ -3723,12 +4068,15 @@ class HiveRepository extends ChangeNotifier {
     if (hive.isQuarantined) return false;
     if (donor != null && donor.isQuarantined) return false;
 
+    final int effectiveNurseFrames = nurseBeeFrameCount > 0
+        ? nurseBeeFrameCount
+        : 1;
     final List<String> parts = [];
     if (withBroodFrames && broodFrameCount > 0) {
       parts.add('$broodFrameCount db fedett fias kerettel');
     }
     if (withNurseBees) {
-      parts.add('dajkaméhekkel');
+      parts.add('$effectiveNurseFrames keretnyi dajkaméhhel');
     }
     if (parts.isEmpty) return false;
 
@@ -3777,7 +4125,7 @@ class HiveRepository extends ChangeNotifier {
     // A <= 0 (még nem mért / nullázott) szenzorértékeket is egészséges szintre állítjuk!
     final double addedKg =
         (withBroodFrames ? broodFrameCount * 2.5 : 0.0) +
-        (withNurseBees ? 0.8 : 0.0);
+        (withNurseBees ? effectiveNurseFrames * 0.35 : 0.0);
 
     double peerAvgComparableWeight = 0.0;
     int peerCount = 0;
@@ -3902,12 +4250,11 @@ class HiveRepository extends ChangeNotifier {
     if (!identical(hive, targetHive)) {
       _copyHiveMutableState(targetHive, hive);
     }
-    hive.updatedAt = DateTime.now().toUtc();
-    _patchToSupabase(
-      'monitors',
-      'mac_address=eq.${hive.id}',
-      _buildMonitorPayload(hive),
-    );
+    final nowUtc = DateTime.now().toUtc();
+    hive.updatedAt = nowUtc;
+    _userStateAt[hive.id] = nowUtc;
+    _stateDirtyHives.add(hive.id);
+    _syncHiveStateToSupabase(hive);
     logHistoryEvent(
       hive.id,
       'etetes_beallitas',
@@ -3923,7 +4270,7 @@ class HiveRepository extends ChangeNotifier {
         'feeder_calib_full_mm': hive.feederCalibFullMm,
       },
     );
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -4288,9 +4635,440 @@ class HiveRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ===========================================================================
+  // ADATBÁZIS-VEZÉRELT FOLYAMATOK ÉS IDŐZÍTÉSEK
+  // (public.workflow_templates / public.workflow_steps / public.hive_workflows)
+  // Offline-first: SharedPreferences cache + beépített alapértelmezések.
+  // Hot-reload biztos: minden új mező nullable, lusta inicializálással.
+  // ===========================================================================
+  List<WorkflowTemplate>? _workflowTemplates;
+  List<WorkflowStepDef>? _workflowSteps;
+  List<HiveWorkflowState>? _hiveWorkflows;
+
+  List<WorkflowTemplate> get workflowTemplates {
+    final list = _workflowTemplates ??=
+        DefaultBeeWorkflows.createDefaultTemplates();
+    list.sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
+    return list;
+  }
+
+  List<WorkflowStepDef> get workflowSteps =>
+      _workflowSteps ??= DefaultBeeWorkflows.createDefaultSteps();
+
+  List<HiveWorkflowState> get hiveWorkflows =>
+      _hiveWorkflows ??= <HiveWorkflowState>[];
+
+  /// Régi / alias tervkódok leképezése az adatbázis kódjaira.
+  static String normalizeWorkflowCode(String code) {
+    if (code == 'anyanevelesi_mesterterv') return 'alcas_mesterterv';
+    return code;
+  }
+
+  WorkflowTemplate? getWorkflowTemplate(String code) {
+    final String c = normalizeWorkflowCode(code);
+    for (final t in workflowTemplates) {
+      if (t.code == c) return t;
+    }
+    return null;
+  }
+
+  List<WorkflowStepDef> getStepsForWorkflow(String code) {
+    final String c = normalizeWorkflowCode(code);
+    final list = workflowSteps.where((s) => s.workflowCode == c).toList()
+      ..sort((a, b) => a.stepOrder.compareTo(b.stepOrder));
+    return list;
+  }
+
+  WorkflowStepDef? getStepByKey(String workflowCode, String stepKey) {
+    for (final s in getStepsForWorkflow(workflowCode)) {
+      if (s.stepKey == stepKey) return s;
+    }
+    return null;
+  }
+
+  /// Teljes időtartam (nap) egy ütemterv utolsó lépéséig.
+  int getWorkflowTotalDays(String code) {
+    final steps = getStepsForWorkflow(code);
+    if (steps.isEmpty) return 0;
+    final int maxH = steps
+        .map((s) => s.delayHours)
+        .reduce((a, b) => a > b ? a : b);
+    return (maxH / 24).ceil();
+  }
+
+  /// Időzítő-szabály (timer_rule) óraértéke az adatbázisból, tartalékkal.
+  int getTimerHours(String workflowCode, {required int fallbackHours}) {
+    final steps = getStepsForWorkflow(workflowCode);
+    if (steps.isEmpty) return fallbackHours;
+    final int h = steps.first.delayHours;
+    return h > 0 ? h : fallbackHours;
+  }
+
+  int get escapementDurationHours =>
+      getTimerHours('szoktetes_24h', fallbackHours: 24);
+  int get varroaBoardDurationHours =>
+      getTimerHours('varroa_aljdeszka', fallbackHours: 72);
+  int get varroaBoardDurationDays => (varroaBoardDurationHours / 24).ceil();
+  int get pollenTrapDurationHours =>
+      getTimerHours('pollengyujto_urites', fallbackHours: 24);
+
+  int get queenCageDurationHours {
+    final s = getStepByKey('anyasitas', 'introduced_cage');
+    return (s != null && s.delayHours > 0) ? s.delayHours : 72;
+  }
+
+  int get queenCageDurationDays => (queenCageDurationHours / 24).ceil();
+
+  int get queenChewoutLockHours {
+    final s = getStepByKey('anyasitas', 'introduced_chewout');
+    if (s == null) return 336;
+    if (s.lockHours > 0) return s.lockHours;
+    return s.delayHours > 0 ? s.delayHours : 336;
+  }
+
+  int get queenChewoutLockDays => (queenChewoutLockHours / 24).ceil();
+
+  int get queenLockAcousticIntervalMin {
+    final s = getStepByKey('anyasitas', 'introduced_chewout');
+    final int? v = s?.acousticIntervalMin;
+    return (v != null && v > 0) ? v : 15;
+  }
+
+  DateTime computeQueenCageDueDate(DateTime start) {
+    final s = getStepByKey('anyasitas', 'introduced_cage');
+    if (s != null && s.delayHours > 0) return s.computeDueDate(start);
+    return DateTime(start.year, start.month, start.day + 3, 10, 0);
+  }
+
+  DateTime computeQueenLockEnd(DateTime start) =>
+      start.add(Duration(hours: queenChewoutLockHours));
+
+  bool _isAnyasitasStepTitle(String title) {
+    for (final s in getStepsForWorkflow('anyasitas')) {
+      if (s.title.isNotEmpty && title.startsWith(s.title)) return true;
+    }
+    return false;
+  }
+
+  HiveWorkflowState? getHiveWorkflowState(String hiveId, String workflowCode) {
+    for (final w in hiveWorkflows) {
+      if (w.monitorMac == hiveId && w.workflowCode == workflowCode) return w;
+    }
+    return null;
+  }
+
+  /// Egy kaptár szekvenciális folyamatának aktuális lépését rögzíti
+  /// helyben ÉS a Supabase `hive_workflows` táblájában (offline sorral).
+  void setHiveWorkflowStep(
+    String hiveId,
+    String workflowCode,
+    String stepKey, {
+    bool isCompleted = false,
+    DateTime? dueAt,
+  }) {
+    final WorkflowStepDef? step = getStepByKey(workflowCode, stepKey);
+    final DateTime now = DateTime.now();
+    HiveWorkflowState? state = getHiveWorkflowState(hiveId, workflowCode);
+    if (state == null) {
+      state = HiveWorkflowState(
+        monitorMac: hiveId,
+        workflowCode: workflowCode,
+        currentStepOrder: step?.stepOrder ?? 1,
+        stepKey: stepKey,
+        startedAt: now,
+        stepStartedAt: now,
+      );
+      hiveWorkflows.add(state);
+    }
+    state.currentStepOrder = step?.stepOrder ?? state.currentStepOrder;
+    state.stepKey = stepKey;
+    state.stepStartedAt = now;
+    state.dueAt = dueAt ?? step?.computeDueDate(now);
+    state.isCompleted = isCompleted;
+
+    final Map<String, dynamic> payload = state.toJson(includeId: false);
+    // Write-Ahead sorrend: mindkét művelet azonnal bekerül az offline_queue-ba,
+    // így azonnali kilövés esetén is a következő induláskor sorrendben lefut!
+    _deleteFromSupabase(
+      'hive_workflows',
+      'monitor_mac=eq.$hiveId&workflow_code=eq.$workflowCode',
+    );
+    _postToSupabase('hive_workflows', payload).then((inserted) {
+      final int? newId = (inserted?['id'] as num?)?.toInt();
+      if (newId != null) state!.dbId = newId;
+    });
+    _saveHivesBoxesLocally(immediate: true);
+  }
+
+  void clearHiveWorkflow(String hiveId, String workflowCode) {
+    hiveWorkflows.removeWhere(
+      (w) => w.monitorMac == hiveId && w.workflowCode == workflowCode,
+    );
+    _deleteFromSupabase(
+      'hive_workflows',
+      'monitor_mac=eq.$hiveId&workflow_code=eq.$workflowCode',
+    );
+    _saveHivesBoxesLocally(immediate: true);
+  }
+
+  // ---------- Szerkesztő CRUD (Iroda → Folyamatok & Időzítések) ----------
+
+  void saveWorkflowTemplate(WorkflowTemplate template, {bool isNew = false}) {
+    final list = workflowTemplates;
+    final idx = list.indexWhere((t) => t.code == template.code);
+    if (idx >= 0) {
+      list[idx] = template;
+    } else {
+      list.add(template);
+      isNew = true;
+    }
+    if (isNew) {
+      _postToSupabase('workflow_templates', {
+        ...template.toJson(),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      });
+    } else {
+      _patchToSupabase('workflow_templates', 'code=eq.${template.code}', {
+        ...template.toJson(),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      });
+    }
+    _saveHivesBoxesLocally();
+    notifyListeners();
+  }
+
+  void deleteWorkflowTemplate(String code) {
+    workflowTemplates.removeWhere((t) => t.code == code);
+    workflowSteps.removeWhere((s) => s.workflowCode == code);
+    _deleteFromSupabase('workflow_steps', 'workflow_code=eq.$code');
+    _deleteFromSupabase('workflow_templates', 'code=eq.$code');
+    _saveHivesBoxesLocally();
+    notifyListeners();
+  }
+
+  void updateWorkflowStep(WorkflowStepDef step) {
+    final payload = step.toJson(includeId: false)
+      ..['updated_at'] = DateTime.now().toUtc().toIso8601String();
+    if (step.dbId != null) {
+      _patchToSupabase('workflow_steps', 'id=eq.${step.dbId}', payload);
+    } else {
+      _patchToSupabase(
+        'workflow_steps',
+        'workflow_code=eq.${step.workflowCode}&step_order=eq.${step.stepOrder}',
+        payload,
+      );
+    }
+    _saveHivesBoxesLocally();
+    notifyListeners();
+  }
+
+  void addWorkflowStep(WorkflowStepDef step) {
+    final existing = getStepsForWorkflow(step.workflowCode);
+    if (existing.any((s) => s.stepOrder == step.stepOrder)) {
+      step.stepOrder = existing.isEmpty
+          ? 1
+          : existing.map((s) => s.stepOrder).reduce((a, b) => a > b ? a : b) +
+                1;
+    }
+    workflowSteps.add(step);
+    _postToSupabase('workflow_steps', step.toJson(includeId: false)).then((
+      inserted,
+    ) {
+      final int? newId = (inserted?['id'] as num?)?.toInt();
+      if (newId != null) {
+        step.dbId = newId;
+        _saveHivesBoxesLocally();
+      }
+    });
+    _saveHivesBoxesLocally();
+    notifyListeners();
+  }
+
+  void deleteWorkflowStep(WorkflowStepDef step) {
+    workflowSteps.remove(step);
+    if (step.dbId != null) {
+      _deleteFromSupabase('workflow_steps', 'id=eq.${step.dbId}');
+    } else {
+      _deleteFromSupabase(
+        'workflow_steps',
+        'workflow_code=eq.${step.workflowCode}&step_order=eq.${step.stepOrder}',
+      );
+    }
+    _saveHivesBoxesLocally();
+    notifyListeners();
+  }
+
+  /// Visszaállítja a beépített alapértékeket (csak helyben; a DB-t nem írja felül).
+  void resetWorkflowsToDefaultsLocally() {
+    _workflowTemplates = DefaultBeeWorkflows.createDefaultTemplates();
+    _workflowSteps = DefaultBeeWorkflows.createDefaultSteps();
+    _saveHivesBoxesLocally();
+    notifyListeners();
+  }
+
+  Map<String, dynamic> _workflowCacheJson() => {
+    'templates': workflowTemplates.map((t) => t.toJson()).toList(),
+    'steps': workflowSteps.map((s) => s.toJson()).toList(),
+    'hive_workflows': hiveWorkflows.map((w) => w.toJson()).toList(),
+  };
+
+  void _loadWorkflowCacheJson(String? raw) {
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final tpl = decoded['templates'];
+      if (tpl is List && tpl.isNotEmpty) {
+        final loaded = tpl
+            .whereType<Map>()
+            .map((m) => WorkflowTemplate.fromJson(Map<String, dynamic>.from(m)))
+            .where((t) => t.code.isNotEmpty)
+            .toList();
+        // Új beépített sablonok (ha a cache régebbi) megmaradnak
+        for (final def in DefaultBeeWorkflows.createDefaultTemplates()) {
+          if (!loaded.any((t) => t.code == def.code)) loaded.add(def);
+        }
+        _workflowTemplates = loaded;
+      }
+      final st = decoded['steps'];
+      if (st is List && st.isNotEmpty) {
+        final loaded = st
+            .whereType<Map>()
+            .map((m) => WorkflowStepDef.fromJson(Map<String, dynamic>.from(m)))
+            .where((s) => s.workflowCode.isNotEmpty)
+            .toList();
+        final codes = loaded.map((s) => s.workflowCode).toSet();
+        for (final def in DefaultBeeWorkflows.createDefaultSteps()) {
+          if (!codes.contains(def.workflowCode)) loaded.add(def);
+        }
+        _workflowSteps = loaded;
+      }
+      final hw = decoded['hive_workflows'];
+      if (hw is List) {
+        _hiveWorkflows = hw
+            .whereType<Map>()
+            .map(
+              (m) => HiveWorkflowState.fromJson(Map<String, dynamic>.from(m)),
+            )
+            .toList();
+      }
+    } catch (e) {
+      debugPrint('Folyamat-cache betöltési hiba: $e');
+    }
+  }
+
+  /// Folyamat-definíciók letöltése. Ha a migráció még nem futott (404),
+  /// csendben a helyi / beépített definíciókkal dolgozunk tovább.
+  Future<void> _syncWorkflowsFromSupabase() async {
+    Future<http.Response?> getQuiet(String path) => _httpClient
+        .get(Uri.parse('$_supabaseUrl/rest/v1/$path'), headers: _headers)
+        .timeout(const Duration(seconds: 5))
+        .then<http.Response?>((r) => r, onError: (_) => null);
+
+    try {
+      final results = await Future.wait<http.Response?>([
+        getQuiet('workflow_templates?select=*&order=sort_order.asc'),
+        getQuiet(
+          'workflow_steps?select=*&order=workflow_code.asc,step_order.asc',
+        ),
+        getQuiet('hive_workflows?select=*'),
+      ]);
+      bool changed = false;
+
+      final tplRes = results[0];
+      if (tplRes != null && tplRes.statusCode == 200) {
+        final List<dynamic> rows = jsonDecode(tplRes.body);
+        if (rows.isNotEmpty) {
+          final list = workflowTemplates;
+          for (final r in rows.whereType<Map>()) {
+            final t = WorkflowTemplate.fromJson(Map<String, dynamic>.from(r));
+            if (t.code.isEmpty) continue;
+            final idx = list.indexWhere((e) => e.code == t.code);
+            if (idx >= 0) {
+              list[idx] = t;
+            } else {
+              list.add(t);
+            }
+          }
+          changed = true;
+        }
+      }
+
+      final stRes = results[1];
+      if (stRes != null && stRes.statusCode == 200) {
+        final List<dynamic> rows = jsonDecode(stRes.body);
+        if (rows.isNotEmpty) {
+          final dbSteps = rows
+              .whereType<Map>()
+              .map(
+                (r) => WorkflowStepDef.fromJson(Map<String, dynamic>.from(r)),
+              )
+              .where((s) => s.workflowCode.isNotEmpty)
+              .toList();
+          final dbCodes = dbSteps.map((s) => s.workflowCode).toSet();
+          final merged = workflowSteps
+              .where((s) => !dbCodes.contains(s.workflowCode))
+              .toList()
+            ..addAll(dbSteps);
+          _workflowSteps = merged;
+          changed = true;
+        }
+      }
+
+      final hwRes = results[2];
+      if (hwRes != null && hwRes.statusCode == 200) {
+        final List<dynamic> rows = jsonDecode(hwRes.body);
+        final List<HiveWorkflowState> remoteList = rows
+            .whereType<Map>()
+            .map(
+              (r) => HiveWorkflowState.fromJson(Map<String, dynamic>.from(r)),
+            )
+            .toList();
+        // Megőrizzük azokat a helyi munkafolyamat-lépéseket is, amelyek még az offline_queue-ban várnak!
+        for (final localWf in hiveWorkflows) {
+          final bool inRemote = remoteList.any(
+            (rw) =>
+                rw.monitorMac == localWf.monitorMac &&
+                rw.workflowCode == localWf.workflowCode,
+          );
+          final bool pendingInQueue = _offlineQueue.any(
+            (q) =>
+                q['table'] == 'hive_workflows' &&
+                q['method'] == 'POST' &&
+                q['data'] is Map &&
+                q['data']['monitor_mac'] == localWf.monitorMac &&
+                q['data']['workflow_code'] == localWf.workflowCode,
+          );
+          if (!inRemote && pendingInQueue) {
+            remoteList.add(localWf);
+          }
+        }
+        _hiveWorkflows = remoteList;
+        changed = true;
+      }
+
+      if (changed) _saveHivesBoxesLocally();
+    } catch (e) {
+      debugPrint('Folyamat-definíciók szinkron hiba (nem kritikus): $e');
+    }
+  }
+
   void schedulePlanForHive(String hiveId, String planType, DateTime startDate) {
     List<ScheduledTask> newTasks = [];
-    if (planType == 'petes_mesterterv') {
+    final String wfCode = normalizeWorkflowCode(planType);
+    final WorkflowTemplate? wfTemplate = getWorkflowTemplate(wfCode);
+    final List<WorkflowStepDef> wfSteps = getStepsForWorkflow(wfCode);
+    if (wfTemplate != null &&
+        wfSteps.isNotEmpty &&
+        wfTemplate.mode != 'timer_rule') {
+      // Adatbázisban szerkeszthető ütemterv
+      newTasks = DefaultBeeWorkflows.generateScheduledTasks(
+        hiveId: hiveId,
+        template: wfTemplate,
+        steps: wfSteps,
+        startDate: startDate,
+      );
+    } else if (planType == 'petes_mesterterv') {
       newTasks = TreatmentAdviser.generatePetesMasterPlan(hiveId, startDate);
     } else if (planType == 'alcas_mesterterv') {
       newTasks = TreatmentAdviser.generateAlcasMasterPlan(hiveId, startDate);
@@ -4396,7 +5174,7 @@ class HiveRepository extends ChangeNotifier {
       'kezelési_terv',
       'Kezelés / munkaterv rögzítve: $planType (${newTasks.length} lépés).',
     );
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -4428,7 +5206,7 @@ class HiveRepository extends ChangeNotifier {
         break;
       }
     }
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -4453,7 +5231,7 @@ class HiveRepository extends ChangeNotifier {
       'feladat_utemezes',
       'Új feladat ütemezve (${task.scheduledDate.toIso8601String().split("T").first}): ${task.title}',
     );
-    _saveHivesBoxesLocally();
+    _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -4486,7 +5264,8 @@ class HiveRepository extends ChangeNotifier {
       return t.id.contains('QUEEN') ||
           t.title.contains('Anyakalitka') ||
           t.title.contains('Anya elfogadás') ||
-          t.title.contains('Anyásítás vizsgálata');
+          t.title.contains('Anyásítás vizsgálata') ||
+          _isAnyasitasStepTitle(t.title);
     }).toList();
 
     for (final oldTask in toClose) {
@@ -4521,30 +5300,37 @@ class HiveRepository extends ChangeNotifier {
       _copyHiveMutableState(targetHive, hive);
     }
     final now = DateTime.now();
-    final inspection3Day = DateTime(now.year, now.month, now.day + 3, 10, 0);
+    final inspection3Day = computeQueenCageDueDate(now);
+    final int cageDays = queenCageDurationDays;
+    final int lockDays = queenChewoutLockDays;
 
     // Lezárjuk és eltávolítjuk a korábbi anyacserés teendőket memóriában ÉS Supabase-ben is!
     clearOpenQueenReplacementTasks(hive.id);
 
     if (isCageMode) {
-      // Szoktatós mód: 3 nap múlva kalitka átállítása kirágósra
+      // Szoktatós mód: (DB: anyasitas/introduced_cage) múlva kalitka átállítása kirágósra
       final cageTask = ScheduledTask(
         id: 'TASK_${hive.id}_QUEEN_CAGE_${now.millisecondsSinceEpoch}',
         hiveId: hive.id,
         category: 'inspection',
-        title: 'Anyakalitka kirágósra állítása (3 nap)',
+        title: 'Anyakalitka kirágósra állítása ($cageDays nap)',
         description:
-            'A 3 napos beszoktatási idő letelt a(z) ${hive.name} kaptárban. Nyisd meg a cukorlepényes kirágónyílást a kalitkán, hogy a méhek ki tudják rágni az anyát!',
+            'A $cageDays napos beszoktatási idő letelt a(z) ${hive.name} kaptárban. Nyisd meg a cukorlepényes kirágónyílást a kalitkán, hogy a méhek ki tudják rágni az anyát!',
         scheduledDate: inspection3Day,
         isCompleted: false,
       );
       addScheduledTask(cageTask);
+      setHiveWorkflowStep(
+        hive.id,
+        'anyasitas',
+        'introduced_cage',
+        dueAt: inspection3Day,
+      );
     } else {
-      // Kirágós mód: 2 hétig (14 napig) teljes nyugalom (lakat: tilos bolygatni)!
-      // Kizárólag a 14 napos lakat lejárata napjára ütemezünk vizsgálatot.
+      // Kirágós mód: nyugalmi lakat (DB: anyasitas/introduced_chewout.lock_hours)!
+      // Kizárólag a lakat lejárata napjára ütemezünk vizsgálatot.
       final lockEnd =
-          custom14DayDate ??
-          (hive.lockedUntil ?? now.add(const Duration(days: 14)));
+          custom14DayDate ?? (hive.lockedUntil ?? computeQueenLockEnd(now));
       final inspection14Day = DateTime(
         lockEnd.year,
         lockEnd.month,
@@ -4556,13 +5342,19 @@ class HiveRepository extends ChangeNotifier {
         id: 'TASK_${hive.id}_QUEEN_INSP_${now.millisecondsSinceEpoch}',
         hiveId: hive.id,
         category: 'inspection',
-        title: 'Anyásítás vizsgálata: Petézés & Fiasítás (14 nap)',
+        title: 'Anyásítás vizsgálata: Petézés & Fiasítás ($lockDays nap)',
         description:
-            'Lejárt a 14 napos nyugalmi időszak ("ne nyúlj hozzá") a(z) ${hive.name} kaptárban. Vizsgáld meg az új anya elfogadását, a petézést és a fiasításképet!',
+            'Lejárt a $lockDays napos nyugalmi időszak ("ne nyúlj hozzá") a(z) ${hive.name} kaptárban. Vizsgáld meg az új anya elfogadását, a petézést és a fiasításképet!',
         scheduledDate: inspection14Day,
         isCompleted: false,
       );
       addScheduledTask(inspectionTask);
+      setHiveWorkflowStep(
+        hive.id,
+        'anyasitas',
+        'introduced_chewout',
+        dueAt: inspection14Day,
+      );
     }
   }
 
@@ -4864,10 +5656,29 @@ class HiveRepository extends ChangeNotifier {
       if (table == 'monitors' && queryFilter.startsWith('mac_address=eq.')) {
         final String mac = queryFilter.substring('mac_address=eq.'.length);
         if (mac.isNotEmpty) {
-          res = await _postWithSchemaFallback('monitors', {
+          final upsertPayload = _filterKnownSupportedColumns('monitors', {
             'mac_address': mac,
             ...payload,
           });
+          res = await _httpClient
+              .post(
+                Uri.parse(
+                  '$_supabaseUrl/rest/v1/monitors?on_conflict=mac_address',
+                ),
+                headers: {
+                  ..._headers,
+                  'Prefer':
+                      'resolution=merge-duplicates,return=representation',
+                },
+                body: jsonEncode(upsertPayload),
+              )
+              .timeout(const Duration(seconds: 4));
+          if (res.statusCode == 400) {
+            res = await _postWithSchemaFallback('monitors', {
+              'mac_address': mac,
+              ...payload,
+            });
+          }
         }
       } else if (table == 'queens' &&
           queryFilter.startsWith('queen_number=eq.')) {
@@ -5328,6 +6139,71 @@ class HiveRepository extends ChangeNotifier {
     return generated;
   }
 
+  int? _writeAheadSeqCounter;
+
+  /// Write-Ahead Outbox (puszta- és kilövés-biztos mentés):
+  /// MINDEN hálózati kérés ELŐTT lemezre írjuk a műveletet az `offline_queue`-ba,
+  /// és kizárólag a sikeres szerverválasz után vesszük ki belőle! Így ha a gazda
+  /// térerő nélkül vagy a hálózati kérés közben (akár 0.1 mp után) kilövi az appot,
+  /// a következő induláskor garantáltan befejeződik a szinkronizálás.
+  Future<String> _enqueueWriteAheadOp({
+    required String method,
+    required String table,
+    String? queryFilter,
+    required Map<String, dynamic> data,
+  }) async {
+    final int seq = (_writeAheadSeqCounter ?? 0) + 1;
+    _writeAheadSeqCounter = seq;
+    final String opId = 'OP_${DateTime.now().microsecondsSinceEpoch}_$seq';
+
+    // Ugyanarra a sorra vonatkozó függő PATCH összevonása, hogy ne halmozódjon fel régi köztes állapot
+    if (method == 'PATCH' && queryFilter != null && queryFilter.isNotEmpty) {
+      final int existingIdx = _offlineQueue.indexWhere(
+        (q) =>
+            q['method'] == 'PATCH' &&
+            q['table'] == table &&
+            q['queryFilter'] == queryFilter,
+      );
+      if (existingIdx >= 0) {
+        final mergedData = <String, dynamic>{
+          if (_offlineQueue[existingIdx]['data'] is Map)
+            ...Map<String, dynamic>.from(
+              _offlineQueue[existingIdx]['data'] as Map,
+            ),
+          ...data,
+        };
+        _offlineQueue[existingIdx] = {
+          'opId': opId,
+          'method': method,
+          'table': table,
+          'queryFilter': queryFilter,
+          'data': mergedData,
+        };
+        await _saveOfflineQueue();
+        return opId;
+      }
+    }
+
+    _offlineQueue.add({
+      'opId': opId,
+      'method': method,
+      'table': table,
+      'queryFilter': ?queryFilter,
+      'data': Map<String, dynamic>.from(data),
+    });
+    await _saveOfflineQueue();
+    return opId;
+  }
+
+  Future<void> _dequeueWriteAheadOp(String opId) async {
+    final int before = _offlineQueue.length;
+    _offlineQueue.removeWhere((q) => q['opId'] == opId);
+    if (_offlineQueue.length != before) {
+      await _saveOfflineQueue();
+      notifyListeners();
+    }
+  }
+
   Future<Map<String, dynamic>?> _postToSupabase(
     String table,
     Map<String, dynamic> data,
@@ -5337,17 +6213,20 @@ class HiveRepository extends ChangeNotifier {
       localHistoryEntry = _recordLocalHistoryEntry(data);
     }
 
+    // 1. AZONNALI lemezre írás a hálózati hívás ELŐTT (kilövés-biztos Write-Ahead Outbox)
+    final String opId = await _enqueueWriteAheadOp(
+      method: 'POST',
+      table: table,
+      data: data,
+    );
+
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
       _setMissingConfigError();
-      _offlineQueue.add({'method': 'POST', 'table': table, 'data': data});
-      await _saveOfflineQueue();
       notifyListeners();
       return null;
     }
 
     if (!_isOnline) {
-      _offlineQueue.add({'method': 'POST', 'table': table, 'data': data});
-      await _saveOfflineQueue();
       notifyListeners();
       return null;
     }
@@ -5364,14 +6243,15 @@ class HiveRepository extends ChangeNotifier {
             res.statusCode == 429 ||
             res.statusCode >= 500) {
           _recordHttpConnectionError(res.statusCode, res.body);
-          _offlineQueue.add({'method': 'POST', 'table': table, 'data': data});
-          await _saveOfflineQueue();
           notifyListeners();
           return null;
         }
+        // Végleges sémahiba (400/409, amit a fallback sem tudott feloldani): kivesszük a sorból, hogy ne akadjon be
+        await _dequeueWriteAheadOp(opId);
         if (localHistoryEntry != null) notifyListeners();
         return null;
       }
+      await _dequeueWriteAheadOp(opId);
       _clearConnectionError();
       Map<String, dynamic>? insertedRow;
       if (res.body.isNotEmpty) {
@@ -5396,9 +6276,8 @@ class HiveRepository extends ChangeNotifier {
       }
       return insertedRow;
     } catch (e) {
+      // Az `opId` már biztonságban a lemezen van az `_offlineQueue`-ban!
       _recordExceptionConnectionError(e);
-      _offlineQueue.add({'method': 'POST', 'table': table, 'data': data});
-      await _saveOfflineQueue();
       debugPrint('Supabase offline rögzítés ($table): $e');
       notifyListeners();
       return null;
@@ -5410,27 +6289,20 @@ class HiveRepository extends ChangeNotifier {
     String queryFilter,
     Map<String, dynamic> data,
   ) async {
+    final String opId = await _enqueueWriteAheadOp(
+      method: 'PATCH',
+      table: table,
+      queryFilter: queryFilter,
+      data: data,
+    );
+
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
       _setMissingConfigError();
-      _offlineQueue.add({
-        'method': 'PATCH',
-        'table': table,
-        'queryFilter': queryFilter,
-        'data': data,
-      });
-      await _saveOfflineQueue();
       notifyListeners();
       return;
     }
 
     if (!_isOnline) {
-      _offlineQueue.add({
-        'method': 'PATCH',
-        'table': table,
-        'queryFilter': queryFilter,
-        'data': data,
-      });
-      await _saveOfflineQueue();
       notifyListeners();
       return;
     }
@@ -5447,27 +6319,16 @@ class HiveRepository extends ChangeNotifier {
             res.statusCode == 429 ||
             res.statusCode >= 500) {
           _recordHttpConnectionError(res.statusCode, res.body);
-          _offlineQueue.add({
-            'method': 'PATCH',
-            'table': table,
-            'queryFilter': queryFilter,
-            'data': data,
-          });
-          await _saveOfflineQueue();
           notifyListeners();
+          return;
         }
+        await _dequeueWriteAheadOp(opId);
         return;
       }
+      await _dequeueWriteAheadOp(opId);
       _clearConnectionError();
     } catch (e) {
       _recordExceptionConnectionError(e);
-      _offlineQueue.add({
-        'method': 'PATCH',
-        'table': table,
-        'queryFilter': queryFilter,
-        'data': data,
-      });
-      await _saveOfflineQueue();
       debugPrint('Supabase offline frissítés ($table): $e');
       notifyListeners();
     }
@@ -5514,27 +6375,20 @@ class HiveRepository extends ChangeNotifier {
   }
 
   Future<void> _deleteFromSupabase(String table, String queryFilter) async {
+    final String opId = await _enqueueWriteAheadOp(
+      method: 'DELETE',
+      table: table,
+      queryFilter: queryFilter,
+      data: const {},
+    );
+
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
       _setMissingConfigError();
-      _offlineQueue.add({
-        'method': 'DELETE',
-        'table': table,
-        'queryFilter': queryFilter,
-        'data': {},
-      });
-      await _saveOfflineQueue();
       notifyListeners();
       return;
     }
 
     if (!_isOnline) {
-      _offlineQueue.add({
-        'method': 'DELETE',
-        'table': table,
-        'queryFilter': queryFilter,
-        'data': {},
-      });
-      await _saveOfflineQueue();
       notifyListeners();
       return;
     }
@@ -5554,33 +6408,39 @@ class HiveRepository extends ChangeNotifier {
             res.statusCode == 429 ||
             res.statusCode >= 500) {
           _recordHttpConnectionError(res.statusCode, res.body);
-          _offlineQueue.add({
-            'method': 'DELETE',
-            'table': table,
-            'queryFilter': queryFilter,
-            'data': {},
-          });
-          await _saveOfflineQueue();
           notifyListeners();
+          return;
         }
+        await _dequeueWriteAheadOp(opId);
         return;
       }
+      await _dequeueWriteAheadOp(opId);
       _clearConnectionError();
     } catch (e) {
       _recordExceptionConnectionError(e);
-      _offlineQueue.add({
-        'method': 'DELETE',
-        'table': table,
-        'queryFilter': queryFilter,
-        'data': {},
-      });
-      await _saveOfflineQueue();
       debugPrint('Supabase offline törlés ($table): $e');
       notifyListeners();
     }
   }
 
+  void _learnUnsupportedColumnsFromSampleRow(
+    String table,
+    Map<String, dynamic> sampleRow,
+    Iterable<String> candidateColumns,
+  ) {
+    final existing = sampleRow.keys.map((k) => k.toString()).toSet();
+    final unsupported = _unsupportedCols.putIfAbsent(table, () => <String>{});
+    for (final col in candidateColumns) {
+      if (!existing.contains(col)) {
+        unsupported.add(col);
+      }
+    }
+  }
+
   Future<void> syncWithSupabase() async {
+    if (_startupLoadFuture != null) {
+      await _startupLoadFuture;
+    }
     if (_isSyncing) return;
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
       _setMissingConfigError();
@@ -5599,6 +6459,9 @@ class HiveRepository extends ChangeNotifier {
 
       // Először megpróbáljuk elküldeni az offline sorban gyűlt változtatásokat
       await _processOfflineQueue();
+
+      // Adatbázisban szerkeszthető folyamatok & időzítések (404 esetén csendes tartalék)
+      await _syncWorkflowsFromSupabase();
 
       // Párhuzamosan töltjük le az összes konfigurációs és történeti táblát a Supabase-ből!
       final Future<http.Response?> allBodiesFuture = _httpClient
@@ -5685,6 +6548,13 @@ class HiveRepository extends ChangeNotifier {
       if (monitorsRes.statusCode == 200) {
         _clearConnectionError();
         final List<dynamic> data = jsonDecode(monitorsRes.body);
+        if (data.isNotEmpty && data.first is Map && _hives.isNotEmpty) {
+          _learnUnsupportedColumnsFromSampleRow(
+            'monitors',
+            Map<String, dynamic>.from(data.first as Map),
+            _buildMonitorPayload(_hives.first).keys,
+          );
+        }
         final Map<String, HiveData> existingHivesMap = {
           for (var h in _hives) h.id: h,
         };
@@ -5727,12 +6597,26 @@ class HiveRepository extends ChangeNotifier {
                 final String hMac = (tRow['monitor_mac'] ?? '').toString();
                 final String title = (tRow['treatment_type'] ?? '').toString();
                 if (hMac.isEmpty || title.isEmpty) continue;
-                final bool exists = _scheduledTasks.any(
-                  (et) =>
-                      (dbId != null && et.dbId == dbId) ||
-                      (et.hiveId == hMac && et.title == title && !et.isCompleted),
-                );
-                if (!exists) {
+                final ScheduledTask? localMatch = _scheduledTasks
+                    .cast<ScheduledTask?>()
+                    .firstWhere(
+                      (et) =>
+                          et != null &&
+                          ((dbId != null && et.dbId == dbId) ||
+                              (et.hiveId == hMac && et.title == title)),
+                      orElse: () => null,
+                    );
+                if (localMatch != null) {
+                  if (localMatch.dbId == null && dbId != null) {
+                    localMatch.dbId = dbId;
+                  }
+                  if (localMatch.isCompleted && dbId != null) {
+                    _patchToSupabase('treatments', 'id=eq.$dbId', {
+                      'is_completed': true,
+                      'updated_at': DateTime.now().toUtc().toIso8601String(),
+                    });
+                  }
+                } else {
                   _scheduledTasks.add(
                     ScheduledTask(
                       dbId: dbId,
@@ -5865,6 +6749,20 @@ class HiveRepository extends ChangeNotifier {
           final http.Response? allBodiesRes = await allBodiesFuture;
           if (allBodiesRes != null && allBodiesRes.statusCode == 200) {
             final List<dynamic> allBodies = jsonDecode(allBodiesRes.body);
+            if (allBodies.isNotEmpty &&
+                allBodies.first is Map &&
+                _hives.isNotEmpty &&
+                _hives.first.boxes.isNotEmpty) {
+              _learnUnsupportedColumnsFromSampleRow(
+                'bodies',
+                Map<String, dynamic>.from(allBodies.first as Map),
+                _buildBodyPayload(
+                  _hives.first.id,
+                  _hives.first.boxes.first,
+                  1,
+                ).keys,
+              );
+            }
             for (final bRow in allBodies) {
               final String bMac = (bRow['monitor_mac'] ?? '').toString();
               if (bMac.isNotEmpty) {
@@ -5937,35 +6835,102 @@ class HiveRepository extends ChangeNotifier {
         int index = 0;
         for (var row in data) {
           final String mac = row['mac_address'] ?? 'HIVE_01';
-          final String rawName = (row['hive_number'] ?? 'Család ($mac)')
-              .toString();
+          final HiveData? prevHiveEarly = existingHivesMap[mac];
+          final DateTime? dbUpdatedAt = row['updated_at'] != null
+              ? DateTime.tryParse(row['updated_at'].toString())?.toUtc()
+              : null;
+          final DateTime? dbTowerUpdatedAt = row['tower_updated_at'] != null
+              ? DateTime.tryParse(row['tower_updated_at'].toString())?.toUtc()
+              : null;
+          final DateTime? localStateAt = _userStateAt[mac];
+          final DateTime? localTowerAt = _userTowerAt[mac];
+
+          final bool hasPendingOfflineMonitorOp = _offlineQueue.any(
+            (q) =>
+                q['table'] == 'monitors' &&
+                q['queryFilter']?.toString().contains(mac) == true,
+          );
+          final bool hasPendingOfflineTowerOp = _offlineQueue.any(
+            (q) =>
+                q['table'] == 'bodies' &&
+                (q['queryFilter']?.toString().contains(mac) == true ||
+                    (q['data'] is Map && q['data']['monitor_mac'] == mac)),
+          );
+
+          // Last-Write-Wins + Dirty-Flag védelem:
+          // Ha a kaptáron helyi nem visszaigazolt módosítás van (`_stateDirtyHives` / `_towerDirtyHives`),
+          // vagy a helyi mentés frissebb (30 mp-es óraeltérés-tűréssel), SOHA nem írjuk felül
+          // a szerver régi vagy hiányos soraival, és nem töröljük a helyi védelmi időbélyegeket!
+          final bool isStateDirty = _stateDirtyHives.contains(mac);
+          final bool isTowerDirty = _towerDirtyHives.contains(mac);
+          final bool dbHasStateCols =
+              row.containsKey('status') && row.containsKey('family_function');
+
+          final bool preferLocalState =
+              prevHiveEarly != null &&
+              (isStateDirty ||
+                  hasPendingOfflineMonitorOp ||
+                  !dbHasStateCols && _locallyPersistedHiveIds.contains(mac) ||
+                  (localStateAt != null &&
+                      (dbUpdatedAt == null ||
+                          !dbUpdatedAt.isAfter(
+                            localStateAt.add(const Duration(seconds: 30)),
+                          ))));
+          final bool preferLocalTower =
+              prevHiveEarly != null &&
+              prevHiveEarly.boxes.isNotEmpty &&
+              (isTowerDirty ||
+                  hasPendingOfflineTowerOp ||
+                  (localTowerAt != null &&
+                      (dbTowerUpdatedAt == null ||
+                          !dbTowerUpdatedAt.isAfter(
+                            localTowerAt.add(const Duration(seconds: 30)),
+                          ))));
+
+          final String rawName = preferLocalState
+              ? prevHiveEarly.name
+              : (row['hive_number'] ?? 'Család ($mac)').toString();
           final String name = sanitizeHiveDisplayName(rawName);
-          if (rawName.trim().isNotEmpty && rawName.trim() != name) {
+          if (!preferLocalState &&
+              rawName.trim().isNotEmpty &&
+              rawName.trim() != name) {
             _patchToSupabase('monitors', 'mac_address=eq.$mac', {
               'hive_number': name,
             });
           }
-          final double swarmIdx =
-              (row['swarm_index'] as num?)?.toDouble() ?? 0.0;
-          final String feedingMode = row['feeding_mode'] ?? 'off';
-          final double feedingMaxLiters =
-              (row['feeding_max_liters'] as num?)?.toDouble() ?? 1.0;
-          final int feedingIntervalHours =
-              (row['feeding_interval_hours'] as num?)?.toInt() ?? 6;
-          final int feedingIntervalDays =
-              (row['feeding_interval_days'] as num?)?.toInt() ?? 1;
-          final int feedingStopSunsetMin =
-              (row['feeding_stop_sunset_min'] as num?)?.toInt() ?? 90;
-          final double feedingPortionLiters =
-              (row['feeding_portion_liters'] as num?)?.toDouble() ?? 0.2;
-          final double feederLevelPercent =
-              (row['feeder_level_percent'] as num?)?.toDouble() ?? 45.0;
-          final int feederCalibEmptyMm =
-              (row['feeder_calib_empty_mm'] as num?)?.toInt() ?? 200;
-          final int feederCalibFullMm =
-              (row['feeder_calib_full_mm'] as num?)?.toInt() ?? 30;
-          final int feederRawDistanceMm =
-              (row['feeder_raw_distance_mm'] as num?)?.toInt() ?? 120;
+          final double swarmIdx = preferLocalState
+              ? prevHiveEarly.swarmIndex
+              : ((row['swarm_index'] as num?)?.toDouble() ?? 0.0);
+          final String feedingMode = preferLocalState
+              ? prevHiveEarly.feedingMode
+              : (row['feeding_mode'] ?? 'off').toString();
+          final double feedingMaxLiters = preferLocalState
+              ? prevHiveEarly.feedingMaxLiters
+              : ((row['feeding_max_liters'] as num?)?.toDouble() ?? 1.0);
+          final int feedingIntervalHours = preferLocalState
+              ? prevHiveEarly.feedingIntervalHours
+              : ((row['feeding_interval_hours'] as num?)?.toInt() ?? 6);
+          final int feedingIntervalDays = preferLocalState
+              ? prevHiveEarly.feedingIntervalDays
+              : ((row['feeding_interval_days'] as num?)?.toInt() ?? 1);
+          final int feedingStopSunsetMin = preferLocalState
+              ? prevHiveEarly.feedingStopBeforeSunsetMinutes
+              : ((row['feeding_stop_sunset_min'] as num?)?.toInt() ?? 90);
+          final double feedingPortionLiters = preferLocalState
+              ? prevHiveEarly.feedingPortionLiters
+              : ((row['feeding_portion_liters'] as num?)?.toDouble() ?? 0.2);
+          final double feederLevelPercent = preferLocalState
+              ? prevHiveEarly.feederLevelPercent
+              : ((row['feeder_level_percent'] as num?)?.toDouble() ?? 45.0);
+          final int feederCalibEmptyMm = preferLocalState
+              ? prevHiveEarly.feederCalibEmptyMm
+              : ((row['feeder_calib_empty_mm'] as num?)?.toInt() ?? 200);
+          final int feederCalibFullMm = preferLocalState
+              ? prevHiveEarly.feederCalibFullMm
+              : ((row['feeder_calib_full_mm'] as num?)?.toInt() ?? 30);
+          final int feederRawDistanceMm = preferLocalState
+              ? prevHiveEarly.feederRawDistanceMm
+              : ((row['feeder_raw_distance_mm'] as num?)?.toInt() ?? 120);
 
           List<BoxElement> loadedBoxes = [];
           if (existingHivesMap.containsKey(mac) &&
@@ -5991,7 +6956,7 @@ class HiveRepository extends ChangeNotifier {
           }
 
           final List<dynamic>? bodiesData = bodiesByMac[mac];
-          if (bodiesData != null && bodiesData.isNotEmpty) {
+          if (!preferLocalTower && bodiesData != null && bodiesData.isNotEmpty) {
             loadedBoxes.clear();
             for (var bRow in bodiesData) {
               String rawFunc =
@@ -6019,6 +6984,12 @@ class HiveRepository extends ChangeNotifier {
                   f.contains('viragpor')) {
                 bFunc = 'pollen_trap';
                 bName = 'Pollengyűjtő';
+              } else if (f == 'propolis_grid' ||
+                  f == 'propolis' ||
+                  f == '14' ||
+                  f.contains('propolisz')) {
+                bFunc = 'propolis_grid';
+                bName = 'Propoliszháló';
               } else if (f == 'feeder' ||
                   f == 'roof_feeder' ||
                   f == 'tetoeteto' ||
@@ -6215,13 +7186,15 @@ class HiveRepository extends ChangeNotifier {
                       row['function'])
                   ?.toString()
                   .trim();
-          final String familyFunction =
-              (dbFamilyFunction != null && dbFamilyFunction.isNotEmpty)
-              ? dbFamilyFunction
-              : (prevHive?.familyFunction ??
-                    (name.toLowerCase().contains('méz') || mac.endsWith('01')
-                        ? 'méz'
-                        : 'gyujto_mez'));
+          final String familyFunction = (preferLocalState && prevHive != null)
+              ? prevHive.familyFunction
+              : ((dbFamilyFunction != null && dbFamilyFunction.isNotEmpty)
+                    ? dbFamilyFunction
+                    : (prevHive?.familyFunction ??
+                          (name.toLowerCase().contains('méz') ||
+                                  mac.endsWith('01')
+                              ? 'méz'
+                              : 'gyujto_mez')));
 
           // Alapvető elemek (aljdeszka és tető) ellenőrzése
           if (!loadedBoxes.any((b) => isBottomBox(b))) {
@@ -6267,17 +7240,27 @@ class HiveRepository extends ChangeNotifier {
               _syrupPump.status != 'blinking_red' &&
               _syrupPump.tankLevelPercent > 10.0;
 
-          double effectiveFeederLevel = feederLevelPercent;
-          String effectiveFeedingMode = feedingMode;
-          String? pairedTank = hasFeederOnHive ? _syrupPump.name : null;
-          bool isAutoPaired = hasFeederOnHive && isTankHealthy;
+          double effectiveFeederLevel = (preferLocalState && prevHive != null)
+              ? prevHive.feederLevelPercent
+              : feederLevelPercent;
+          String effectiveFeedingMode = (preferLocalState && prevHive != null)
+              ? prevHive.feedingMode
+              : feedingMode;
+          String? pairedTank = (preferLocalState && prevHive != null)
+              ? prevHive.pairedTankId
+              : (hasFeederOnHive ? _syrupPump.name : null);
+          bool isAutoPaired = (preferLocalState && prevHive != null)
+              ? prevHive.isAutoPaired
+              : (hasFeederOnHive && isTankHealthy);
 
-          if (hasFeederOnHive && isTankHealthy) {
-            // Ha van szirup a tartályban, az etető szintje legalább üzemszerű vagy automatán töltődik
+          if (hasFeederOnHive && isTankHealthy && !preferLocalState) {
             if (effectiveFeederLevel <= 5.0) {
               effectiveFeederLevel = 60.0;
             }
-            if (effectiveFeedingMode == 'off' || effectiveFeedingMode.isEmpty) {
+            // Csak akkor kapcsoljuk be automatikusan, ha még nincs mentett 'off' beállítás!
+            if (effectiveFeedingMode.isEmpty &&
+                row['feeding_mode'] == null &&
+                !_locallyPersistedHiveIds.contains(mac)) {
               effectiveFeedingMode = 'auto_stim';
             }
             if (!_syrupPump.pairedHiveNames.contains(name)) {
@@ -6289,16 +7272,14 @@ class HiveRepository extends ChangeNotifier {
           final String? historyStatus = _resolveStatusFromHistoryLogs(
             historyByMac[mac],
           );
-          final bool hasPendingOfflineStatusPatch = _offlineQueue.any(
-            (q) =>
-                q['table'] == 'monitors' &&
-                q['queryFilter']?.toString().contains(mac) == true,
-          );
+          final bool hasPendingOfflineStatusPatch = hasPendingOfflineMonitorOp;
           final String fallbackStatus = swarmIdx >= 70.0
               ? 'purple'
               : (originallyMissingBrood ? 'yellow' : 'green');
           String resolvedStatus;
-          if (hasPendingOfflineStatusPatch && prevHive != null) {
+          if (preferLocalState && prevHive != null) {
+            resolvedStatus = prevHive.status;
+          } else if (hasPendingOfflineStatusPatch && prevHive != null) {
             resolvedStatus = prevHive.status;
           } else if (dbStatus != null && dbStatus.isNotEmpty) {
             resolvedStatus = dbStatus;
@@ -6312,23 +7293,31 @@ class HiveRepository extends ChangeNotifier {
           }
 
           final DateTime? dbLastStrengthenedAt =
-              row['last_strengthened_at'] != null
-              ? DateTime.tryParse(row['last_strengthened_at'].toString())
-                    ?.toLocal()
-              : prevHive?.lastStrengthenedAt;
+              (preferLocalState && prevHive != null)
+              ? prevHive.lastStrengthenedAt
+              : (row['last_strengthened_at'] != null
+                    ? DateTime.tryParse(
+                        row['last_strengthened_at'].toString(),
+                      )?.toLocal()
+                    : prevHive?.lastStrengthenedAt);
           final int dbStrengtheningCount =
-              (row['strengthening_count'] as num?)?.toInt() ??
-              prevHive?.strengtheningCount ??
-              0;
-          final bool dbHasRelapsed =
-              (row['has_relapsed'] as bool?) ??
-              prevHive?.hasRelapsedAfterStrengthening ??
-              false;
-          final String? dbRelapseReason =
-              row['relapse_reason']?.toString() ?? prevHive?.relapseReason;
+              (preferLocalState && prevHive != null)
+              ? prevHive.strengtheningCount
+              : ((row['strengthening_count'] as num?)?.toInt() ??
+                    prevHive?.strengtheningCount ??
+                    0);
+          final bool dbHasRelapsed = (preferLocalState && prevHive != null)
+              ? prevHive.hasRelapsedAfterStrengthening
+              : ((row['has_relapsed'] as bool?) ??
+                    prevHive?.hasRelapsedAfterStrengthening ??
+                    false);
+          final String? dbRelapseReason = (preferLocalState && prevHive != null)
+              ? prevHive.relapseReason
+              : (row['relapse_reason']?.toString() ?? prevHive?.relapseReason);
 
-          final String? protocol =
-              row['protocol']?.toString() ?? prevHive?.protocol;
+          final String? protocol = (preferLocalState && prevHive != null)
+              ? prevHive.protocol
+              : (row['protocol']?.toString() ?? prevHive?.protocol);
           final bool isHansHive =
               protocol?.toLowerCase() == 'hans' ||
               familyFunction.toLowerCase() == 'hans';
@@ -6353,17 +7342,21 @@ class HiveRepository extends ChangeNotifier {
               }
             }
           }
-          final double dailyVarroa =
-              (row['daily_varroa_drop'] as num?)?.toDouble() ??
-              prevHive?.dailyVarroaDrop ??
-              0.0;
-          final double syrupLiters =
-              (row['syrup_liters'] as num?)?.toDouble() ??
-              prevHive?.syrupLiters ??
-              0.0;
+          final double dailyVarroa = (preferLocalState && prevHive != null)
+              ? prevHive.dailyVarroaDrop
+              : ((row['daily_varroa_drop'] as num?)?.toDouble() ??
+                    prevHive?.dailyVarroaDrop ??
+                    0.0);
+          final double syrupLiters = (preferLocalState && prevHive != null)
+              ? prevHive.syrupLiters
+              : ((row['syrup_liters'] as num?)?.toDouble() ??
+                    prevHive?.syrupLiters ??
+                    0.0);
           final double? resolvedWeightAtStrengthening =
-              _validPositiveSensor(row['weight_at_strengthening']) ??
-              prevHive?.weightAtStrengthening;
+              (preferLocalState && prevHive != null)
+              ? prevHive.weightAtStrengthening
+              : (_validPositiveSensor(row['weight_at_strengthening']) ??
+                    prevHive?.weightAtStrengthening);
 
           final latestMeter = latestMeterByMac[mac];
           final double? rawTiltDeg =
@@ -6398,38 +7391,51 @@ class HiveRepository extends ChangeNotifier {
                   latestMeter!['created_at'].toString(),
                 )?.toLocal()
               : null;
+          final DateTime? localCutoffLocal = localStateAt?.toLocal();
           final bool meterIsNewerThanStrengthening =
-              dbLastStrengthenedAt == null ||
-              (latestMeterTs != null &&
-                  latestMeterTs.isAfter(dbLastStrengthenedAt));
+              (dbLastStrengthenedAt == null ||
+                  (latestMeterTs != null &&
+                      latestMeterTs.isAfter(dbLastStrengthenedAt))) &&
+              (!preferLocalState ||
+                  (latestMeterTs != null &&
+                      localCutoffLocal != null &&
+                      latestMeterTs.isAfter(localCutoffLocal)));
 
           double temp =
               (meterIsNewerThanStrengthening
                   ? _validPositiveSensor(latestMeter?['inner_temp'])
                   : null) ??
-              _validPositiveSensor(row['temp']) ??
-              _validPositiveSensor(row['temperature']) ??
+              ((preferLocalState && prevHive != null)
+                  ? _validPositiveSensor(prevHive.temp)
+                  : (_validPositiveSensor(row['temp']) ??
+                        _validPositiveSensor(row['temperature']))) ??
               _validPositiveSensor(prevHive?.temp) ??
               34.5;
           final double resolvedHumidity =
               (meterIsNewerThanStrengthening
                   ? _validPositiveSensor(latestMeter?['humidity'])
                   : null) ??
-              _validPositiveSensor(row['humidity']) ??
+              ((preferLocalState && prevHive != null)
+                  ? _validPositiveSensor(prevHive.humidity)
+                  : _validPositiveSensor(row['humidity'])) ??
               _validPositiveSensor(prevHive?.humidity) ??
               60.0;
           double resolvedZcr =
               (meterIsNewerThanStrengthening
                   ? _validPositiveSensor(latestMeter?['noise'])
                   : null) ??
-              _validPositiveSensor(row['zcr']) ??
+              ((preferLocalState && prevHive != null)
+                  ? _validPositiveSensor(prevHive.zcr)
+                  : _validPositiveSensor(row['zcr'])) ??
               _validPositiveSensor(prevHive?.zcr) ??
               3800.0;
           double weight =
               (meterIsNewerThanStrengthening
                   ? _validPositiveSensor(latestMeter?['weight'])
                   : null) ??
-              _validPositiveSensor(row['weight']) ??
+              ((preferLocalState && prevHive != null)
+                  ? _validPositiveSensor(prevHive.weight)
+                  : _validPositiveSensor(row['weight'])) ??
               _validPositiveSensor(prevHive?.weight) ??
               35.0;
 
@@ -6466,9 +7472,12 @@ class HiveRepository extends ChangeNotifier {
               dbLat != null &&
               dbLng != null &&
               (dbLat.abs() > 0.001 || dbLng.abs() > 0.001);
-          final LatLng resolvedLocation = hasValidDbCoords
-              ? LatLng(dbLat, dbLng)
-              : (prevHive?.location ?? _defaultGridLocationForHive(mac, index));
+          final LatLng resolvedLocation = (preferLocalState && prevHive != null)
+              ? prevHive.location
+              : (hasValidDbCoords
+                    ? LatLng(dbLat, dbLng)
+                    : (prevHive?.location ??
+                          _defaultGridLocationForHive(mac, index)));
           if (!hasValidDbCoords) {
             _patchToSupabase('monitors', 'mac_address=eq.$mac', {
               'latitude': resolvedLocation.latitude,
@@ -6477,51 +7486,61 @@ class HiveRepository extends ChangeNotifier {
           }
 
           final double resolvedEntranceHeading =
-              (row['entrance_heading'] as num?)?.toDouble() ??
-              prevHive?.entranceHeading ??
-              180.0;
+              (preferLocalState && prevHive != null)
+              ? (prevHive.entranceHeading ?? 180.0)
+              : ((row['entrance_heading'] as num?)?.toDouble() ??
+                    prevHive?.entranceHeading ??
+                    180.0);
 
           EvaluationData mergedEvaluation;
-          final dynamic rawEval = row['evaluation'];
-          if (rawEval is Map && rawEval.isNotEmpty) {
-            mergedEvaluation = EvaluationData.fromJson(
-              Map<String, dynamic>.from(rawEval),
-            );
-          } else if (rawEval is String && rawEval.trim().startsWith('{')) {
-            try {
+          if (preferLocalState && prevHive != null) {
+            mergedEvaluation = prevHive.evaluation;
+          } else {
+            final dynamic rawEval = row['evaluation'];
+            if (rawEval is Map && rawEval.isNotEmpty) {
               mergedEvaluation = EvaluationData.fromJson(
-                Map<String, dynamic>.from(jsonDecode(rawEval) as Map),
+                Map<String, dynamic>.from(rawEval),
               );
-            } catch (_) {
+            } else if (rawEval is String && rawEval.trim().startsWith('{')) {
+              try {
+                mergedEvaluation = EvaluationData.fromJson(
+                  Map<String, dynamic>.from(jsonDecode(rawEval) as Map),
+                );
+              } catch (_) {
+                mergedEvaluation =
+                    prevHive?.evaluation ?? EvaluationData(notes: notes);
+              }
+            } else {
               mergedEvaluation =
                   prevHive?.evaluation ?? EvaluationData(notes: notes);
             }
-          } else {
-            mergedEvaluation =
-                prevHive?.evaluation ?? EvaluationData(notes: notes);
-          }
-          if (mergedEvaluation.notes.trim().isEmpty &&
-              notes.trim().isNotEmpty) {
-            mergedEvaluation.notes = notes;
+            if (mergedEvaluation.notes.trim().isEmpty &&
+                notes.trim().isNotEmpty) {
+              mergedEvaluation.notes = notes;
+            }
           }
 
           List<String> resolvedDiseases = [];
-          final dynamic rawDiseases = row['reported_diseases'];
-          if (rawDiseases is List) {
-            resolvedDiseases = rawDiseases.map((e) => e.toString()).toList();
-          } else if (rawDiseases is String &&
-              rawDiseases.trim().startsWith('[')) {
-            try {
-              resolvedDiseases = (jsonDecode(rawDiseases) as List)
-                  .map((e) => e.toString())
-                  .toList();
-            } catch (_) {
-              resolvedDiseases = List<String>.from(
-                prevHive?.reportedDiseases ?? const [],
-              );
-            }
-          } else if (prevHive != null) {
+          if (preferLocalState && prevHive != null) {
             resolvedDiseases = List<String>.from(prevHive.reportedDiseases);
+          } else {
+            final dynamic rawDiseases = row['reported_diseases'];
+            if (rawDiseases is List) {
+              resolvedDiseases = rawDiseases.map((e) => e.toString()).toList();
+            } else if (rawDiseases is String &&
+                rawDiseases.trim().startsWith('[')) {
+              try {
+                resolvedDiseases = (jsonDecode(rawDiseases) as List)
+                    .map((e) => e.toString())
+                    .toList();
+              } catch (_) {
+                resolvedDiseases = List<String>.from(
+                  prevHive?.reportedDiseases ?? const [],
+                );
+              }
+            } else if (prevHive != null) {
+              resolvedDiseases = List<String>.from(prevHive.reportedDiseases);
+            }
           }
           if (isHansHive && !resolvedDiseases.contains('nyulos')) {
             resolvedDiseases.add('nyulos');
@@ -6531,34 +7550,56 @@ class HiveRepository extends ChangeNotifier {
 
           final String? dbQueenId = row['queen_id']?.toString().trim();
           final QueenData? resolvedQueen =
-              (dbQueenId != null && dbQueenId.isNotEmpty)
-              ? (queensById[dbQueenId] ??
-                    prevHive?.queen ??
-                    QueenData(
-                      id: dbQueenId,
-                      origin: 'Regisztrált anya',
-                      vintage: '${DateTime.now().year}',
-                    ))
-              : prevHive?.queen;
+              (preferLocalState && prevHive != null)
+              ? prevHive.queen
+              : ((dbQueenId != null && dbQueenId.isNotEmpty)
+                    ? (queensById[dbQueenId] ??
+                          prevHive?.queen ??
+                          QueenData(
+                            id: dbQueenId,
+                            origin: 'Regisztrált anya',
+                            vintage: '${DateTime.now().year}',
+                          ))
+                    : (row.containsKey('queen_id') ? null : prevHive?.queen));
 
-          String? resolvedQueenRepState =
-              row['queen_replacement_state']?.toString() ??
-              prevHive?.queenReplacementState;
-          DateTime? resolvedQueenIntroAt = row['queen_introduced_at'] != null
-              ? DateTime.tryParse(
-                  row['queen_introduced_at'].toString(),
-                )?.toLocal()
-              : prevHive?.queenIntroducedAt;
-          DateTime? resolvedLockedUntil = row['locked_until'] != null
-              ? DateTime.tryParse(row['locked_until'].toString())?.toLocal()
-              : prevHive?.lockedUntil;
-          String? resolvedLockReason =
-              row['lock_reason']?.toString() ?? prevHive?.lockReason;
+          final bool dbHasQueenRepCol = row.containsKey(
+            'queen_replacement_state',
+          );
+          final bool dbHasLockedUntilCol = row.containsKey('locked_until');
 
-          // Ha a monitors táblában még nem létezik a queen_replacement_state / locked_until oszlop
-          // (vagy elavult értéket tárol), a history_logs legutóbbi anyacserés eseményéből pontosítjuk!
+          String? resolvedQueenRepState = (preferLocalState && prevHive != null)
+              ? prevHive.queenReplacementState
+              : (dbHasQueenRepCol
+                    ? row['queen_replacement_state']?.toString()
+                    : prevHive?.queenReplacementState);
+          DateTime? resolvedQueenIntroAt =
+              (preferLocalState && prevHive != null)
+              ? prevHive.queenIntroducedAt
+              : (row['queen_introduced_at'] != null
+                    ? DateTime.tryParse(
+                        row['queen_introduced_at'].toString(),
+                      )?.toLocal()
+                    : (dbHasQueenRepCol ? null : prevHive?.queenIntroducedAt));
+          DateTime? resolvedLockedUntil = (preferLocalState && prevHive != null)
+              ? prevHive.lockedUntil
+              : (row['locked_until'] != null
+                    ? DateTime.tryParse(
+                        row['locked_until'].toString(),
+                      )?.toLocal()
+                    : (dbHasLockedUntilCol ? null : prevHive?.lockedUntil));
+          String? resolvedLockReason = (preferLocalState && prevHive != null)
+              ? prevHive.lockReason
+              : (row['lock_reason']?.toString() ??
+                    (dbHasLockedUntilCol ? null : prevHive?.lockReason));
+
+          // KIZÁRÓLAG akkor rekonstruálunk a history_logs-ból, ha nincs frissebb helyi mentésünk
+          // ÉS a monitors táblában még nem szerepel a queen_replacement_state oszlop!
           final List<Map<String, dynamic>>? macLogs = historyByMac[mac];
-          if (macLogs != null && macLogs.isNotEmpty) {
+          if (!preferLocalState &&
+              !dbHasQueenRepCol &&
+              macLogs != null &&
+              macLogs.isNotEmpty) {
+            bool lockExplicitlyCleared = false;
             for (final logRow in macLogs) {
               final String ev = (logRow['event_type'] ?? '')
                   .toString()
@@ -6566,27 +7607,47 @@ class HiveRepository extends ChangeNotifier {
               final String desc = (logRow['description'] ?? '')
                   .toString()
                   .toLowerCase();
+              if (ev == 'lakat_feloldas') {
+                lockExplicitlyCleared = true;
+                resolvedLockedUntil = null;
+                resolvedLockReason = null;
+                continue;
+              }
+              if (ev == 'anyacsere_visszavonas' ||
+                  ev == 'felszamolas' ||
+                  (ev == 'feladat_kesz' &&
+                      desc.contains('anyásítás vizsgálata'))) {
+                resolvedQueenRepState = null;
+                resolvedLockedUntil = null;
+                resolvedLockReason = null;
+                break;
+              }
               if (ev == 'anyasitas' ||
                   ev == 'anyacsere' ||
-                  ev == 'anyacsere_jeloles' ||
-                  ev == 'felszamolas') {
+                  ev == 'anyacsere_jeloles') {
                 final DateTime? evAt = logRow['created_at'] != null
                     ? DateTime.tryParse(
                         logRow['created_at'].toString(),
                       )?.toLocal()
                     : null;
-                if (ev == 'anyasitas' && desc.contains('kirágósra állítva')) {
+                if (ev == 'anyacsere_jeloles') {
+                  resolvedQueenRepState = 'needs_replacement';
+                } else if (ev == 'anyacsere') {
+                  resolvedQueenRepState = 'queen_removed';
+                } else if (ev == 'anyasitas' &&
+                    desc.contains('kirágósra állítva')) {
                   resolvedQueenRepState = 'introduced_chewout';
                   resolvedQueenIntroAt ??= evAt;
-                  if (evAt != null) {
-                    final calcLock = evAt.add(const Duration(days: 14));
+                  if (!lockExplicitlyCleared && evAt != null) {
+                    final calcLock = evAt.add(
+                      Duration(hours: queenChewoutLockHours),
+                    );
                     if (calcLock.isAfter(DateTime.now())) {
                       resolvedLockedUntil ??= calcLock;
                       resolvedLockReason ??=
                           'Új anya kirágósra adva (Ne nyúlj hozzá!)';
                     }
                   }
-                  // Ha már kirágósra lett állítva, egy esetleg bent ragadt régi kalitkás feladatot is zárjunk le
                   _scheduledTasks.removeWhere(
                     (t) =>
                         t.hiveId == mac &&
@@ -6598,21 +7659,33 @@ class HiveRepository extends ChangeNotifier {
                     desc.contains('szoktatósra beadva')) {
                   resolvedQueenRepState = 'introduced_cage';
                   resolvedQueenIntroAt ??= evAt;
-                } else if (ev == 'felszamolas') {
-                  resolvedQueenRepState = null;
                 }
                 break;
               }
             }
           }
           final bool resolvedAcousticSentinel =
-              (row['acoustic_sentinel_active'] as bool?) ??
-              prevHive?.isAcousticSentinelActive ??
-              false;
+              (preferLocalState && prevHive != null)
+              ? prevHive.isAcousticSentinelActive
+              : ((row['acoustic_sentinel_active'] as bool?) ??
+                    prevHive?.isAcousticSentinelActive ??
+                    false);
           final int resolvedAcousticInterval =
-              (row['acoustic_sample_interval_min'] as num?)?.toInt() ??
-              prevHive?.acousticSampleIntervalMinutes ??
-              60;
+              (preferLocalState && prevHive != null)
+              ? prevHive.acousticSampleIntervalMinutes
+              : ((row['acoustic_sample_interval_min'] as num?)?.toInt() ??
+                    prevHive?.acousticSampleIntervalMinutes ??
+                    60);
+
+          final bool dbDemareeFromBodies = loadedBoxes.any(
+            (b) => b.type.toLowerCase() == 'demaree',
+          );
+          final bool resolvedIsDemaree = (preferLocalTower && prevHive != null)
+              ? prevHive.isDemaree
+              : (dbDemareeFromBodies ||
+                    (prevHive?.isDemaree ?? false) ||
+                    (protocol?.toLowerCase().contains('demaree') == true) ||
+                    familyFunction.toLowerCase().contains('szapor'));
 
           if (prevHive != null) {
             prevHive.name = name;
@@ -6641,11 +7714,15 @@ class HiveRepository extends ChangeNotifier {
             prevHive.feederCalibEmptyMm = feederCalibEmptyMm;
             prevHive.feederCalibFullMm = feederCalibFullMm;
             prevHive.feederRawDistanceMm = feederRawDistanceMm;
-            prevHive.pairedTankId =
-                (row['paired_tank_id']?.toString()) ?? pairedTank;
-            prevHive.isAutoPaired =
-                (row['is_auto_paired'] as bool?) ?? isAutoPaired;
+            prevHive.pairedTankId = preferLocalState
+                ? pairedTank
+                : ((row['paired_tank_id']?.toString()) ?? pairedTank);
+            prevHive.isAutoPaired = preferLocalState
+                ? isAutoPaired
+                : ((row['is_auto_paired'] as bool?) ?? isAutoPaired);
             prevHive.boxes = loadedBoxes;
+            prevHive.isDemaree = resolvedIsDemaree;
+            prevHive.applyPositionalBoxRoles();
             prevHive.serverConnection = 'Supabase OK';
             prevHive.queen = resolvedQueen;
             prevHive.queenReplacementState = resolvedQueenRepState;
@@ -6710,11 +7787,33 @@ class HiveRepository extends ChangeNotifier {
                 relapseReason: dbRelapseReason,
                 reportedDiseases: resolvedDiseases,
                 evaluation: mergedEvaluation,
-              ),
+              )..isDemaree = resolvedIsDemaree
+               ..applyPositionalBoxRoles(),
             );
           }
           index++;
         }
+
+        // 5. Offline (pl. a puszta közepén térerő nélkül) felvett, még szerveren nem létező kaptárak megőrzése!
+        final Set<String> seenServerMacs = syncedHives
+            .map((h) => h.id)
+            .toSet();
+        for (final localEntry in existingHivesMap.entries) {
+          final String localMac = localEntry.key;
+          final HiveData localHive = localEntry.value;
+          if (!seenServerMacs.contains(localMac) &&
+              (_stateDirtyHives.contains(localMac) ||
+                  _towerDirtyHives.contains(localMac) ||
+                  _locallyPersistedHiveIds.contains(localMac))) {
+            // Csak a ténylegesen módosított / újonnan regisztrált (dirty) helyi kaptárakat tartjuk meg és töltjük fel,
+            // hogy a beégetett 5 demó MAC ne szivárogjon be egy másik éles adatbázis mellé!
+            if (_stateDirtyHives.contains(localMac) ||
+                _towerDirtyHives.contains(localMac)) {
+              syncedHives.add(localHive);
+            }
+          }
+        }
+
         _hives
           ..clear()
           ..addAll(syncedHives);
@@ -6722,6 +7821,21 @@ class HiveRepository extends ChangeNotifier {
         _ensureSyrupPumpNearHives(syncDb: true);
         evaluateColonyRelapses(notify: false);
         evaluateLiveEmergencies(notify: false);
+
+        // 6. Minden félbeszakadt (kilövés / térerőhiány miatt függőben maradt) kaptár- és toronymódosítás
+        // azonnali, megvárt befejezése a szerveren!
+        final List<Future<void>> pendingHivePushes = [];
+        for (final h in List<HiveData>.from(_hives)) {
+          if (_stateDirtyHives.contains(h.id)) {
+            pendingHivePushes.add(_syncHiveStateToSupabase(h));
+          }
+          if (_towerDirtyHives.contains(h.id)) {
+            pendingHivePushes.add(_syncHiveTowerToSupabase(h));
+          }
+        }
+        if (pendingHivePushes.isNotEmpty) {
+          await Future.wait(pendingHivePushes);
+        }
       } else {
         _recordHttpConnectionError(monitorsRes.statusCode, monitorsRes.body);
       }
@@ -6753,7 +7867,15 @@ class HiveRepository extends ChangeNotifier {
           hive.name.toLowerCase().contains('méz') ||
           hive.id.endsWith('01');
 
-      hive.boxes = createStandardBoxes(hive.id, isHoneyProducer: isHoneyColony);
+      final bool isPropolisColony =
+          normalizeHiveFamilyFunctionCategory(hive.familyFunction) ==
+          'propolis';
+
+      hive.boxes = createStandardBoxes(
+        hive.id,
+        isHoneyProducer: isHoneyColony,
+        hasPropolisGrid: isPropolisColony,
+      );
 
       if (forceDbSync &&
           _supabaseUrl.isNotEmpty &&
@@ -6781,6 +7903,128 @@ class HiveRepository extends ChangeNotifier {
     }
     await _saveHivesBoxesLocally(immediate: true);
     notifyListeners();
+  }
+
+  /// "Főni a telephelyen" jelenléti ablak küldése a Supabase `public.apiary_presence` táblába
+  /// (Write-Ahead Outbox támogatással, hogy útközben szakadozó 4G mellett is célba érjen!).
+  Future<void> upsertBossPresenceToSupabase({
+    required String deviceId,
+    required String authSource,
+    required DateTime validUntil,
+    double? latitude,
+    double? longitude,
+    String? nearestHiveMac,
+    double? distanceMeters,
+  }) async {
+    if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) return;
+
+    final Map<String, dynamic> payload = {
+      'device_id': deviceId,
+      'owner_label': 'Főni',
+      'auth_source': authSource,
+      'latitude': ?latitude,
+      'longitude': ?longitude,
+      'nearest_hive_mac': ?nearestHiveMac,
+      'distance_meters': ?distanceMeters,
+      'valid_until': validUntil.toUtc().toIso8601String(),
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    };
+
+    try {
+      final res = await _httpClient
+          .post(
+            Uri.parse(
+              '$_supabaseUrl/rest/v1/apiary_presence?on_conflict=device_id',
+            ),
+            headers: {
+              ..._headers,
+              'Prefer': 'resolution=merge-duplicates,return=minimal',
+            },
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 4));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return;
+      }
+    } catch (_) {
+      // Ha épp elment a térerő útközben, betesszük a PATCH/UPSERT várólistába
+    }
+    await _patchToSupabase(
+      'apiary_presence',
+      'device_id=eq.$deviceId',
+      payload,
+    );
+  }
+
+  /// "Főni" jelenléti ablak azonnali lezárása a Supabase-ben (amikor elhagyja a telephelyet).
+  Future<void> clearBossPresenceInSupabase(String deviceId) async {
+    if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) return;
+    final String expiredIso = DateTime.now()
+        .toUtc()
+        .subtract(const Duration(minutes: 1))
+        .toIso8601String();
+    await _patchToSupabase('apiary_presence', 'device_id=eq.$deviceId', {
+      'valid_until': expiredIso,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    });
+  }
+
+  /// Adat-öszvér (Data Mule) csomag befogadása helyi BLE / Wi-Fi AP kapcsolaton keresztül:
+  /// frissíti az élő kaptárszenzorokat térerő nélkül a pusztában, ÉS beteszi a méréseket
+  /// a Write-Ahead `offline_queue`-ba, hogy hazaérve automatikusan felkerüljenek a `hive_meters` táblába!
+  int ingestDataMuleBundle(Map<String, dynamic> bundle) {
+    final dynamic rawNodes = bundle['nodes'];
+    if (rawNodes is! List || rawNodes.isEmpty) return 0;
+
+    int ingested = 0;
+    final String nowUtcIso = DateTime.now().toUtc().toIso8601String();
+
+    for (final item in rawNodes) {
+      if (item is! Map) continue;
+      final String mac = (item['mac'] ?? '').toString().trim();
+      if (mac.isEmpty) continue;
+
+      final double? tp = (item['tp'] as num?)?.toDouble();
+      final double? hm = (item['hm'] as num?)?.toDouble();
+      final double? wt = (item['wt'] as num?)?.toDouble();
+      final double? zcr = (item['zcr'] as num?)?.toDouble();
+      final double? vb = (item['vb'] as num?)?.toDouble();
+
+      final HiveData? hive = getHiveById(mac);
+      if (hive != null) {
+        if (tp != null && tp > 0) hive.temp = tp;
+        if (hm != null && hm > 0) hive.humidity = hm;
+        if (wt != null && wt > 0) hive.weight = wt;
+        if (zcr != null && zcr > 0) hive.zcr = zcr;
+        if (vb != null && vb > 0) hive.batteryVoltage = vb;
+        hive.serverConnection = 'Helyi BLE / Adat-öszvér OK';
+      }
+
+      // Hazaérve a Write-Ahead Outbox automatikusan feltölti a `hive_meters` táblába!
+      if ((tp != null && tp > 0) || (wt != null && wt > 0)) {
+        _postToSupabase('hive_meters', {
+          'monitor_mac': mac,
+          if (tp != null && tp > 0) 'inner_temp': tp,
+          if (hm != null && hm > 0) 'humidity': hm,
+          if (zcr != null && zcr > 0) 'noise': zcr,
+          if (wt != null && wt > 0) 'weight': wt,
+          if (vb != null && vb > 0) 'battery_voltage': vb,
+          'created_at': nowUtcIso,
+        });
+        ingested++;
+      }
+    }
+
+    if (ingested > 0) {
+      logHistoryEvent(
+        'ESP32_SERVER',
+        'adat_oszver_szinkron',
+        'Adat-öszvér (BLE/Wi-Fi) szinkron: $ingested kaptár helyi mérése átvéve a szervertől (felhőbe ütemezve).',
+      );
+      _saveHivesBoxesLocally(immediate: true);
+      notifyListeners();
+    }
+    return ingested;
   }
 
   @override

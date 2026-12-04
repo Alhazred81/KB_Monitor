@@ -46,7 +46,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
   }
 
   bool _hasHoneySuper() {
-    return widget.hive.boxes.any((b) => b.type == 'honey');
+    return widget.hive.hasHoneySuper;
   }
 
   void _confirmTreatmentAction(
@@ -175,7 +175,9 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
     if (widget.hive.hasExtraBoxes) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Családot csak akkor vizsgálunk, ha nincs fenn egyetlen extra fiók sem!'),
+          content: Text(
+            'Családot csak akkor vizsgálunk, ha nincs fenn egyetlen extra fiók sem!',
+          ),
           backgroundColor: Colors.orange,
         ),
       );
@@ -187,10 +189,12 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
 
   Future<void> _showTreatmentsScreen(BuildContext context) async {
     _repository.resolveLiveHive(widget.hive);
-    if (widget.hive.hasExtraBoxes) {
+    if (widget.hive.hasBlockingBoxesForTreatment) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Családot csak akkor kezelünk, ha nincs fenn egyetlen extra fiók sem!'),
+          content: Text(
+            'Családot csak akkor kezelünk, ha nincs fenn extra fiók (a tetőetető és a szöktető fenn maradhat)!',
+          ),
           backgroundColor: Colors.orange,
         ),
       );
@@ -217,295 +221,347 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
       builder: (context, _) {
         _repository.resolveLiveHive(widget.hive);
         return Scaffold(
-      backgroundColor: const Color(0xFF0F172A),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF1E293B),
-        foregroundColor: Colors.amberAccent,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${widget.hive.name} – Fészekfiók',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-            Text(
-              'Kód: ${widget.broodBox.code}',
-              style: const TextStyle(
-                fontSize: 11,
-                color: Colors.white60,
-                fontFamily: 'monospace',
-              ),
-            ),
-          ],
-        ),
-      ),
-      body: Padding(
-        padding: const EdgeInsets.all(20.0),
-        child: () {
-          BoxElement? bottomBroodBox;
-          for (var b in widget.hive.boxes) {
-            final name = b.name.toLowerCase();
-            if (b.type == 'brood_box' ||
-                b.type == 'nest' ||
-                name.contains('fészek') ||
-                name.contains('feszek')) {
-              bottomBroodBox = b;
-              break;
-            }
-          }
-          final bool isBottomBroodBox =
-              (bottomBroodBox != null && widget.broodBox.code == bottomBroodBox.code);
-
-          final int escapementIndex = widget.hive.boxes.indexWhere(
-            (b) => b.type == 'escapement' || b.name.toLowerCase().contains('szöktet'),
-          );
-          final int currentBoxIndex = widget.hive.boxes.indexOf(widget.broodBox);
-          final bool isDirectlyAboveEscapement =
-              (escapementIndex != -1 && currentBoxIndex == escapementIndex + 1);
-          final bool isEscapedByBoard =
-              (escapementIndex != -1 && currentBoxIndex > escapementIndex);
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (widget.hive.isRelapsedAfterStrengthening) ...[
-                Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF7F1D1D).withAlpha(160),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: Colors.amberAccent, width: 2),
+          backgroundColor: const Color(0xFF0F172A),
+          appBar: AppBar(
+            backgroundColor: const Color(0xFF1E293B),
+            foregroundColor: Colors.amberAccent,
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  () {
+                    final role = widget.hive.resolveBoxRole(widget.broodBox);
+                    final label = role == 'demaree'
+                        ? 'Fészekfiók (Demaree – felső)'
+                        : (role == 'honey' ? 'Méztéri fiók' : 'Fészekfiók');
+                    return '${widget.hive.name} – $label';
+                  }(),
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
                   ),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(5),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFDC2626),
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.amberAccent, width: 1.5),
-                        ),
-                        child: const Icon(
-                          Icons.priority_high_rounded,
-                          color: Colors.white,
-                          size: 18,
+                ),
+                Text(
+                  'Kód: ${widget.broodBox.code}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Colors.white60,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          body: Padding(
+            padding: const EdgeInsets.all(20.0),
+            child: () {
+              BoxElement? bottomBroodBox;
+              for (var b in widget.hive.boxes) {
+                final name = b.name.toLowerCase();
+                if (b.type == 'brood_box' ||
+                    b.type == 'nest' ||
+                    name.contains('fészek') ||
+                    name.contains('feszek')) {
+                  bottomBroodBox = b;
+                  break;
+                }
+              }
+              final bool isBottomBroodBox =
+                  (bottomBroodBox != null &&
+                  widget.broodBox.code == bottomBroodBox.code);
+
+              final int escapementIndex = widget.hive.boxes.indexWhere(
+                (b) =>
+                    b.type == 'escapement' ||
+                    b.name.toLowerCase().contains('szöktet'),
+              );
+              final int currentBoxIndex = widget.hive.boxes.indexOf(
+                widget.broodBox,
+              );
+              final bool isDirectlyAboveEscapement =
+                  (escapementIndex != -1 &&
+                  currentBoxIndex == escapementIndex + 1);
+              final bool isEscapedByBoard =
+                  (escapementIndex != -1 && currentBoxIndex > escapementIndex);
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (widget.hive.isRelapsedAfterStrengthening) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF7F1D1D).withAlpha(160),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: Colors.amberAccent, width: 2),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(5),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFDC2626),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: Colors.amberAccent,
+                                width: 1.5,
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.priority_high_rounded,
+                              color: Colors.white,
+                              size: 18,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              '❗ Erősítés után ismét legyengült a többihez képest! Tartós ok (pl. anyahiba / betegség) gyanúja.',
+                              style: const TextStyle(
+                                color: Colors.amberAccent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (!isBottomBroodBox) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isEscapedByBoard
+                            ? Colors.orange.withAlpha(50)
+                            : const Color(0xFF1E293B),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: Colors.orangeAccent,
+                          width: isDirectlyAboveEscapement ? 2 : 1.2,
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          '❗ Erősítés után ismét legyengült a többihez képest! Tartós ok (pl. anyahiba / betegség) gyanúja.',
-                          style: const TextStyle(
-                            color: Colors.amberAccent,
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.filter_alt_outlined,
+                            color: Colors.orangeAccent,
+                            size: 24,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  isDirectlyAboveEscapement
+                                      ? 'Szöktető közvetlenül e fiók alatt ✓'
+                                      : (isEscapedByBoard
+                                            ? 'Leszöktetés alatt (Méhtelenítés)'
+                                            : 'Felső fészekfiók leszöktetése'),
+                                  style: const TextStyle(
+                                    color: Colors.orangeAccent,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                Text(
+                                  isEscapedByBoard
+                                      ? 'A fiók és a felette lévő elemek leürítése folyamatban (24 óra).'
+                                      : 'Szöktető behelyezése e fiók alá a méhek leürítéséhez.',
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.orangeAccent,
+                              foregroundColor: Colors.black,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            onPressed: () {
+                              _repository.insertEscapeBoardUnderBox(
+                                widget.hive,
+                                widget.broodBox,
+                              );
+                              setState(() {});
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Leszöktetés elindítva: Szöktető behelyezve a(z) "${widget.broodBox.name}" alá!\n'
+                                    'A felette levő összes fiók méhtelenítése folyamatban.',
+                                  ),
+                                  backgroundColor: Colors.teal,
+                                ),
+                              );
+                            },
+                            child: Text(
+                              isDirectlyAboveEscapement
+                                  ? 'Aktív ✓'
+                                  : 'Szöktetés',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Colors.white12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Család státusza (színkód):',
+                          style: TextStyle(
+                            color: Colors.white70,
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              if (!isBottomBroodBox) ...[
-                Container(
-                  margin: const EdgeInsets.only(bottom: 14),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: isEscapedByBoard
-                        ? Colors.orange.withAlpha(50)
-                        : const Color(0xFF1E293B),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: Colors.orangeAccent,
-                      width: isDirectlyAboveEscapement ? 2 : 1.2,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.filter_alt_outlined, color: Colors.orangeAccent, size: 24),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
                           children: [
-                            Text(
-                              isDirectlyAboveEscapement
-                                  ? 'Szöktető közvetlenül e fiók alatt ✓'
-                                  : (isEscapedByBoard
-                                      ? 'Leszöktetés alatt (Méhtelenítés)'
-                                      : 'Felső fészekfiók leszöktetése'),
-                              style: const TextStyle(
-                                color: Colors.orangeAccent,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
+                            _buildStatusButton('Zöld', 'green', Colors.green),
+                            _buildStatusButton(
+                              'Sárga',
+                              'yellow',
+                              Colors.amber.shade700,
                             ),
-                            Text(
-                              isEscapedByBoard
-                                  ? 'A fiók és a felette lévő elemek leürítése folyamatban (24 óra).'
-                                  : 'Szöktető behelyezése e fiók alá a méhek leürítéséhez.',
-                              style: const TextStyle(color: Colors.white70, fontSize: 11),
+                            _buildStatusButton(
+                              'Narancs',
+                              'orange',
+                              Colors.orange,
                             ),
+                            _buildStatusButton(
+                              'Lila',
+                              'purple',
+                              Colors.purpleAccent,
+                            ),
+                            _buildStatusButton('Piros', 'red', Colors.red),
                           ],
                         ),
-                      ),
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.orangeAccent,
-                          foregroundColor: Colors.black,
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                        onPressed: () {
-                          _repository.insertEscapeBoardUnderBox(widget.hive, widget.broodBox);
-                          setState(() {});
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                'Leszöktetés elindítva: Szöktető behelyezve a(z) "${widget.broodBox.name}" alá!\n'
-                                'A felette levő összes fiók méhtelenítése folyamatban.',
-                              ),
-                              backgroundColor: Colors.teal,
-                            ),
-                          );
-                        },
-                        child: Text(
-                          isDirectlyAboveEscapement ? 'Aktív ✓' : 'Szöktetés',
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E293B),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.white12),
-                ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+                  const SizedBox(height: 16),
+
                   const Text(
-                    'Család státusza (színkód):',
+                    'Válassz funkciót (Boxkesztyű-barát vezérlés):',
                     style: TextStyle(
                       color: Colors.white70,
-                      fontSize: 12,
+                      fontSize: 14,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      _buildStatusButton('Zöld', 'green', Colors.green),
-                      _buildStatusButton(
-                        'Sárga',
-                        'yellow',
-                        Colors.amber.shade700,
+                  const SizedBox(height: 16),
+
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _buildBigIconButton(
+                            icon: Icons.sensors,
+                            color: Colors.tealAccent,
+                            label: 'Szenzorok',
+                            onPressed: () => _showSensorsScreen(context),
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: _buildBigIconButton(
+                            customIcon: const HiveTowerIcon(
+                              size: 48,
+                              color: Colors.amberAccent,
+                            ),
+                            color: Colors.amberAccent,
+                            label: 'Konfiguráció',
+                            onPressed: () => _showConfigOptionsScreen(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _buildBigIconButton(
+                            icon: Icons.camera_alt,
+                            color: Colors.lightBlueAccent,
+                            label: 'Vizsgálatok',
+                            onPressed: () => _showInvestigationsScreen(context),
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: _buildBigIconButton(
+                            icon: Icons.medical_services,
+                            color: Colors.orangeAccent,
+                            label: 'Kezelések',
+                            onPressed: () => _showTreatmentsScreen(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  SizedBox(
+                    width: double.infinity,
+                    height: 80,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF1E293B),
+                        foregroundColor: Colors.amberAccent,
+                        side: const BorderSide(color: Colors.amber, width: 2),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(20),
+                        ),
                       ),
-                      _buildStatusButton('Narancs', 'orange', Colors.orange),
-                      _buildStatusButton('Lila', 'purple', Colors.purpleAccent),
-                      _buildStatusButton('Piros', 'red', Colors.red),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            const Text(
-              'Válassz funkciót (Boxkesztyű-barát vezérlés):',
-              style: TextStyle(
-                color: Colors.white70,
-                fontSize: 14,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            Expanded(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: _buildBigIconButton(
-                      icon: Icons.sensors,
-                      color: Colors.tealAccent,
-                      label: 'Szenzorok',
-                      onPressed: () => _showSensorsScreen(context),
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: _buildBigIconButton(
-                      customIcon: const HiveTowerIcon(
-                        size: 48,
-                        color: Colors.amberAccent,
+                      onPressed: () => _showMasterPlansScreen(context),
+                      icon: const Icon(Icons.work_outline, size: 32),
+                      label: const Text(
+                        'Család funkció & Mestertervek',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
-                      color: Colors.amberAccent,
-                      label: 'Konfiguráció',
-                      onPressed: () => _showConfigOptionsScreen(context),
                     ),
                   ),
+                  const SizedBox(height: 20),
                 ],
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            Expanded(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: _buildBigIconButton(
-                      icon: Icons.camera_alt,
-                      color: Colors.lightBlueAccent,
-                      label: 'Vizsgálatok',
-                      onPressed: () => _showInvestigationsScreen(context),
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: _buildBigIconButton(
-                      icon: Icons.medical_services,
-                      color: Colors.orangeAccent,
-                      label: 'Kezelések',
-                      onPressed: () => _showTreatmentsScreen(context),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            SizedBox(
-              width: double.infinity,
-              height: 80,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF1E293B),
-                  foregroundColor: Colors.amberAccent,
-                  side: const BorderSide(color: Colors.amber, width: 2),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                ),
-                onPressed: () => _showMasterPlansScreen(context),
-                icon: const Icon(Icons.work_outline, size: 32),
-                label: const Text(
-                  'Család funkció & Mestertervek',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
-            const SizedBox(height: 20),
-          ],
+              );
+            }(),
+          ),
         );
-      }(),
-    ),
-  );
       },
     );
   }
@@ -605,8 +661,8 @@ class _SensorsScreen extends StatelessWidget {
         'color': hive.acousticColonyStatus == 'green'
             ? Colors.greenAccent
             : (hive.acousticColonyStatus == 'yellow'
-                ? Colors.amberAccent
-                : Colors.redAccent),
+                  ? Colors.amberAccent
+                  : Colors.redAccent),
       },
       {
         'label': 'Kaptármérleg',
@@ -721,10 +777,7 @@ class _ConfigOptionsScreen extends StatelessWidget {
           children: [
             HiveTowerIcon(size: 24, color: Colors.amberAccent),
             SizedBox(width: 10),
-            Text(
-              'Konfiguráció',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
+            Text('Konfiguráció', style: TextStyle(fontWeight: FontWeight.bold)),
           ],
         ),
       ),
@@ -911,128 +964,162 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
                 behavior: HitTestBehavior.translucent,
                 onSecondaryTap: () => _setInvestigationsCamera(false),
                 child: Stack(
-              children: [
-                MobileScanner(
-                  controller: _scannerController!,
-                  errorBuilder: (context, error) {
-                    return Container(
-                      color: const Color(0xFF1E293B),
-                      child: Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    MobileScanner(
+                      controller: _scannerController!,
+                      errorBuilder: (context, error) {
+                        return Container(
+                          color: const Color(0xFF1E293B),
+                          child: Center(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(
+                                  Icons.videocam_off,
+                                  color: Colors.amberAccent,
+                                  size: 48,
+                                ),
+                                const SizedBox(height: 10),
+                                const Text(
+                                  'Nem érhető el a kamerakép',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 14),
+                                ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.amber,
+                                    foregroundColor: Colors.black,
+                                  ),
+                                  icon: const Icon(Icons.cameraswitch),
+                                  label: const Text('Kamera váltása'),
+                                  onPressed: () =>
+                                      _scannerController?.safeSwitchCamera(),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                      onDetect: (capture) {
+                        final barcodes = capture.barcodes;
+                        if (barcodes.isNotEmpty) {
+                          _saveVarroaResult(4, 3);
+                        }
+                      },
+                    ),
+                    SafeArea(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16.0),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            const Icon(Icons.videocam_off, color: Colors.amberAccent, size: 48),
-                            const SizedBox(height: 10),
-                            const Text('Nem érhető el a kamerakép', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                            const SizedBox(height: 14),
+                            // BOXKESZTYŰBARÁT KAMERA VÁLTÓ GOMB
                             ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(backgroundColor: Colors.amber, foregroundColor: Colors.black),
-                              icon: const Icon(Icons.cameraswitch),
-                              label: const Text('Kamera váltása'),
-                              onPressed: () => _scannerController?.safeSwitchCamera(),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.black87,
+                                foregroundColor: Colors.amberAccent,
+                                side: const BorderSide(
+                                  color: Colors.amberAccent,
+                                  width: 2,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                                minimumSize: const Size(130, 48),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                elevation: 5,
+                              ),
+                              onPressed: () =>
+                                  _scannerController?.safeSwitchCamera(),
+                              icon: const Icon(
+                                Icons.cameraswitch,
+                                size: 24,
+                                color: Colors.amberAccent,
+                              ),
+                              label: const Text(
+                                'Kamera',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: () => _setInvestigationsCamera(false),
+                              icon: const Icon(
+                                Icons.close,
+                                color: Colors.white,
+                                size: 30,
+                              ),
+                              style: IconButton.styleFrom(
+                                backgroundColor: Colors.black87,
+                                padding: const EdgeInsets.all(10),
+                              ),
                             ),
                           ],
                         ),
                       ),
-                    );
-                  },
-                  onDetect: (capture) {
-                    final barcodes = capture.barcodes;
-                    if (barcodes.isNotEmpty) {
-                      _saveVarroaResult(4, 3);
-                    }
-                  },
-                ),
-                SafeArea(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16.0),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        // BOXKESZTYŰBARÁT KAMERA VÁLTÓ GOMB
-                        ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.black87,
-                            foregroundColor: Colors.amberAccent,
-                            side: const BorderSide(color: Colors.amberAccent, width: 2),
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                            minimumSize: const Size(130, 48),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            elevation: 5,
-                          ),
-                          onPressed: () => _scannerController?.safeSwitchCamera(),
-                          icon: const Icon(Icons.cameraswitch, size: 24, color: Colors.amberAccent),
-                          label: const Text('Kamera', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                        ),
-                        IconButton(
-                          onPressed: () => _setInvestigationsCamera(false),
-                          icon: const Icon(
-                            Icons.close,
-                            color: Colors.white,
-                            size: 30,
-                          ),
-                          style: IconButton.styleFrom(
-                            backgroundColor: Colors.black87,
-                            padding: const EdgeInsets.all(10),
-                          ),
-                        ),
-                      ],
                     ),
-                  ),
+                  ],
                 ),
-              ],
-            ),
-          )
-          : Padding(
-              padding: const EdgeInsets.all(20.0),
-              child: Column(
-                children: [
-                  Expanded(
-                    child: ListView(
-                      children: [
-                        SizedBox(
-                          height: 140,
-                          child: _buildTile(
-                            context,
-                            icon: Icons.bug_report,
-                            color: Colors.deepOrangeAccent,
-                            label: 'Kamerás Varroa Vizsgálat',
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (ctx) =>
-                                      VarroaCounterScreen(hive: widget.hive),
-                                ),
-                              );
-                            },
+              )
+            : Padding(
+                padding: const EdgeInsets.all(20.0),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: ListView(
+                        children: [
+                          SizedBox(
+                            height: 140,
+                            child: _buildTile(
+                              context,
+                              icon: Icons.bug_report,
+                              color: Colors.deepOrangeAccent,
+                              label: 'Kamerás Varroa Vizsgálat',
+                              onPressed: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (ctx) =>
+                                        VarroaCounterScreen(hive: widget.hive),
+                                  ),
+                                );
+                              },
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 16),
-                        SizedBox(
-                          height: 140,
-                          child: _buildTile(
-                            context,
-                            icon: Icons.view_in_ar,
-                            color: Colors.lightBlueAccent,
-                            label: 'Kamerás Fészek Vizsgálat (AR)',
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (ctx) => FrameArInspectionScreen(
-                                      hive: widget.hive),
-                                ),
-                              );
-                            },
+                          const SizedBox(height: 16),
+                          SizedBox(
+                            height: 140,
+                            child: _buildTile(
+                              context,
+                              icon: Icons.view_in_ar,
+                              color: Colors.lightBlueAccent,
+                              label: 'Kamerás Fészek Vizsgálat (AR)',
+                              onPressed: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (ctx) => FrameArInspectionScreen(
+                                      hive: widget.hive,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
       ),
     );
   }
@@ -1073,6 +1160,81 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
   }
 }
 
+/// Szigorú oxálsavszublimálási védelem:
+/// Szöktető (`escapement`) fenn maradhat, de tetőetető (`feeder`) NEM lehet a kaptáron!
+Future<bool> guardOxalicSublimationFeeder(
+  BuildContext context,
+  HiveData hive,
+  HiveRepository repository,
+) async {
+  final HiveData liveHive = repository.resolveLiveHive(hive);
+  if (!liveHive.hasFeeder) return true;
+
+  final bool? removed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: const Color(0xFF1E293B),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Colors.redAccent, width: 2),
+      ),
+      title: const Row(
+        children: [
+          Icon(Icons.block, color: Colors.redAccent, size: 26),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Tetőetető nem maradhat fenn!',
+              style: TextStyle(
+                color: Colors.redAccent,
+                fontSize: 16.5,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: Text(
+        'A(z) „${liveHive.name}” kaptáron jelenleg tetőetető van felhelyezve.\n\n'
+        'Oxálsavszublimálásnál a szöktető fenn maradhat, de a tetőetető NEM lehet a kaptáron! '
+        'Vedd le a tetőetetőt a szublimálás előtt.',
+        style: const TextStyle(
+          color: Colors.white70,
+          fontSize: 13.5,
+          height: 1.4,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Mégse', style: TextStyle(color: Colors.white54)),
+        ),
+        ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Colors.amberAccent,
+            foregroundColor: Colors.black,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+          onPressed: () {
+            while (liveHive.feederBox != null) {
+              repository.removeBoxFromHive(liveHive, liveHive.feederBox!);
+            }
+            Navigator.pop(ctx, true);
+          },
+          icon: const Icon(Icons.layers_clear, size: 18),
+          label: const Text(
+            'Tetőetető levétele és folytatás',
+            style: TextStyle(fontWeight: FontWeight.w900),
+          ),
+        ),
+      ],
+    ),
+  );
+  return removed == true && !repository.resolveLiveHive(hive).hasFeeder;
+}
+
 class TreatmentsScreen extends StatelessWidget {
   final HiveData hive;
   final HiveRepository repository;
@@ -1099,6 +1261,17 @@ class TreatmentsScreen extends StatelessWidget {
             '🔥 Hans-protokoll zárlat alatt álló kaptáron nem végezhető kezelés vagy felerősítés!',
           ),
           backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+    if (liveHive.hasBlockingBoxesForTreatment) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Családot csak akkor kezelünk, ha nincs fenn extra fiók (a tetőetető és a szöktető fenn maradhat)!',
+          ),
+          backgroundColor: Colors.orange,
         ),
       );
       return;
@@ -1236,7 +1409,7 @@ class TreatmentsScreen extends StatelessWidget {
                     context,
                     icon: Icons.restaurant,
                     color: Colors.tealAccent,
-                    label: 'Etetés Almenü',
+                    label: 'Etetés',
                     onPressed: () {
                       Navigator.push(
                         context,
@@ -1344,7 +1517,7 @@ class _MiteTreatmentScreen extends StatelessWidget {
         backgroundColor: const Color(0xFF1E293B),
         foregroundColor: Colors.amberAccent,
         title: const Text(
-          'Atkairtás Almenü',
+          'Atkairtás',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
       ),
@@ -1430,8 +1603,7 @@ class _MiteTreatmentScreen extends StatelessWidget {
                           hive: hive,
                           category: 'atkairtas',
                           treatmentName: 'Tejsavas / illóolajos permetezés',
-                          details:
-                              'Atkairtás: Tejsavas / illóolajos permetezés elvégezve.',
+                          details: 'Atkairtás: Tejsavas / illóolajos permetezés elvégezve.',
                         );
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
@@ -1507,7 +1679,7 @@ class _MedicationScreen extends StatelessWidget {
         backgroundColor: const Color(0xFF1E293B),
         foregroundColor: Colors.amberAccent,
         title: const Text(
-          'Gyógyszerezés Almenü',
+          'Gyógyszerezés',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
       ),
@@ -1534,8 +1706,7 @@ class _MedicationScreen extends StatelessWidget {
                           category: 'gyogyszerezes',
                           treatmentName:
                               'Nozemózis elleni kezelés (Nozevit / Ecet)',
-                          details:
-                              'Gyógyszerezés: Nozemózis elleni kezelés (Nozevit / Ecet) elvégezve.',
+                          details: 'Gyógyszerezés: Nozemózis elleni kezelés (Nozevit / Ecet) elvégezve.',
                         );
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
@@ -1557,12 +1728,13 @@ class _MedicationScreen extends StatelessWidget {
                           hive: hive,
                           category: 'gyogyszerezes',
                           treatmentName: 'Költésmeszesedés elleni kezelés',
-                          details:
-                              'Gyógyszerezés: Költésmeszesedés elleni kezelés elvégezve.',
+                          details: 'Gyógyszerezés: Költésmeszesedés elleni kezelés elvégezve.',
                         );
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Költésmeszesedés kezelése naplózva.'),
+                            content: Text(
+                              'Költésmeszesedés kezelése naplózva.',
+                            ),
                             backgroundColor: Colors.green,
                           ),
                         );
@@ -1580,8 +1752,7 @@ class _MedicationScreen extends StatelessWidget {
                           hive: hive,
                           category: 'gyogyszerezes',
                           treatmentName: 'Vitaminos immunerősítés',
-                          details:
-                              'Gyógyszerezés: Vitaminok és immunerősítő készítmény beadva.',
+                          details: 'Gyógyszerezés: Vitaminok és immunerősítő készítmény beadva.',
                         );
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
@@ -1604,12 +1775,13 @@ class _MedicationScreen extends StatelessWidget {
                           category: 'higienia',
                           treatmentName:
                               'Kaptárhigiéniai és fertőtlenítési beavatkozás',
-                          details:
-                              'Higiénia: Kaptárhigiéniai és fertőtlenítési beavatkozás elvégezve.',
+                          details: 'Higiénia: Kaptárhigiéniai és fertőtlenítési beavatkozás elvégezve.',
                         );
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Kaptárhigiéniai beavatkozás naplózva.'),
+                            content: Text(
+                              'Kaptárhigiéniai beavatkozás naplózva.',
+                            ),
                             backgroundColor: Colors.green,
                           ),
                         );
@@ -1675,120 +1847,178 @@ class _OxalicScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF0F172A),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF1E293B),
-        foregroundColor: Colors.amberAccent,
-        title: const Text(
-          'Oxálsavas Kezelések',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-      ),
-      body: Padding(
-        padding: const EdgeInsets.all(20.0),
-        child: Column(
-          children: [
-            Expanded(
-              child: GridView.count(
-                crossAxisCount: 2,
-                crossAxisSpacing: 16,
-                mainAxisSpacing: 16,
-                childAspectRatio: 1.1,
-                children: [
-                  _buildTile(
-                    context,
-                    icon: Icons.flash_on,
-                    color: Colors.orange,
-                    label: 'Egyszeri\nszublimálás',
-                    onPressed: () {
-                      confirmAction(context, 'Egyszeri szublimálás', () {
-                        repository.schedulePlanForHive(
-                          hive.id,
-                          'oxalsav_egyszeri',
-                          DateTime.now(),
-                        );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Egyszeri szublimálás naplózva.'),
-                            backgroundColor: Colors.green,
-                          ),
-                        );
-                      });
-                    },
-                  ),
-                  _buildTile(
-                    context,
-                    icon: Icons.repeat,
-                    color: Colors.amberAccent,
-                    label: 'Sorozat-\nszublimálás',
-                    onPressed: () {
-                      confirmAction(context, 'Sorozatszublimálás', () {
-                        repository.schedulePlanForHive(
-                          hive.id,
-                          'oxalsav_sorozat',
-                          DateTime.now(),
-                        );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Sorozatszublimálás ütemezve.'),
-                            backgroundColor: Colors.green,
-                          ),
-                        );
-                      });
-                    },
-                  ),
-                  _buildTile(
-                    context,
-                    icon: Icons.layers,
-                    color: Colors.brown.shade300,
-                    label: 'Tartós hordozó',
-                    onPressed: () {
-                      confirmAction(context, 'Tartós hordozó', () {
-                        repository.schedulePlanForHive(
-                          hive.id,
-                          'tarto_hordozo',
-                          DateTime.now(),
-                        );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Tartós hordozós oxálsav naplózva.'),
-                            backgroundColor: Colors.green,
-                          ),
-                        );
-                      });
-                    },
-                  ),
-                  _buildTile(
-                    context,
-                    icon: Icons.water_drop,
-                    color: Colors.tealAccent,
-                    label: 'Csurgatás',
-                    onPressed: () {
-                      confirmAction(context, 'Csurgatás', () {
-                        repository.logTreatmentIntervention(
-                          hive: hive,
-                          category: 'atkairtas',
-                          treatmentName: 'Oxálsavas csurgatás',
-                          details:
-                              'Atkairtás: Oxálsavas csurgatás elvégezve.',
-                          newProtocol: 'oxalsav_egyszeri',
-                        );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Oxálsavas csurgatás naplózva.'),
-                            backgroundColor: Colors.green,
-                          ),
-                        );
-                      });
-                    },
-                  ),
-                ],
-              ),
+    return ListenableBuilder(
+      listenable: repository,
+      builder: (context, _) {
+        final HiveData liveHive = repository.resolveLiveHive(hive);
+        final bool feederOnHive = liveHive.hasFeeder;
+
+        return Scaffold(
+          backgroundColor: const Color(0xFF0F172A),
+          appBar: AppBar(
+            backgroundColor: const Color(0xFF1E293B),
+            foregroundColor: Colors.amberAccent,
+            title: const Text(
+              'Oxálsavas Kezelések',
+              style: TextStyle(fontWeight: FontWeight.bold),
             ),
-          ],
-        ),
-      ),
+          ),
+          body: Padding(
+            padding: const EdgeInsets.all(20.0),
+            child: Column(
+              children: [
+                if (feederOnHive)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF3B1219),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.redAccent, width: 1.5),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(
+                          Icons.warning_amber_rounded,
+                          color: Colors.redAccent,
+                          size: 22,
+                        ),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Tetőetető van a kaptáron! Szublimálásnál a szöktető fenn maradhat, de a tetőetetőt le kell venni.',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                Expanded(
+                  child: GridView.count(
+                    crossAxisCount: 2,
+                    crossAxisSpacing: 16,
+                    mainAxisSpacing: 16,
+                    childAspectRatio: 1.1,
+                    children: [
+                      _buildTile(
+                        context,
+                        icon: Icons.flash_on,
+                        color: feederOnHive ? Colors.redAccent : Colors.orange,
+                        label: 'Egyszeri\nszublimálás',
+                        onPressed: () async {
+                          final ok = await guardOxalicSublimationFeeder(
+                            context,
+                            liveHive,
+                            repository,
+                          );
+                          if (!ok || !context.mounted) return;
+                          confirmAction(context, 'Egyszeri szublimálás', () {
+                            repository.schedulePlanForHive(
+                              liveHive.id,
+                              'oxalsav_egyszeri',
+                              DateTime.now(),
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Egyszeri szublimálás naplózva.'),
+                                backgroundColor: Colors.green,
+                              ),
+                            );
+                          });
+                        },
+                      ),
+                      _buildTile(
+                        context,
+                        icon: Icons.repeat,
+                        color: feederOnHive
+                            ? Colors.redAccent
+                            : Colors.amberAccent,
+                        label: 'Sorozat-\nszublimálás',
+                        onPressed: () async {
+                          final ok = await guardOxalicSublimationFeeder(
+                            context,
+                            liveHive,
+                            repository,
+                          );
+                          if (!ok || !context.mounted) return;
+                          confirmAction(context, 'Sorozatszublimálás', () {
+                            repository.schedulePlanForHive(
+                              liveHive.id,
+                              'oxalsav_sorozat',
+                              DateTime.now(),
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Sorozatszublimálás ütemezve.'),
+                                backgroundColor: Colors.green,
+                              ),
+                            );
+                          });
+                        },
+                      ),
+                      _buildTile(
+                        context,
+                        icon: Icons.layers,
+                        color: Colors.brown.shade300,
+                        label: 'Tartós hordozó',
+                        onPressed: () {
+                          confirmAction(context, 'Tartós hordozó', () {
+                            repository.schedulePlanForHive(
+                              liveHive.id,
+                              'tarto_hordozo',
+                              DateTime.now(),
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Tartós hordozós oxálsav naplózva.',
+                                ),
+                                backgroundColor: Colors.green,
+                              ),
+                            );
+                          });
+                        },
+                      ),
+                      _buildTile(
+                        context,
+                        icon: Icons.water_drop,
+                        color: Colors.tealAccent,
+                        label: 'Csurgatás',
+                        onPressed: () {
+                          confirmAction(context, 'Csurgatás', () {
+                            repository.logTreatmentIntervention(
+                              hive: liveHive,
+                              category: 'atkairtas',
+                              treatmentName: 'Oxálsavas csurgatás',
+                              details:
+                                  'Atkairtás: Oxálsavas csurgatás elvégezve.',
+                              newProtocol: 'oxalsav_egyszeri',
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Oxálsavas csurgatás naplózva.'),
+                                backgroundColor: Colors.green,
+                              ),
+                            );
+                          });
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1843,7 +2073,7 @@ class _FeedingScreen extends StatelessWidget {
         backgroundColor: const Color(0xFF1E293B),
         foregroundColor: Colors.amberAccent,
         title: const Text(
-          'Etetés Almenü',
+          'Etetés',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
       ),
@@ -1860,10 +2090,7 @@ class _FeedingScreen extends StatelessWidget {
                 children: [
                   _buildTile(
                     context,
-                    customIcon: CandyIcon(
-                      size: 42,
-                      status: hive.feederStatus,
-                    ),
+                    customIcon: CandyIcon(size: 42, status: hive.feederStatus),
                     icon: Icons.water_drop,
                     color: getSyrupStatusColor(hive.feederStatus),
                     label: 'Szirup\n(+1 L)',
@@ -1911,8 +2138,7 @@ class _FeedingScreen extends StatelessWidget {
                         hive: hive,
                         category: 'etetes',
                         treatmentName: 'Fehérjés lepény etetés',
-                        details:
-                            'Etetés: Fehérjés (virágporpótló) lepény felhelyezve.',
+                        details: 'Etetés: Fehérjés (virágporpótló) lepény felhelyezve.',
                       );
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
@@ -2011,6 +2237,9 @@ class _ColonyStrengtheningScreenState
   // 'brood' = Csak fias kerettel, 'nurse' = Csak dajkaméhekkel, 'both' = Fias keret + Dajkaméhek
   String _mode = 'brood';
   int _broodFrameCount = 1;
+  int? _nurseBeeFrameCount;
+  int get _nurseFrames => _nurseBeeFrameCount ?? 1;
+  set _nurseFrames(int val) => _nurseBeeFrameCount = val;
   HiveData? _selectedDonorHive;
 
   bool get _usesBroodFrames => _mode == 'brood' || _mode == 'both';
@@ -2023,6 +2252,7 @@ class _ColonyStrengtheningScreenState
         withBroodFrames: _usesBroodFrames,
         broodFrameCount: _broodFrameCount,
         withNurseBees: _usesNurseBees,
+        nurseBeeFrameCount: _nurseFrames,
         donorHive: _selectedDonorHive,
       );
 
@@ -2046,7 +2276,7 @@ class _ColonyStrengtheningScreenState
       );
       final List<String> parts = [];
       if (_usesBroodFrames) parts.add('$_broodFrameCount db fias keret');
-      if (_usesNurseBees) parts.add('dajkaméhek');
+      if (_usesNurseBees) parts.add('$_nurseFrames keretnyi dajkaméh');
       final String summary = parts.join(' + ');
       final String donorInfo = _selectedDonorHive != null
           ? ' (Donor: ${_selectedDonorHive!.name})'
@@ -2076,10 +2306,10 @@ class _ColonyStrengtheningScreenState
         (_selectedDonorHive!.isWeakOrSick ||
             _selectedDonorHive!.isPoorPerformer)) {
       final String actionDesc = _mode == 'both'
-          ? 'Fias keret + dajkaméh elvétele'
+          ? '$_broodFrameCount db fias keret + $_nurseFrames keretnyi dajkaméh elvétele'
           : (_mode == 'brood'
                 ? '$_broodFrameCount db fias keret elvétele'
-                : 'Dajkaméhek lesöprése');
+                : '$_nurseFrames keretnyi dajkaméh lerázása');
       showWeakColonyWarningDialog(
         context: context,
         hive: _selectedDonorHive!,
@@ -2230,6 +2460,94 @@ class _ColonyStrengtheningScreenState
                 ),
               ],
 
+              if (_usesNurseBees) ...[
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E293B),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: Colors.lightGreenAccent.withAlpha(130),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      Text(
+                        _mode == 'both'
+                            ? 'Pluszban berázott dajkaméhek mennyisége:'
+                            : 'Kaptárba rázott dajkaméhek mennyisége:',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 60,
+                            height: 56,
+                            child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF0F172A),
+                                foregroundColor: Colors.lightGreenAccent,
+                                side: const BorderSide(
+                                  color: Colors.lightGreenAccent,
+                                  width: 2,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                              onPressed: _nurseFrames > 1
+                                  ? () => setState(() => _nurseFrames--)
+                                  : null,
+                              child: const Icon(Icons.remove, size: 28),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            child: Text(
+                              '$_nurseFrames keretnyi',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 22,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                          SizedBox(
+                            width: 60,
+                            height: 56,
+                            child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF0F172A),
+                                foregroundColor: Colors.lightGreenAccent,
+                                side: const BorderSide(
+                                  color: Colors.lightGreenAccent,
+                                  width: 2,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                              onPressed: _nurseFrames < 8
+                                  ? () => setState(() => _nurseFrames++)
+                                  : null,
+                              child: const Icon(Icons.add, size: 28),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
               const SizedBox(height: 20),
               const Text(
                 '2. Donor család (opcionális):',
@@ -2355,9 +2673,7 @@ class _ColonyStrengtheningScreenState
       height: 48,
       child: ElevatedButton(
         style: ElevatedButton.styleFrom(
-          backgroundColor: isSelected
-              ? Colors.amber
-              : const Color(0xFF1E293B),
+          backgroundColor: isSelected ? Colors.amber : const Color(0xFF1E293B),
           foregroundColor: isSelected ? Colors.black : Colors.white,
           side: BorderSide(
             color: isSelected ? Colors.amberAccent : borderColor,
@@ -2422,6 +2738,89 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
 
   bool get _isBreedingCategory => _selectedCategory == 'Tenyész';
 
+  @override
+  void initState() {
+    super.initState();
+    _syncSelectionFromHive(widget.hive);
+  }
+
+  void _syncSelectionFromHive(HiveData hive) {
+    final String raw = hive.familyFunction.trim();
+    final String lower = raw.toLowerCase();
+    final String cat = normalizeHiveFamilyFunctionCategory(raw);
+
+    if (hive.isQuarantined || cat == 'hans') {
+      _selectedCategory = 'Felszámol';
+      _selectedSubFunction = 'Hans';
+      _selectedPlanType = 'grumpy_cat';
+    } else if (lower == 'anyacsere' || hive.isQueenReplacementActive) {
+      _selectedCategory = 'Felszámol';
+      _selectedSubFunction = 'anyacsere';
+      _selectedPlanType = 'anyacsere_folyamat';
+    } else if (lower.contains('szezon')) {
+      _selectedCategory = 'Felszámol';
+      _selectedSubFunction = 'szezon végén';
+      _selectedPlanType = 'oxalsav_egyszeri';
+    } else if (cat == 'cull') {
+      _selectedCategory = 'Felszámol';
+      _selectedSubFunction = 'selejt';
+      _selectedPlanType = 'felerosites_mesterterv';
+    } else if (hive.isDemaree || lower.contains('szapor')) {
+      _selectedCategory = 'Tenyész';
+      _selectedSubFunction = 'szaporitas_demaree';
+      _selectedPlanType = 'demaree_szaporitas';
+    } else if (lower == 'starter') {
+      _selectedCategory = 'Tenyész';
+      _selectedSubFunction = 'starter';
+      _selectedPlanType = 'alcas_mesterterv';
+    } else if (cat == 'nurse') {
+      _selectedCategory = 'Tenyész';
+      _selectedSubFunction = 'dajka';
+      _selectedPlanType = 'alcas_mesterterv';
+    } else if (cat == 'donor') {
+      _selectedCategory = 'Tenyész';
+      _selectedSubFunction = 'donor';
+      _selectedPlanType = 'petes_mesterterv';
+    } else if (cat == 'breeder') {
+      _selectedCategory = 'Tenyész';
+      _selectedSubFunction = 'törzscsalád';
+      _selectedPlanType = 'oxalsav_sorozat';
+    } else if (cat == 'drone_breeder') {
+      _selectedCategory = 'Tenyész';
+      _selectedSubFunction = 'apa';
+      _selectedPlanType = 'hereskeret';
+    } else if (cat == 'reserve') {
+      _selectedCategory = 'Tenyész';
+      _selectedSubFunction = 'tartalék';
+      _selectedPlanType = 'petes_mesterterv';
+    } else if (cat == 'propolis' || hive.hasPropolisGrid) {
+      _selectedCategory = 'Gyűjtő';
+      _selectedSubFunction = 'propolisz';
+      _selectedPlanType = 'hereskeret';
+    } else if (cat == 'pollen' || hive.hasActivePollenTrap) {
+      _selectedCategory = 'Gyűjtő';
+      _selectedSubFunction = 'pollen';
+      _selectedPlanType = 'alcas_mesterterv';
+    } else if (lower.contains('méhméreg') || lower.contains('mehmereg')) {
+      _selectedCategory = 'Gyűjtő';
+      _selectedSubFunction = 'méhméreg';
+      _selectedPlanType = 'grumpy_cat';
+    } else {
+      _selectedCategory = 'Gyűjtő';
+      _selectedSubFunction = 'méz';
+      _selectedPlanType = 'petes_mesterterv';
+    }
+
+    if (hive.protocol != null && hive.protocol!.trim().isNotEmpty) {
+      final String normProto = HiveRepository.normalizeWorkflowCode(
+        hive.protocol!,
+      );
+      if (widget.repository.getWorkflowTemplate(normProto) != null) {
+        _selectedPlanType = normProto;
+      }
+    }
+  }
+
   List<Map<String, dynamic>> _getSubFunctions() {
     if (_selectedCategory == 'Gyűjtő') {
       return [
@@ -2456,7 +2855,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
           'id': 'dajka',
           'label': 'Dajka',
           'icon': Icons.child_care,
-          'plan': 'anyanevelesi_mesterterv',
+          'plan': 'alcas_mesterterv',
         },
         {
           'id': 'donor',
@@ -2477,6 +2876,18 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
           'plan': 'oxalsav_sorozat',
         },
         {'id': 'apa', 'label': 'Apa', 'icon': Icons.male, 'plan': 'hereskeret'},
+        {
+          'id': 'szaporitas_demaree',
+          'label': 'Szaporítás\n(Demaree)',
+          'icon': Icons.call_split,
+          'plan': 'demaree_szaporitas',
+        },
+        {
+          'id': 'tartalék',
+          'label': 'Tartalék / Raj',
+          'icon': Icons.shield_outlined,
+          'plan': 'petes_mesterterv',
+        },
       ];
     } else {
       return [
@@ -2525,7 +2936,10 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
               Expanded(
                 child: Text(
                   'Karantén Zárlat!',
-                  style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    color: Colors.redAccent,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ],
@@ -2538,9 +2952,14 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
           ),
           actions: [
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+              ),
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Megértettem', style: TextStyle(color: Colors.white)),
+              child: const Text(
+                'Megértettem',
+                style: TextStyle(color: Colors.white),
+              ),
             ),
           ],
         ),
@@ -2555,6 +2974,11 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
 
     if (item['id'] == 'anyacsere') {
       widget.hive.queenReplacementState = 'needs_replacement';
+      widget.repository.setHiveWorkflowStep(
+        widget.hive.id,
+        'anyasitas',
+        'needs_replacement',
+      );
       widget.hive.status = 'red';
       if (widget.hive.queen != null) widget.hive.queen!.needsReplacement = true;
       widget.hive.familyFunction = _selectedSubFunction;
@@ -2567,6 +2991,9 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     } else if (item['id'] == 'Hans') {
       widget.repository.activateHansProtocol(widget.hive);
     } else {
+      if (item['id'] == 'szaporitas_demaree') {
+        widget.repository.setHiveDemareeMode(widget.hive, true);
+      }
       widget.hive.familyFunction = _selectedSubFunction;
       widget.repository.updateHive(
         widget.hive,
@@ -2609,7 +3036,11 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
               Expanded(
                 child: Text(
                   'Figyelem: Hans-protokoll!',
-                  style: TextStyle(color: Colors.redAccent, fontSize: 16, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    color: Colors.redAccent,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ],
@@ -2642,6 +3073,21 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
         ),
       );
     } else {
+      final String targetId = item['id'] as String;
+      final mismatches = findExistingTowerMismatchesForFunction(
+        widget.hive,
+        targetId,
+      );
+      if (mismatches.isNotEmpty) {
+        showFunctionChangeTowerMismatchDialog(
+          context: context,
+          hive: widget.hive,
+          newFunctionLabel: getHiveFamilyFunctionLabel(targetId),
+          mismatches: mismatches,
+          onConfirm: () => _executeFunctionSelection(item),
+        );
+        return;
+      }
       _executeFunctionSelection(item);
     }
   }
@@ -2660,10 +3106,12 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
       ),
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(20.0),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              _buildLiveColonyAndTowerStateBanner(),
+              const SizedBox(height: 12),
               const Text(
                 '1. Válassz kategóriát:',
                 style: TextStyle(
@@ -2672,7 +3120,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                   fontWeight: FontWeight.bold,
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Row(
                 children: [
                   Expanded(
@@ -2683,8 +3131,21 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                       onTap: () {
                         setState(() {
                           _selectedCategory = 'Gyűjtő';
-                          _selectedSubFunction = 'méz';
-                          _selectedPlanType = 'petes_mesterterv';
+                          final fnCat = normalizeHiveFamilyFunctionCategory(
+                            widget.hive.familyFunction,
+                          );
+                          if (fnCat == 'propolis' ||
+                              widget.hive.hasPropolisGrid) {
+                            _selectedSubFunction = 'propolisz';
+                            _selectedPlanType = 'hereskeret';
+                          } else if (fnCat == 'pollen' ||
+                              widget.hive.hasActivePollenTrap) {
+                            _selectedSubFunction = 'pollen';
+                            _selectedPlanType = 'alcas_mesterterv';
+                          } else {
+                            _selectedSubFunction = 'méz';
+                            _selectedPlanType = 'petes_mesterterv';
+                          }
                         });
                       },
                     ),
@@ -2698,8 +3159,28 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                       onTap: () {
                         setState(() {
                           _selectedCategory = 'Tenyész';
-                          _selectedSubFunction = 'dajka';
-                          _selectedPlanType = 'anyanevelesi_mesterterv';
+                          final fnCat = normalizeHiveFamilyFunctionCategory(
+                            widget.hive.familyFunction,
+                          );
+                          if (widget.hive.isDemaree) {
+                            _selectedSubFunction = 'szaporitas_demaree';
+                            _selectedPlanType = 'demaree_szaporitas';
+                          } else if (fnCat == 'donor') {
+                            _selectedSubFunction = 'donor';
+                            _selectedPlanType = 'petes_mesterterv';
+                          } else if (fnCat == 'breeder') {
+                            _selectedSubFunction = 'törzscsalád';
+                            _selectedPlanType = 'oxalsav_sorozat';
+                          } else if (fnCat == 'drone_breeder') {
+                            _selectedSubFunction = 'apa';
+                            _selectedPlanType = 'hereskeret';
+                          } else if (fnCat == 'reserve') {
+                            _selectedSubFunction = 'tartalék';
+                            _selectedPlanType = 'petes_mesterterv';
+                          } else {
+                            _selectedSubFunction = 'dajka';
+                            _selectedPlanType = 'alcas_mesterterv';
+                          }
                         });
                       },
                     ),
@@ -2713,15 +3194,23 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                       onTap: () {
                         setState(() {
                           _selectedCategory = 'Felszámol';
-                          _selectedSubFunction = 'szezon végén';
-                          _selectedPlanType = 'oxalsav_egyszeri';
+                          if (widget.hive.isQuarantined) {
+                            _selectedSubFunction = 'Hans';
+                            _selectedPlanType = 'grumpy_cat';
+                          } else if (widget.hive.isQueenReplacementActive) {
+                            _selectedSubFunction = 'anyacsere';
+                            _selectedPlanType = 'anyacsere_folyamat';
+                          } else {
+                            _selectedSubFunction = 'szezon végén';
+                            _selectedPlanType = 'oxalsav_egyszeri';
+                          }
                         });
                       },
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 14),
 
               const Text(
                 '2. Válassz részletes funkciót (Boxkesztyű-barát):',
@@ -2744,7 +3233,8 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                   itemCount: _getSubFunctions().length,
                   itemBuilder: (context, index) {
                     final item = _getSubFunctions()[index];
-                    final isSelected = _selectedSubFunction == item['id'] ||
+                    final isSelected =
+                        _selectedSubFunction == item['id'] ||
                         (item['id'] == 'törzscsalád' &&
                             _selectedSubFunction == 'anya');
                     return ElevatedButton(
@@ -2795,6 +3285,11 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
               ),
               const SizedBox(height: 16),
 
+              if (_isBreedingCategory) ...[
+                _buildPlanSelector(),
+                const SizedBox(height: 12),
+              ],
+
               if (_isBreedingCategory)
                 SizedBox(
                   width: double.infinity,
@@ -2807,7 +3302,23 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                         borderRadius: BorderRadius.circular(20),
                       ),
                     ),
-                    onPressed: () {
+                    onPressed: () async {
+                      if (_selectedPlanType == 'oxalsav_sorozat' ||
+                          _selectedPlanType == 'oxalsav_egyszeri') {
+                        final ok = await guardOxalicSublimationFeeder(
+                          context,
+                          widget.hive,
+                          widget.repository,
+                        );
+                        if (!ok || !context.mounted) return;
+                      }
+                      if (_selectedSubFunction == 'szaporitas_demaree' ||
+                          _selectedPlanType == 'demaree_szaporitas') {
+                        widget.repository.setHiveDemareeMode(
+                          widget.hive,
+                          true,
+                        );
+                      }
                       widget.hive.familyFunction = _selectedSubFunction;
                       widget.repository.updateHive(
                         widget.hive,
@@ -2832,10 +3343,12 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                     },
                     icon: const Icon(Icons.play_arrow, size: 28),
                     label: Text(
-                      'Terv indítása ($_selectedSubFunction)',
+                      'Terv indítása: ${widget.repository.getWorkflowTemplate(_selectedPlanType)?.name.split(' (').first ?? _selectedSubFunction}',
+                      maxLines: 2,
+                      textAlign: TextAlign.center,
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontSize: 18,
+                        fontSize: 16,
                       ),
                     ),
                   ),
@@ -2844,6 +3357,287 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildLiveColonyAndTowerStateBanner() {
+    final hive = widget.hive;
+    final String fnCat = normalizeHiveFamilyFunctionCategory(
+      hive.familyFunction,
+    );
+    final String fnLabel = getHiveFamilyFunctionLabel(hive.familyFunction);
+    final int honeyCount = hive.boxes
+        .where((b) => b.isFrameBox && hive.resolveBoxRole(b) == 'honey')
+        .length;
+    final bool hasFeeder = hive.hasFeeder || hive.feedingMode != 'off';
+    final bool honeyConflict =
+        honeyCount > 0 && (fnCat == 'propolis' || fnCat == 'pollen');
+    final bool feederConflict =
+        hasFeeder && (fnCat == 'propolis' || fnCat == 'honey');
+    final bool missingPropolisGrid =
+        fnCat == 'propolis' && !hive.hasPropolisGrid;
+    final String? activeProtoName =
+        (hive.protocol != null && hive.protocol!.trim().isNotEmpty)
+        ? (widget.repository
+                  .getWorkflowTemplate(
+                    HiveRepository.normalizeWorkflowCode(hive.protocol!),
+                  )
+                  ?.name ??
+              hive.protocol!)
+        : null;
+
+    Widget chip({
+      required IconData icon,
+      required String text,
+      required Color color,
+      bool warning = false,
+    }) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: color.withAlpha(warning ? 48 : 30),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: color, width: warning ? 1.6 : 1.1),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: color),
+            const SizedBox(width: 4),
+            Text(
+              text,
+              style: TextStyle(
+                color: color,
+                fontSize: 11.5,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: (honeyConflict || feederConflict || missingPropolisGrid)
+              ? Colors.orangeAccent
+              : Colors.tealAccent.withAlpha(140),
+          width: 1.5,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.hive, color: Colors.amberAccent, size: 18),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${hive.name} • Jelenlegi: $fnLabel',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              if (widget.repository.isHivePendingSync(hive.id))
+                const Icon(
+                  Icons.sync_rounded,
+                  color: Colors.cyanAccent,
+                  size: 16,
+                ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (hive.hasPropolisGrid)
+                chip(
+                  icon: Icons.texture,
+                  text: 'Propoliszháló fenn',
+                  color: Colors.amberAccent,
+                ),
+              if (missingPropolisGrid)
+                chip(
+                  icon: Icons.warning_amber_rounded,
+                  text: 'Propoliszháló nincs fenn',
+                  color: Colors.orangeAccent,
+                  warning: true,
+                ),
+              if (hive.hasActivePollenTrap)
+                chip(
+                  icon: Icons.spa,
+                  text: 'Virágporgyűjtő aktív',
+                  color: Colors.orangeAccent,
+                ),
+              if (honeyCount > 0)
+                chip(
+                  icon: honeyConflict
+                      ? Icons.warning_amber_rounded
+                      : Icons.inventory_2,
+                  text: honeyConflict
+                      ? 'Méztér fenn ($honeyCount db) – ütközés!'
+                      : 'Méztér: $honeyCount db',
+                  color: honeyConflict ? Colors.redAccent : Colors.amber,
+                  warning: honeyConflict,
+                ),
+              if (hasFeeder)
+                chip(
+                  icon: feederConflict
+                      ? Icons.warning_amber_rounded
+                      : Icons.water_drop,
+                  text: feederConflict
+                      ? 'Tetőetető fenn – ütközés!'
+                      : 'Tetőetető fenn',
+                  color: feederConflict
+                      ? Colors.redAccent
+                      : Colors.lightBlueAccent,
+                  warning: feederConflict,
+                ),
+              if (hive.isDemaree)
+                chip(
+                  icon: Icons.call_split,
+                  text: 'Demaree aktív',
+                  color: Colors.purpleAccent,
+                ),
+              if (!hive.hasPropolisGrid &&
+                  !missingPropolisGrid &&
+                  !hive.hasActivePollenTrap &&
+                  honeyCount == 0 &&
+                  !hasFeeder &&
+                  !hive.isDemaree)
+                chip(
+                  icon: Icons.check_circle_outline,
+                  text: 'Alap fészekfiók',
+                  color: Colors.tealAccent,
+                ),
+              if (activeProtoName != null)
+                chip(
+                  icon: Icons.playlist_add_check,
+                  text: 'Terv: $activeProtoName',
+                  color: Colors.tealAccent,
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Mesterterv / folyamat választó (az adatbázisban szerkeszthető sablonokból).
+  Widget _buildPlanSelector() {
+    final repo = widget.repository;
+    final String current = HiveRepository.normalizeWorkflowCode(
+      _selectedPlanType,
+    );
+    final templates = repo.workflowTemplates
+        .where(
+          (t) =>
+              t.isActive &&
+              t.mode == 'schedule_plan' &&
+              (t.category == 'anyaneveles' ||
+                  t.code == 'hereskeret' ||
+                  t.code == current),
+        )
+        .toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          '3. Válassz mestertervet (Iroda → Folyamatok menüben szerkeszthető):',
+          style: TextStyle(
+            color: Colors.white70,
+            fontSize: 13,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 78,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: templates.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 10),
+            itemBuilder: (context, i) {
+              final t = templates[i];
+              final bool sel = t.code == current;
+              final int stepCount = repo.getStepsForWorkflow(t.code).length;
+              final int days = repo.getWorkflowTotalDays(t.code);
+              return InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: () => setState(() => _selectedPlanType = t.code),
+                child: Container(
+                  width: 210,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: sel
+                        ? Colors.tealAccent.withValues(alpha: 0.18)
+                        : const Color(0xFF1E293B),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: sel ? Colors.tealAccent : Colors.white24,
+                      width: sel ? 2 : 1,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            sel
+                                ? Icons.radio_button_checked
+                                : Icons.radio_button_unchecked,
+                            color: sel ? Colors.tealAccent : Colors.white38,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              t.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: sel ? Colors.white : Colors.white70,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '$stepCount lépés • $days nap',
+                        style: TextStyle(
+                          color: sel ? Colors.tealAccent : Colors.white38,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 

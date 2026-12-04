@@ -340,7 +340,10 @@ class BoxHelpButton extends StatelessWidget {
         t == '13' ||
         n.contains('szöktet') ||
         n.contains('szoktet')) {
-      return 'A méhszöktető felhelyezése után 24 (legfeljebb 48) órán belül el kell venni a felette lévő méztereket!';
+      return 'A méhszöktető másnap reggelre (napkelte + 1 óra) szökteti le a méheket a felette lévő fiókokból – ekkor vedd le a méhtelenített fiókokat!';
+    }
+    if (isPropolisGridBox(box)) {
+      return 'A propoliszhálót a felső keretek tetejére helyezzük (méztér és szirupetetés nélkül, hogy a méhek ne keverjenek bele viaszt). Beépítés után fagyasztva könnyen lepattintható róla a tiszta propolisz.';
     }
     return null;
   }

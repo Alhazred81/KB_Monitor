@@ -2,9 +2,12 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../services/auth_service.dart';
+import '../services/boss_presence_service.dart';
 import '../services/hive_repository.dart';
 import 'server_config_screen.dart';
 import 'ble_pairing_screen.dart';
+import 'user_management_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   final HiveRepository repository;
@@ -338,6 +341,93 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                // --- FELHASZNÁLÓK, BIOMETRIA, TEREPI MŰSZAK & MONITOR BLE KULCSOK ---
+                ListenableBuilder(
+                  listenable: AuthService.instance,
+                  builder: (context, _) {
+                    final auth = AuthService.instance;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 16),
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E293B),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: auth.isBleAdvertising
+                              ? Colors.tealAccent
+                              : Colors.amberAccent,
+                          width: 1.5,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                auth.isAdmin
+                                    ? Icons.manage_accounts
+                                    : Icons.verified_user,
+                                color: Colors.amberAccent,
+                                size: 24,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${auth.displayName} • ${auth.roleDisplayLabel}',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                    Text(
+                                      auth.isBleAdvertising
+                                          ? '📡 BLE azonosító aktív (${auth.bleTagId})${auth.isFieldShiftActive ? " • Terepi műszak" : ""}'
+                                          : 'BLE Tag: ${auth.bleTagId}',
+                                      style: TextStyle(
+                                        color: auth.isBleAdvertising
+                                            ? Colors.greenAccent
+                                            : Colors.white70,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.amber,
+                                  foregroundColor: Colors.black,
+                                ),
+                                onPressed: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          const UserManagementScreen(),
+                                    ),
+                                  );
+                                },
+                                icon: const Icon(Icons.people_alt, size: 17),
+                                label: Text(
+                                  auth.isAdmin ? 'Kezelés' : 'Profil & PIN',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+
                 // --- KAPCSOLATI DIAGNOSZTIKA & OFFLINE MENTÉS ÁLLAPOTKÁRTYA ---
                 Container(
                   margin: const EdgeInsets.only(bottom: 16),
@@ -487,6 +577,209 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ],
                   ),
+                ),
+
+                // --- FŐNI JELENLÉT & TEREPI VÉDELEM (BLE + SUPABASE + ADAT-ÖSZVÉR) KÁRTYA ---
+                ListenableBuilder(
+                  listenable: BossPresenceService.instance,
+                  builder: (context, _) {
+                    final bossSvc = BossPresenceService.instance;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 16),
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF141428),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: bossSvc.isPresenceActive
+                              ? const Color(0xFF22C55E)
+                              : Colors.tealAccent.withAlpha(110),
+                          width: bossSvc.isPresenceActive ? 1.8 : 1.2,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                bossSvc.isLocallyVerified
+                                    ? Icons.verified_user
+                                    : Icons.shield_outlined,
+                                color: bossSvc.isPresenceActive
+                                    ? const Color(0xFF22C55E)
+                                    : Colors.tealAccent,
+                                size: 22,
+                              ),
+                              const SizedBox(width: 8),
+                              const Expanded(
+                                child: Text(
+                                  'Főni Jelenlét & Terepi Mód (Puszta-biztos)',
+                                  style: TextStyle(
+                                    color: Colors.tealAccent,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                              ),
+                              Switch(
+                                value: bossSvc.autoResponderEnabled,
+                                activeThumbColor: Colors.tealAccent,
+                                onChanged: (val) {
+                                  bossSvc.setAutoResponderEnabled(val);
+                                },
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            bossSvc.statusSummary,
+                            style: TextStyle(
+                              color: bossSvc.isPresenceActive
+                                  ? Colors.greenAccent
+                                  : Colors.white70,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            '• Kaptármozgáskor a Szerver 5 mp-re felnyitja a BLE-t: a zsebedben lévő telefon 0% térerőnél is HMAC-aláírással igazol téged, és átveszi a méréseket (Adat-öszvér).\n'
+                            '• Útközben (5 km-en belül, amíg még van 4G) automatikusan előjelzi a Supabase-nek is az érkezésedet.\n'
+                            '• Telefon nélkül: 4 mp mágnes-érintés (vagy dupla érintés) a Szerver dobozán = 30 perc karbantartási mód.',
+                            style: TextStyle(
+                              color: Colors.white60,
+                              fontSize: 11.5,
+                              height: 1.38,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF0F766E),
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 11,
+                                    ),
+                                  ),
+                                  onPressed: () async {
+                                    await bossSvc.activateManualFieldSession(
+                                      durationMinutes: 90,
+                                    );
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          '🛡️ Terepi Főni-mód aktiválva (90 perc Supabase előjelzés + automatikus BLE válaszadó)!',
+                                        ),
+                                        backgroundColor: Colors.teal,
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(Icons.directions_car, size: 18),
+                                  label: const Text(
+                                    'Terepre indulok (90p)',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.amberAccent,
+                                    side: const BorderSide(
+                                      color: Colors.amberAccent,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 11,
+                                    ),
+                                  ),
+                                  onPressed: () async {
+                                    final ctrl = TextEditingController(
+                                      text: bossSvc.sharedSecret,
+                                    );
+                                    final saved = await showDialog<String>(
+                                      context: context,
+                                      builder: (ctx) => AlertDialog(
+                                        backgroundColor: const Color(0xFF1E293B),
+                                        title: const Text(
+                                          'Főni HMAC Titkos Kulcs',
+                                          style: TextStyle(
+                                            color: Colors.amberAccent,
+                                            fontSize: 16,
+                                          ),
+                                        ),
+                                        content: TextField(
+                                          controller: ctrl,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                          ),
+                                          decoration: const InputDecoration(
+                                            labelText: 'Közös titkos kulcs (min. 6 karakter)',
+                                            labelStyle: TextStyle(
+                                              color: Colors.white70,
+                                            ),
+                                          ),
+                                        ),
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () => Navigator.pop(ctx),
+                                            child: const Text('Mégse'),
+                                          ),
+                                          ElevatedButton(
+                                            onPressed: () => Navigator.pop(
+                                              ctx,
+                                              ctrl.text.trim(),
+                                            ),
+                                            child: const Text('Mentés'),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                    if (saved != null && saved.length >= 6) {
+                                      await bossSvc.updateSharedSecret(saved);
+                                    }
+                                  },
+                                  icon: const Icon(Icons.vpn_key, size: 18),
+                                  label: const Text(
+                                    'Titkos kulcs',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (bossSvc.isPresenceActive) ...[
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: double.infinity,
+                              child: TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: Colors.redAccent,
+                                ),
+                                onPressed: () => bossSvc.endFieldSession(),
+                                icon: const Icon(Icons.lock, size: 17),
+                                label: const Text(
+                                  'Terepi mód lezárása most (Éles riasztás visszaállítása)',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
                 ),
 
                 // --- 0. SZERVER & RENDSZER KONFIGURÁCIÓ KÁRTYA ---

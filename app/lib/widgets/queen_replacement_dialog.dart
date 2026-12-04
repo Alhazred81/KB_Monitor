@@ -245,8 +245,8 @@ Future<void> showQueenReplacementFlowDialog({
                             HelpBubbleButton(
                               title: 'Anyásítási protokoll',
                               message: (state == 'introduced_cage')
-                                  ? 'Az új anya zárt kalitkában szokja a családot. 3 nap után állítsd át cukorlepényes kirágósra!'
-                                  : '• Szoktatósra: 3 napos zárt zárka a leölés megelőzésére.\n• Kirágósra: Cukorlepényes kirágás + 14 napos nyugalmi LAKAT (tilos a kaptár bolygatása)!',
+                                  ? 'Az új anya zárt kalitkában szokja a családot. ${repository.queenCageDurationDays} nap után állítsd át cukorlepényes kirágósra!'
+                                  : '• Szoktatósra: ${repository.queenCageDurationDays} napos zárt zárka a leölés megelőzésére.\n• Kirágósra: Cukorlepényes kirágás + ${repository.queenChewoutLockDays} napos nyugalmi LAKAT (tilos a kaptár bolygatása)!',
                               iconColor: Colors.amberAccent,
                               size: 18,
                             ),
@@ -277,6 +277,11 @@ Future<void> showQueenReplacementFlowDialog({
                         liveHive.status = 'red';
                         hive.queenReplacementState = 'queen_removed';
                         hive.status = 'red';
+                        repository.setHiveWorkflowStep(
+                          liveHive.id,
+                          'anyasitas',
+                          'queen_removed',
+                        );
                         repository.updateHive(
                           liveHive,
                           historyEventType: 'anyacsere',
@@ -366,6 +371,7 @@ Future<void> showQueenReplacementFlowDialog({
                                   Navigator.pop(confirmCtx);
                                   hive.familyFunction = 'selejt';
                                   hive.queenReplacementState = null;
+                                  repository.clearHiveWorkflow(hive.id, 'anyasitas');
                                   hive.status = 'yellow';
                                   repository.updateHive(
                                     hive,
@@ -1240,7 +1246,7 @@ Future<void> showQueenReplacementFlowDialog({
                           SnackBar(
                             content: Text(
                               'Új anya (${queenToAssign.id}) szoktatósra beadva!\n'
-                              '🔒 3 napos zárt beszoktatás aktív a leölés megelőzésére.\n'
+                              '🔒 ${repository.queenCageDurationDays} napos zárt beszoktatás aktív a leölés megelőzésére.\n'
                               '📅 3 nap múlva esedékes az anyakalitka kirágósra állítása.',
                             ),
                             backgroundColor: Colors.teal,
@@ -1295,12 +1301,14 @@ Future<void> showQueenReplacementFlowDialog({
                       onPressed: () {
                         liveHive.queenReplacementState = 'introduced_chewout';
                         liveHive.queenIntroducedAt = DateTime.now();
-                        final lockEnd = DateTime.now().add(const Duration(days: 14));
+                        final lockEnd = repository.computeQueenLockEnd(DateTime.now());
+                        final int lockDays = repository.queenChewoutLockDays;
+                        final int acousticMin = repository.queenLockAcousticIntervalMin;
                         liveHive.lockedUntil = lockEnd;
                         liveHive.lockReason = 'Új anya kirágósra adva (Ne nyúlj hozzá!)';
                         liveHive.status = 'green';
                         liveHive.isAcousticSentinelActive = true;
-                        liveHive.acousticSampleIntervalMinutes = 15;
+                        liveHive.acousticSampleIntervalMinutes = acousticMin;
 
                         if (!identical(liveHive, hive)) {
                           hive.queenReplacementState = 'introduced_chewout';
@@ -1309,7 +1317,7 @@ Future<void> showQueenReplacementFlowDialog({
                           hive.lockReason = liveHive.lockReason;
                           hive.status = 'green';
                           hive.isAcousticSentinelActive = true;
-                          hive.acousticSampleIntervalMinutes = 15;
+                          hive.acousticSampleIntervalMinutes = acousticMin;
                         }
 
                         // Szokásos délelőtti (10:00) vizsgálat beütemezése a lakat lejárata napjára
@@ -1329,15 +1337,15 @@ Future<void> showQueenReplacementFlowDialog({
                           liveHive,
                           historyEventType: 'anyasitas',
                           historyDescription:
-                              'Anyakalitka kirágósra állítva, 14 napos nyugalmi lakat és sűrített akusztikai felügyelet aktiválva.',
+                              'Anyakalitka kirágósra állítva, $lockDays napos nyugalmi lakat és sűrített akusztikai felügyelet aktiválva.',
                         );
 
                         Navigator.pop(dialogCtx);
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
-                              'Kirágósra állítva! Kaptár 14 napra zárolva (🔒 Lakat: Tilos bolygatni)!\n'
-                              '🎧 Sűrített akusztikai felügyelet aktív (15 percenkénti hallgatózás)!\n'
+                              'Kirágósra állítva! Kaptár $lockDays napra zárolva (🔒 Lakat: Tilos bolygatni)!\n'
+                              '🎧 Sűrített akusztikai felügyelet aktív ($acousticMin percenkénti hallgatózás)!\n'
                               'A monitor éberen figyeli a méhzúgást, és anomália esetén azonnal figyelmeztet.\n'
                               '📅 Vizsgálat a lakat lejáratakor: ${inspectionDate.year}.${inspectionDate.month.toString().padLeft(2, '0')}.${inspectionDate.day.toString().padLeft(2, '0')} (10:00)',
                             ),
@@ -1347,8 +1355,8 @@ Future<void> showQueenReplacementFlowDialog({
                         );
                       },
                       icon: const Icon(Icons.lock, color: Colors.black, size: 22),
-                      label: const Text(
-                        'Átállítás kirágósra (14 napos Lakat)',
+                      label: Text(
+                        'Átállítás kirágósra (${repository.queenChewoutLockDays} napos Lakat)',
                         style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.black),
                       ),
                     ),

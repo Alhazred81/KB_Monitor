@@ -36,7 +36,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
             box.isActive &&
             box.statusUpdatedAt != null) {
           final checkDate = _stripTime(
-            box.statusUpdatedAt!.add(const Duration(days: 3)),
+            box.statusUpdatedAt!.add(
+              Duration(hours: _repository.varroaBoardDurationHours),
+            ),
           );
           if (checkDate == target) {
             tasks.add(

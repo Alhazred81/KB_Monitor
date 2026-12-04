@@ -12,6 +12,7 @@ import '../widgets/hive_tower_icon.dart';
 import '../widgets/safe_camera_controller.dart';
 import 'office_history_screen.dart';
 import 'weekly_calendar_screen.dart';
+import 'workflow_editor_screen.dart';
 
 // ============================================================================
 // DINAMIKUS TÖRZSADAT MODELL (Adatbázis elemekhez)
@@ -210,19 +211,35 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
     ),
     CatalogItem(
       category: 'box_type',
-      code: 'brood_box',
-      label: 'Fészekfiók',
+      code: 'box',
+      label: 'Fiók (Teljes / Dadant)',
       defaultSize: 'dadant',
       iconName: 'inventory_2',
       colorHex: '#64FFDA',
     ),
     CatalogItem(
       category: 'box_type',
-      code: 'honey',
-      label: 'Méztér',
-      defaultSize: '1/2 dadant',
+      code: 'half_box',
+      label: 'Fiók (1/2 / Félfiók)',
+      defaultSize: 'fel_dadant',
       iconName: 'inventory_2',
       colorHex: '#FFD740',
+    ),
+    CatalogItem(
+      category: 'box_type',
+      code: 'queen_excluder',
+      label: 'Anyarács',
+      defaultSize: '',
+      iconName: 'grid_4x4',
+      colorHex: '#00E5FF',
+    ),
+    CatalogItem(
+      category: 'box_type',
+      code: 'escapement',
+      label: 'Szöktető',
+      defaultSize: 'dadant',
+      iconName: 'filter_alt',
+      colorHex: '#FFAB40',
     ),
     CatalogItem(
       category: 'accessory_type',
@@ -230,14 +247,6 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
       label: 'Tetőetető (szintmérős)',
       defaultSize: 'dadant',
       iconName: 'water_drop',
-      colorHex: '#40C4FF',
-    ),
-    CatalogItem(
-      category: 'accessory_type',
-      code: 'escapement',
-      label: 'Szöktető',
-      defaultSize: 'dadant',
-      iconName: 'extension',
       colorHex: '#40C4FF',
     ),
     CatalogItem(
@@ -1350,6 +1359,19 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.schedule, color: Colors.amberAccent),
+            tooltip: 'Folyamatok & Időzítések szerkesztése',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) =>
+                      WorkflowEditorScreen(repository: widget.repository),
+                ),
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.calendar_month, color: Colors.amberAccent),
             tooltip: 'Heti Feladatnaptár (Csoportosított)',

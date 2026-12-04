@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'screens/auth_gate_screen.dart';
 import 'screens/map_screen.dart';
 
 void main() {
@@ -23,9 +24,11 @@ class HiveMonitorApp extends StatelessWidget {
         primarySwatch: Colors.blue,
         scaffoldBackgroundColor: const Color(0xFF111827),
       ),
-      home: const Scaffold(
-        body: SafeArea(
-          child: MapAndScannerScreen(),
+      home: const AuthGateScreen(
+        child: Scaffold(
+          body: SafeArea(
+            child: MapAndScannerScreen(),
+          ),
         ),
       ),
     );

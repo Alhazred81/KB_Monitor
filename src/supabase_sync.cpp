@@ -157,6 +157,94 @@ bool sendTelemetryToSupabase(const char* monitorMac, float temp, float humidity,
     return success;
 }
 
+bool checkSupabaseBossPresence(bool* outLocalVerified) {
+    if (outLocalVerified) *outLocalVerified = false;
+    if (!gData.active || gSupabaseUrl.length() == 0 || gSupabaseKey.length() == 0) {
+        return false;
+    }
+
+    String baseUrl = "https://" + gSupabaseUrl;
+    String path = "/rest/v1/rpc/is_boss_present";
+    String payload = "{\"max_distance_m\":5000}";
+
+    modemDrain(20);
+    modemSerial.println("AT+SHDISC");
+    modemReadUntilFinal(800);
+
+    modemSerial.println("AT+CSSLCFG=\"sslversion\",1,4");
+    modemReadUntilFinal(600);
+    modemSerial.println("AT+CSSLCFG=\"authmode\",1,0");
+    modemReadUntilFinal(600);
+
+    modemSerial.println("AT+SHCONF=\"URL\",\"" + baseUrl + "\"");
+    modemReadUntilFinal(1000);
+    modemSerial.println("AT+SHCONF=\"BODYLEN\",512");
+    modemReadUntilFinal(600);
+    modemSerial.println("AT+SHCONF=\"HEADERLEN\",500");
+    modemReadUntilFinal(600);
+    modemSerial.println("AT+SHCONF=\"SSLPAR\",1");
+    modemReadUntilFinal(600);
+
+    modemSerial.println("AT+SHCONN");
+    String rConn = modemReadUntilFinal(5000);
+    if (rConn.indexOf("OK") < 0) {
+        modemSerial.println("AT+SHDISC");
+        return false;
+    }
+
+    modemSerial.println("AT+SHCHEAD");
+    modemReadUntilFinal(400);
+    modemSerial.println("AT+SHAHEAD=\"apikey\",\"" + gSupabaseKey + "\"");
+    modemReadUntilFinal(400);
+    modemSerial.println("AT+SHAHEAD=\"Authorization\",\"Bearer " + gSupabaseKey + "\"");
+    modemReadUntilFinal(400);
+    modemSerial.println("AT+SHAHEAD=\"Content-Type\",\"application/json\"");
+    modemReadUntilFinal(400);
+
+    modemSerial.print("AT+SHDATA=");
+    modemSerial.print(payload.length());
+    modemSerial.println(",5000");
+
+    unsigned long start = millis();
+    bool promptFound = false;
+    while (millis() - start < 2500) {
+        if (modemSerial.available()) {
+            String line = modemSerial.readStringUntil('\n');
+            if (line.indexOf("DOWNLOAD") >= 0) {
+                promptFound = true;
+                break;
+            }
+        }
+        yield();
+    }
+    if (!promptFound) {
+        modemSerial.println("AT+SHDISC");
+        return false;
+    }
+
+    modemSerial.print(payload);
+    delay(150);
+    modemReadUntilFinal(1500);
+
+    modemSerial.println("AT+SHREQ=\"" + path + "\",3");
+    String actionResp = modemReadUntilFinal(6000);
+    if (actionResp.indexOf(",200,") < 0) {
+        modemSerial.println("AT+SHDISC");
+        return false;
+    }
+
+    modemSerial.println("AT+SHREAD=0,256");
+    String bodyResp = modemReadUntilFinal(2500);
+    modemSerial.println("AT+SHDISC");
+    modemReadUntilFinal(800);
+
+    bool present = (bodyResp.indexOf("\"present\":true") >= 0 || bodyResp.indexOf("\"present\": true") >= 0);
+    if (present && outLocalVerified) {
+        *outLocalVerified = (bodyResp.indexOf("\"local_verified\":true") >= 0 || bodyResp.indexOf("\"local_verified\": true") >= 0);
+    }
+    return present;
+}
+
 void supabaseSyncLoop() {
     if (!gData.active) return;
     if (millis() - gLastSupabaseSync < 300000UL) return; 

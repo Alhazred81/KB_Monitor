@@ -9,6 +9,7 @@
 #include "web_common.h"
 #include <esp_wifi.h>
 #include "syrup_manager.h"
+#include "ble_comm.h"
 
 unsigned long currentServerTimestamp = 1787680000; 
 extern uint8_t gApChannel;
@@ -129,9 +130,23 @@ void processIncomingJson(const String& payload, const String& protocol, const St
         return;
     }
 
+    if (commType == "alarm" || commType == "tilt_alarm") {
+        float tiltDeg = doc["tilt_deg"] | doc["tilt"] | 30.0f;
+        String reason = doc["reason"] | "Kaptár elmozdulás / nyitás";
+        triggerMonitorMovementAlert(deviceMac, reason, tiltDeg);
+        return;
+    }
+
     if (commType != "comm_tel" && commType != "comm_aud") {
         addLogEntry(protocol, deviceMac, "Ismeretlen comm_type: " + commType);
         return;
+    }
+
+    // Ha telemetriában érkezik dőlés / nyitás jelzés, szintén átfuttatjuk a Főni-ellenőrzőn!
+    bool isTilted = doc["is_tilted"] | false;
+    float tiltDeg = doc["tilt_deg"] | doc["tilt"] | 0.0f;
+    if (isTilted || fabs(tiltDeg) >= 25.0f) {
+        triggerMonitorMovementAlert(deviceMac, "Dőlés (" + String(tiltDeg, 0) + " fok)", tiltDeg);
     }
 
     String info = "";
@@ -181,7 +196,15 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
     ackDoc["comm_type"] = "comm_ack";
     ackDoc["sleep_sec"] = random(5, 21);
     ackDoc["timestamp"] = currentServerTimestamp; 
-    ackDoc["server_rssi"] = rssi; 
+    ackDoc["server_rssi"] = rssi;
+    ackDoc["boss_present"] = isBossMaintenanceActive();
+
+    bool cfgLocked = false;
+    uint16_t cfgAcousticMin = 60;
+    if (getMuleHiveConfig(String(macStr), &cfgLocked, &cfgAcousticMin)) {
+        ackDoc["locked"] = cfgLocked;
+        ackDoc["acoustic_min"] = cfgAcousticMin;
+    } 
 
     // Ha a monitor SZTOJ üzemmódban van (ütközés miatt várakoztatva)
     uint32_t remSec = 0;
@@ -295,6 +318,7 @@ bool sendLoraAck(const String& targetMac, int rssi) {
     ackDoc["sleep_sec"] = random(5, 21);
     ackDoc["timestamp"] = currentServerTimestamp;
     ackDoc["server_rssi"] = rssi;
+    ackDoc["boss_present"] = isBossMaintenanceActive();
 
     String ackPayload;
     serializeJson(ackDoc, ackPayload);

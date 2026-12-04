@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:latlong2/latlong.dart';
 
@@ -248,6 +249,12 @@ int getBoxRank(BoxElement b) {
       n.contains('demaree'))
     return 35;
   if (t == 'vent' || n.contains('szellőz') || n.contains('szelloz')) return 50;
+  if (t == 'propolis_grid' ||
+      t == 'propolis' ||
+      t == '14' ||
+      t.contains('propolisz') ||
+      n.contains('propolisz'))
+    return 52; // Felső keretek tetején, etető / tető alatt
   if (t == 'feeder' ||
       t == 'roof_feeder' ||
       n.contains('etető') ||
@@ -319,6 +326,11 @@ bool isFrameBoxType(String type, {String name = ''}) {
       t == '12' ||
       t.contains('szelloz') ||
       n.contains('szelloz') ||
+      t == 'propolis_grid' ||
+      t == 'propolis' ||
+      t == '14' ||
+      t.contains('propolisz') ||
+      n.contains('propolisz') ||
       t == 'treatment_strip' ||
       t.contains('strip') ||
       t.contains('kezel') ||
@@ -334,8 +346,12 @@ bool isFrameBoxType(String type, {String name = ''}) {
     return false;
   }
 
-  // 2. Valódi keretes fiókok (fészek, lépépítő, Demaree, méztér)
-  if (t == 'brood_box' ||
+  // 2. Valódi keretes fiókok (minden nem-kellék fiók; a szerepüket az anyarács és a Demaree-mód adja!)
+  if (t == 'box' ||
+      t == 'half_box' ||
+      t == 'fiok' ||
+      t == 'felfiok' ||
+      t == 'brood_box' ||
       t == 'broodbox' ||
       t == 'nest' ||
       t == '8' ||
@@ -346,14 +362,26 @@ bool isFrameBoxType(String type, {String name = ''}) {
       t.contains('szaporit') ||
       t == 'honey' ||
       t == '9' ||
-      t.contains('mez')) {
+      t.contains('mez') ||
+      t.contains('fiok')) {
     return true;
   }
-  return n.contains('feszek') ||
+  return n.contains('fiok') ||
+      n.contains('feszek') ||
       n.contains('lepepit') ||
       n.contains('szaporit') ||
       n.contains('demaree') ||
       n.contains('mez');
+}
+
+bool isQueenExcluderBox(BoxElement b) {
+  final t = _normalizeBoxToken(b.type);
+  final n = _normalizeBoxToken(b.name);
+  return t == 'queen_excluder' ||
+      t.contains('anyaracs') ||
+      t.contains('excluder') ||
+      n.contains('anyaracs') ||
+      n.contains('excluder');
 }
 
 final RegExp _halfFelTokenRegex = RegExp(
@@ -431,6 +459,149 @@ bool isFeederBox(BoxElement b) {
   return t == 'feeder' || t == 'roof_feeder' || t == '10' || n.contains('etet');
 }
 
+bool isEscapementBox(BoxElement b) {
+  final t = b.type.toLowerCase();
+  final n = b.name.toLowerCase();
+  return t == 'escapement' ||
+      t == '13' ||
+      n.contains('szöktet') ||
+      n.contains('szoktet');
+}
+
+bool isPropolisGridBox(BoxElement b) {
+  final t = _normalizeBoxToken(b.type);
+  final n = _normalizeBoxToken(b.name);
+  return t == 'propolis_grid' ||
+      t == 'propolis' ||
+      t == '14' ||
+      t.contains('propolisz') ||
+      n.contains('propolisz');
+}
+
+String formatTimeHm(DateTime dt) {
+  final l = dt.toLocal();
+  return '${l.hour.toString().padLeft(2, '0')}:${l.minute.toString().padLeft(2, '0')}';
+}
+
+/// Kiszámítja az adott naptári nap helyi csillagászati napkelte idejét (NOAA egyenlet).
+/// Ha a koordináta hiányzik vagy teszt/emulátor (pl. Kalifornia `-122°`) időzónától idegen pont,
+/// automatikusan Magyarország középpontjára (`47.1625°É, 19.5033°K` ill. az eszköz időzónájára) áll vissza.
+DateTime computeSunriseForLocalDate(
+  DateTime localDate, {
+  double? latitude,
+  double? longitude,
+}) {
+  final DateTime targetMiddayLocal = DateTime(
+    localDate.year,
+    localDate.month,
+    localDate.day,
+    12,
+  );
+  final double tzOffsetHours =
+      targetMiddayLocal.timeZoneOffset.inMinutes / 60.0;
+  final double expectedCentralMeridian = tzOffsetHours * 15.0;
+
+  double lat = latitude ?? 47.1625;
+  double lng = longitude ?? 19.5033;
+  final bool invalidCoords =
+      (lat.abs() < 0.01 && lng.abs() < 0.01) || lat.abs() > 85.0;
+  final bool emulatorTimezoneMismatch =
+      (lng - expectedCentralMeridian).abs() > 45.0;
+  if (invalidCoords || emulatorTimezoneMismatch) {
+    lat = 47.1625;
+    lng = (tzOffsetHours >= 0.5 && tzOffsetHours <= 2.5)
+        ? 19.5033
+        : expectedCentralMeridian;
+  }
+
+  final int dayOfYear =
+      targetMiddayLocal
+          .difference(DateTime(targetMiddayLocal.year, 1, 1))
+          .inDays +
+      1;
+  final double gamma = (2.0 * math.pi / 365.0) * (dayOfYear - 1);
+
+  final double eqTimeMin =
+      229.18 *
+      (0.000075 +
+          0.001868 * math.cos(gamma) -
+          0.032077 * math.sin(gamma) -
+          0.014615 * math.cos(2.0 * gamma) -
+          0.040849 * math.sin(2.0 * gamma));
+  final double declRad =
+      0.006918 -
+      0.399912 * math.cos(gamma) +
+      0.070257 * math.sin(gamma) -
+      0.006758 * math.cos(2.0 * gamma) +
+      0.000907 * math.sin(2.0 * gamma) -
+      0.002697 * math.cos(3.0 * gamma) +
+      0.00148 * math.sin(3.0 * gamma);
+
+  final double latRad = lat * (math.pi / 180.0);
+  const double zenithRad = 90.833 * (math.pi / 180.0);
+  final double cosHaRaw =
+      (math.cos(zenithRad) / (math.cos(latRad) * math.cos(declRad))) -
+      (math.tan(latRad) * math.tan(declRad));
+  final double cosHa = cosHaRaw.clamp(-1.0, 1.0);
+  final double haDeg = math.acos(cosHa) * (180.0 / math.pi);
+
+  final double sunriseUtcMinutes = 720.0 - 4.0 * (lng + haDeg) - eqTimeMin;
+  final DateTime utcMidnight = DateTime.utc(
+    targetMiddayLocal.year,
+    targetMiddayLocal.month,
+    targetMiddayLocal.day,
+  );
+  return utcMidnight
+      .add(Duration(seconds: (sunriseUtcMinutes * 60.0).round()))
+      .toLocal();
+}
+
+/// Méhszöktető esedékessége: a felhelyezést követő MÁSNAK REGGEL napkelte + 1 óra!
+DateTime computeNextMorningEscapementDueDate(
+  DateTime placedAt, {
+  double? latitude,
+  double? longitude,
+}) {
+  final DateTime placedLocal = placedAt.toLocal();
+  final DateTime nextMorning = DateTime(
+    placedLocal.year,
+    placedLocal.month,
+    placedLocal.day + 1,
+  );
+  final DateTime sunrise = computeSunriseForLocalDate(
+    nextMorning,
+    latitude: latitude,
+    longitude: longitude,
+  );
+  return sunrise.add(const Duration(hours: 1));
+}
+
+bool isHiveEscapementOverdue(
+  HiveData hive,
+  BoxElement box, {
+  DateTime? now,
+}) {
+  if (!isEscapementBox(box) || !box.isActive || box.statusUpdatedAt == null) {
+    return false;
+  }
+  final DateTime ref = now ?? DateTime.now();
+  final DateTime due = computeNextMorningEscapementDueDate(
+    box.statusUpdatedAt!,
+    latitude: hive.location.latitude,
+    longitude: hive.location.longitude,
+  );
+  return !ref.isBefore(due);
+}
+
+bool isOxalicSublimationTaskTitle(String title) {
+  final t = title.toLowerCase();
+  if (t.contains('csurgat') || t.contains('hordoz')) return false;
+  return t.contains('szublimál') ||
+      t.contains('szublimal') ||
+      t.contains('oxálsavas egyszeri') ||
+      t.contains('oxalsavas egyszeri');
+}
+
 void sortHiveBoxes(List<BoxElement> boxes) {
   // Szigorú méhészeti szabályok:
   // 1. Kizárólag egyetlen aljdeszka és egyetlen tető (dekli) lehet a toronyban.
@@ -442,6 +613,7 @@ void sortHiveBoxes(List<BoxElement> boxes) {
   bool seenBottom = false;
   bool seenPollen = false;
   bool seenFeeder = false;
+  bool seenPropolisGrid = false;
 
   boxes.removeWhere((b) {
     if (isRoofBox(b)) {
@@ -464,11 +636,17 @@ void sortHiveBoxes(List<BoxElement> boxes) {
       seenFeeder = true;
       return false;
     }
+    if (isPropolisGridBox(b)) {
+      if (seenPropolisGrid) return true;
+      seenPropolisGrid = true;
+      return false;
+    }
     return false;
   });
 
   BoxElement? bottom;
   BoxElement? pollen;
+  BoxElement? propolisGrid;
   BoxElement? feeder;
   BoxElement? roof;
   final List<BoxElement> middleBoxes = [];
@@ -480,6 +658,8 @@ void sortHiveBoxes(List<BoxElement> boxes) {
       roof = b;
     } else if (isPollenBox(b)) {
       pollen = b;
+    } else if (isPropolisGridBox(b)) {
+      propolisGrid = b;
     } else if (isFeederBox(b)) {
       feeder = b;
     } else {
@@ -511,6 +691,9 @@ void sortHiveBoxes(List<BoxElement> boxes) {
 
   // 3. Fészek- és méztéri, kiegészítő fiókok
   boxes.addAll(middleBoxes);
+
+  // 3b. Propoliszháló közvetlenül a felső keretek tetején
+  if (propolisGrid != null) boxes.add(propolisGrid);
 
   // 4. Tetőetető KÖZVETLENÜL a dekli (tető) alatt
   if (feeder != null) boxes.add(feeder);
@@ -939,7 +1122,12 @@ class HiveData {
     int extraBoxCount = 0;
     bool seenFirstBrood = false;
     for (final b in boxes) {
-      if (isRoofBox(b) || isBottomBox(b) || isPollenBox(b)) continue;
+      if (isRoofBox(b) ||
+          isBottomBox(b) ||
+          isPollenBox(b) ||
+          isPropolisGridBox(b)) {
+        continue;
+      }
       final t = b.type.toLowerCase();
       if (t == 'feeder' ||
           t == 'roof_feeder' ||
@@ -1003,17 +1191,27 @@ class HiveData {
     return diff.inDays + (diff.inHours % 24 > 0 ? 1 : 0);
   }
 
-  /// Van-e a toronyban bármilyen extra felépítmény az alap (egyetlen) fészekfiókon felül
-  /// (pl. méztér, lépépítő, Demaree, plusz fészekfiók, tetőetető, szöktető, anyarács, szellőző).
-  /// Szigorú méhészeti szabály: Családot kizárólag akkor vizsgálunk vagy kezelünk,
-  /// ha nincs fenn egyetlen extra felépítmény sem!
+  /// Van-e a toronyban valódi extra fiók-felépítmény az alap (egyetlen) fészekfiókon felül
+  /// (pl. méztér, lépépítő, Demaree, plusz fészekfiók vagy méhszöktető).
+  /// A tetőetető, virágporgyűjtő, propoliszháló, anyarács és szellőző NEM számít fióktoronynak!
   bool get hasExtraBoxes {
     int broodCount = 0;
     for (final b in boxes) {
-      if (isRoofBox(b) || isBottomBox(b) || isPollenBox(b)) continue;
+      if (isRoofBox(b) ||
+          isBottomBox(b) ||
+          isPollenBox(b) ||
+          isFeederBox(b) ||
+          isPropolisGridBox(b) ||
+          isQueenExcluderBox(b)) {
+        continue;
+      }
       final t = b.type.toLowerCase();
       final n = b.name.toLowerCase();
-      if (t == 'treatment_strip' ||
+      if (t == 'vent' ||
+          t == '12' ||
+          n.contains('szellőz') ||
+          n.contains('szelloz') ||
+          t == 'treatment_strip' ||
           n.contains('kezelőlap') ||
           n.contains('kezelolap')) {
         continue;
@@ -1026,6 +1224,38 @@ class HiveData {
           n.contains('fészek') ||
           n.contains('feszek');
       if (isBrood) {
+        broodCount++;
+        if (broodCount > 1) return true;
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /// Van-e olyan extra fiók/elem a kaptáron, amely kizárja a kezeléseket.
+  /// Méhészeti szabály:
+  /// - Általános kezeléseknél a tetőetető (`feeder`) és a szöktető (`escapement`) FENN MARADHAT!
+  /// - Oxálsavas szublimálásnál a szöktető fenn maradhat, de a tetőetető NEM (ezt a [hasFeeder] külön tiltja).
+  bool get hasBlockingBoxesForTreatment {
+    int broodCount = 0;
+    for (final b in boxes) {
+      if (isRoofBox(b) ||
+          isBottomBox(b) ||
+          isPollenBox(b) ||
+          isFeederBox(b) ||
+          isEscapementBox(b) ||
+          isPropolisGridBox(b)) {
+        continue;
+      }
+      final t = b.type.toLowerCase();
+      final n = b.name.toLowerCase();
+      if (t == 'treatment_strip' ||
+          n.contains('kezelőlap') ||
+          n.contains('kezelolap')) {
+        continue;
+      }
+      if (resolveBoxRole(b) == 'brood_box') {
         broodCount++;
         if (broodCount > 1) return true;
         continue;
@@ -1082,21 +1312,94 @@ class HiveData {
     return true;
   }
 
-  bool get hasFeeder => boxes.any(
-    (b) =>
-        b.type == 'feeder' ||
-        b.type == 'roof_feeder' ||
-        b.name.toLowerCase().contains('etető') ||
-        b.name.toLowerCase().contains('eteto'),
-  );
+  bool get hasFeeder => boxes.any(isFeederBox);
 
-  bool get hasHoneySuper => boxes.any(
-    (b) =>
-        b.type == 'honey' ||
-        b.type == '9' ||
-        b.name.toLowerCase().contains('méz') ||
-        b.name.toLowerCase().contains('mez'),
-  );
+  bool get hasEscapement => boxes.any(isEscapementBox);
+
+  bool get hasPropolisGrid => boxes.any(isPropolisGridBox);
+
+  // Hot-reload biztos Demaree (szaporítás) kapcsoló:
+  // ha aktív és van anyarács, a legfelső keretes fiók szintén fészek!
+  bool? _isDemaree;
+  bool get isDemaree =>
+      _isDemaree ??
+      (protocol?.toLowerCase().contains('demaree') == true ||
+          familyFunction.toLowerCase().contains('szapor') ||
+          familyFunction.toLowerCase().contains('demaree') ||
+          boxes.any((b) => b.type.toLowerCase() == 'demaree'));
+  set isDemaree(bool val) => _isDemaree = val;
+
+  bool get hasQueenExcluder => boxes.any(isQueenExcluderBox);
+
+  int get firstQueenExcluderIndex => boxes.indexWhere(isQueenExcluderBox);
+
+  /// Pozícióalapú fiókszerep a kaptártoronyban:
+  /// - Anyarács nélkül minden keretes fiók: 'brood_box' (Fészek)
+  /// - Anyarács alatt: 'brood_box' (Fészek)
+  /// - Anyarács felett: 'honey' (Méztéri), KIVÉVE Demaree módban a legfelső
+  ///   keretes fiókot, amely 'demaree' (Fészek – Demaree szaporítás).
+  String resolveBoxRole(BoxElement box) {
+    if (!box.isFrameBox) {
+      return canonicalizeHiveElementType(box.type, rawName: box.name);
+    }
+    final int excluderIdx = firstQueenExcluderIndex;
+    if (excluderIdx == -1) return 'brood_box';
+
+    int idx = boxes.indexOf(box);
+    if (idx == -1) {
+      idx = boxes.indexWhere(
+        (b) =>
+            (box.dbId != null && b.dbId == box.dbId) ||
+            (box.code.isNotEmpty && b.code == box.code),
+      );
+    }
+    if (idx == -1) {
+      // Még be nem szúrt új fiók előnézete (a torony tetejére kerülne)
+      return isDemaree ? 'demaree' : 'honey';
+    }
+    if (idx < excluderIdx) return 'brood_box';
+
+    if (isDemaree) {
+      int firstFrameIdx = -1;
+      int lastFrameIdx = -1;
+      for (int i = 0; i < boxes.length; i++) {
+        if (boxes[i].isFrameBox) {
+          if (firstFrameIdx == -1) firstFrameIdx = i;
+          lastFrameIdx = i;
+        }
+      }
+      if (lastFrameIdx > excluderIdx &&
+          firstFrameIdx != -1 &&
+          firstFrameIdx < excluderIdx &&
+          idx == lastFrameIdx) {
+        return 'demaree';
+      }
+    }
+    return 'honey';
+  }
+
+  /// Kiszámítja és szinkronba hozza a keretes fiókok `type` és `name` mezőit
+  /// az anyarács pozíciója és a Demaree-kapcsoló alapján. Visszaadja a módosult fiókokat.
+  List<BoxElement> applyPositionalBoxRoles() {
+    final List<BoxElement> changed = [];
+    for (final b in boxes) {
+      if (!b.isFrameBox) continue;
+      final String role = resolveBoxRole(b);
+      final String expectedName = role == 'demaree'
+          ? 'Fészek (Demaree)'
+          : (role == 'honey' ? 'Méztér' : 'Fészekfiók');
+      if (b.type != role || b.name != expectedName) {
+        b.type = role;
+        b.name = expectedName;
+        changed.add(b);
+      }
+    }
+    return changed;
+  }
+
+  bool get hasHoneySuper =>
+      hasQueenExcluder &&
+      boxes.any((b) => b.isFrameBox && resolveBoxRole(b) == 'honey');
 
   /// Nyúlós költésrothadás / Hans-protokoll miatti szigorú hatósági zárlat.
   /// SZIGORÚ SZABÁLY: A TELJES TORONY (minden fiók, keret, mézkészlet, aljdeszka, etető)
@@ -1120,11 +1423,7 @@ class HiveData {
         b.isActive,
   );
   BoxElement? get feederBox => boxes.cast<BoxElement?>().firstWhere(
-    (b) =>
-        b != null &&
-        (b.type == 'feeder' ||
-            b.type == 'roof_feeder' ||
-            b.name.toLowerCase().contains('etető')),
+    (b) => b != null && isFeederBox(b),
     orElse: () => null,
   );
 
@@ -1908,6 +2207,13 @@ String canonicalizeHiveElementType(String rawType, {String rawName = ''}) {
       n.contains('viragpor')) {
     return 'pollen_trap';
   }
+  if (t == 'propolis_grid' ||
+      t == 'propolis' ||
+      t == '14' ||
+      t.contains('propolisz') ||
+      n.contains('propolisz')) {
+    return 'propolis_grid';
+  }
   if (t == 'queen_excluder' ||
       t.contains('anyaracs') ||
       t.contains('excluder') ||
@@ -1974,6 +2280,8 @@ String _defaultElementDisplayName(String canonicalType, String fallback) {
       return 'Anyarács';
     case 'pollen_trap':
       return 'Virágporgyűjtő';
+    case 'propolis_grid':
+      return 'Propoliszháló';
     default:
       return fallback.trim().isNotEmpty ? fallback.trim() : canonicalType;
   }
@@ -1992,19 +2300,27 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
   final String rawFn = overrideFamilyFunction ?? hive.familyFunction;
   final String fnCat = normalizeHiveFamilyFunctionCategory(rawFn);
   final String fnLabel = getHiveFamilyFunctionLabel(rawFn);
-  final String elemType = canonicalizeHiveElementType(
+  final String rawElemType = canonicalizeHiveElementType(
     boxType,
     rawName: boxName,
   );
+  // Ha általános fiókot ('box' / 'half_box') helyezünk fel, a szerepét az anyarács és a Demaree adja!
+  final String elemType = (rawElemType == 'box' || rawElemType == 'half_box')
+      ? (hive.hasQueenExcluder
+            ? (hive.isDemaree ? 'demaree' : 'honey')
+            : 'brood_box')
+      : rawElemType;
   final String elemLabel = boxName.trim().isNotEmpty
       ? boxName.trim()
       : _defaultElementDisplayName(elemType, boxType);
 
-  // Alapelemek (aljdeszka, tető, szellőző, kezelőcsík) minden családon megengedettek
+  // Alapelemek és általánosan használható elemek (aljdeszka, tető, szellőző, kezelőcsík, szöktető)
+  // minden családon megengedettek (leszöktetés vagy kezelés melletti szöktető bármely családon használható!)
   if (elemType == 'bottom' ||
       elemType == 'roof' ||
       elemType == 'vent' ||
-      elemType == 'treatment_strip') {
+      elemType == 'treatment_strip' ||
+      elemType == 'escapement') {
     return null;
   }
 
@@ -2072,22 +2388,14 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
     );
   }
 
-  // 2. MÉHSZÖKTETŐ (ZUBEHÖR): kizárólag méztermelő család mézelvételéhez való!
-  if (elemType == 'escapement') {
-    if (fnCat == 'honey') return null;
-    return FamilyFunctionBoxMismatch(
-      functionLabel: fnLabel,
-      elementLabel: elemLabel,
-      badgeText: 'Család feladata: $fnLabel • Kellék: Méhszöktető',
-      primaryMessage:
-          'Ennek a családnak nem a méztermelés a feladata ($fnLabel) – a méhszöktető nem ide való!',
-      explanation: 'A méhszöktető a pergetendő méztéri fiókok méhtelenítésére szolgál. Nem méztermelő családon feleslegesen elzárja a méhek útját a kaptártérben.',
-    );
-  }
-
-  // 3. ANYARÁCS (ZUBEHÖR): méztermelésnél és anyás dajkacsaládnál indokolt; másutt (különösen apacsaládnál!) hibás!
+  // 3. ANYARÁCS (ZUBEHÖR): méztermelésnél, tenyész/dajkacsaládnál és Demaree szaporításnál indokolt; apacsaládnál hibás!
   if (elemType == 'queen_excluder') {
-    if (fnCat == 'honey' || fnCat == 'nurse' || fnCat == 'breeder') {
+    if (hive.isDemaree ||
+        fnCat == 'honey' ||
+        fnCat == 'nurse' ||
+        fnCat == 'breeder' ||
+        fnCat == 'donor' ||
+        fnCat == 'reserve') {
       return null;
     }
     if (fnCat == 'drone_breeder') {
@@ -2133,6 +2441,20 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
       primaryMessage:
           'Ennek a családnak nem a virágporgyűjtés a feladata ($fnLabel)!',
       explanation: explanation,
+    );
+  }
+
+  // 4b. PROPOLISZHÁLÓ (ZUBEHÖR): propoliszgyűjtő családon ideális!
+  if (elemType == 'propolis_grid') {
+    if (fnCat == 'propolis') return null;
+    return FamilyFunctionBoxMismatch(
+      functionLabel: fnLabel,
+      elementLabel: elemLabel,
+      badgeText: 'Család feladata: $fnLabel • Kellék: Propoliszháló',
+      primaryMessage:
+          'Ennek a családnak jelenleg nem a propoliszgyűjtés a feladata ($fnLabel)!',
+      explanation:
+          'A propoliszháló felhelyezésekor a család feladata automatikusan Propolisztermelésre vált, ha megerősíted.',
     );
   }
 

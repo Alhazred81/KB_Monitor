@@ -8,5 +8,6 @@ extern String gSupabaseKey;
 void initSupabaseSync();
 void saveSupabaseConfig(const String& url, const String& key);
 bool sendTelemetryToSupabase(const char* monitorMac, float temp, float humidity, float pressure, float zcr, float weight);
+bool checkSupabaseBossPresence(bool* outLocalVerified = nullptr);
 void supabaseSyncLoop();
 #endif

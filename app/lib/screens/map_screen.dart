@@ -8,6 +8,8 @@ import 'package:latlong2/latlong.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../hive_model.dart';
+import '../services/auth_service.dart';
+import '../services/boss_presence_service.dart';
 import '../services/hive_repository.dart';
 import '../services/location_compass_service.dart';
 import '../widgets/hive_config_dialog.dart';
@@ -27,6 +29,7 @@ import 'office_dashboard_screen.dart';
 import 'processing_room_screen.dart';
 import 'settings_screen.dart';
 import 'server_config_screen.dart'; // <-- Beimportálva az új fülös konfig képernyő
+import 'user_management_screen.dart';
 import 'weather_history_screen.dart';
 import 'weekly_calendar_screen.dart';
 
@@ -90,21 +93,36 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     _serverUrl = _repository.supabaseUrl;
     _anonKey = _repository.supabaseAnonKey;
     _repository.addListener(_onRepositoryChanged);
+    BossPresenceService.instance.addListener(_onBossPresenceChanged);
     _initSensors();
+  }
+
+  void _onBossPresenceChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _repository.setAppLifecycleActive(true);
+      BossPresenceService.instance.setForegroundState(true);
+      _locationService.updatePosition().then((pos) {
+        if (pos != null) {
+          BossPresenceService.instance.evaluatePositionAndReportPresence(pos);
+        }
+      });
       if (!_isCameraActive) {
         _locationService.resumeCompass();
       }
       if (mounted) setState(() {});
+    } else if (state == AppLifecycleState.inactive) {
+      // Kilövés / háttérbe húzás első pillanatában azonnali lemezre írás!
+      _repository.flushPendingLocalStateImmediately();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       _locationService.pauseCompass();
+      BossPresenceService.instance.setForegroundState(false);
       _repository.setAppLifecycleActive(false);
       _redFlashingAnimController.stop();
       _compassRedAnimController.stop();
@@ -370,6 +388,9 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     ).animate(_compassRedAnimController);
 
     LatLng? pos = await _locationService.updatePosition();
+    if (pos != null) {
+      BossPresenceService.instance.evaluatePositionAndReportPresence(pos);
+    }
     if (pos != null && mounted) {
       setState(() {});
       if (_isMapReady && !_isCameraActive && _userHasMovedMap != true) {
@@ -402,6 +423,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     _locationService.dispose();
     _localOtaServer?.close(force: true);
     _repository.removeListener(_onRepositoryChanged);
+    BossPresenceService.instance.removeListener(_onBossPresenceChanged);
     _nfcAnimController.dispose();
     _redFlashingAnimController.dispose();
     _compassRedAnimController.dispose();
@@ -524,6 +546,9 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
       } catch (_) {}
     }
     LatLng? pos = await _locationService.updatePosition();
+    if (pos != null) {
+      BossPresenceService.instance.evaluatePositionAndReportPresence(pos);
+    }
     if (pos != null && mounted) {
       setState(() {});
       if (_isMapReady && !_isCameraActive) {
@@ -616,9 +641,10 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
   }
 
   void _showExistingHiveBoxDialog(String primaryCode) {
-    String selectedType = 'honey';
-    String boxName = 'Méztér';
-    String boxSize = '1/2 dadant';
+    String selectedOption = 'box_fel_dadant';
+    String selectedType = 'box';
+    String boxName = 'Fiók';
+    String boxSize = 'fel_dadant';
     String? secondaryCode;
     HiveData? selectedTargetHive = _repository.hives.isNotEmpty
         ? _repository.hives.first
@@ -670,33 +696,50 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                     ),
                     const SizedBox(height: 12),
                     const Text(
-                      'Fiók / Tartozék típusa:',
+                      'Fiókméret / Tartozék:',
                       style: TextStyle(
                         color: Colors.white70,
                         fontWeight: FontWeight.bold,
+                        fontSize: 12.5,
                       ),
                     ),
                     DropdownButton<String>(
-                      value: selectedType,
+                      value: selectedOption,
                       dropdownColor: const Color(0xFF0F172A),
                       style: const TextStyle(color: Colors.white),
                       isExpanded: true,
                       items: const [
                         DropdownMenuItem(
-                          value: 'brood_box',
-                          child: Text('Fészek (Dadant)'),
+                          value: 'box_dadant',
+                          child: Text('Fiók – Dadant'),
                         ),
                         DropdownMenuItem(
-                          value: 'honey',
-                          child: Text('Méztér (1/2 Dadant)'),
+                          value: 'box_fel_dadant',
+                          child: Text('Fiók – 1/2 Dadant'),
                         ),
                         DropdownMenuItem(
-                          value: 'feeder',
-                          child: Text('Tetőetető (Tartozék)'),
+                          value: 'box_hunor',
+                          child: Text('Fiók – Hunor'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'box_nb',
+                          child: Text('Fiók – NB'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'box_fel_nb',
+                          child: Text('Fiók – 1/2 NB'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'queen_excluder',
+                          child: Text('Anyarács'),
                         ),
                         DropdownMenuItem(
                           value: 'escapement',
-                          child: Text('Szöktető (Tartozék)'),
+                          child: Text('Szöktető'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'feeder',
+                          child: Text('Tetőetető (Kellék)'),
                         ),
                         DropdownMenuItem(
                           value: 'vent',
@@ -714,26 +757,49 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                       onChanged: (val) {
                         if (val != null) {
                           setDialogState(() {
-                            selectedType = val;
-                            if (val == 'brood_box') {
-                              boxName = 'Fészekfiók';
+                            selectedOption = val;
+                            if (val == 'box_dadant') {
+                              selectedType = 'box';
+                              boxName = 'Fiók';
                               boxSize = 'dadant';
-                            } else if (val == 'honey') {
-                              boxName = 'Méztér';
-                              boxSize = '1/2 dadant';
+                            } else if (val == 'box_fel_dadant') {
+                              selectedType = 'box';
+                              boxName = 'Fiók';
+                              boxSize = 'fel_dadant';
+                            } else if (val == 'box_hunor') {
+                              selectedType = 'box';
+                              boxName = 'Fiók';
+                              boxSize = 'hunor';
+                            } else if (val == 'box_nb') {
+                              selectedType = 'box';
+                              boxName = 'Fiók';
+                              boxSize = 'nb';
+                            } else if (val == 'box_fel_nb') {
+                              selectedType = 'box';
+                              boxName = 'Fiók';
+                              boxSize = 'fel_nb';
+                            } else if (val == 'queen_excluder') {
+                              selectedType = 'queen_excluder';
+                              boxName = 'Anyarács';
+                              boxSize = '';
                             } else if (val == 'feeder') {
+                              selectedType = 'feeder';
                               boxName = 'Tetőetető';
                               boxSize = 'dadant';
                             } else if (val == 'escapement') {
+                              selectedType = 'escapement';
                               boxName = 'Szöktető';
                               boxSize = 'dadant';
                             } else if (val == 'vent') {
+                              selectedType = 'vent';
                               boxName = 'Szellőző';
                               boxSize = 'dadant';
                             } else if (val == 'pollen_trap') {
+                              selectedType = 'pollen_trap';
                               boxName = 'Pollengyűjtő';
                               boxSize = 'dadant';
                             } else if (val == 'roof') {
+                              selectedType = 'roof';
                               boxName = 'Tető';
                               boxSize = 'dadant';
                             }
@@ -896,6 +962,10 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                               HiveData.kSpaniferWarningThreshold + 1e-6;
 
                       void stepOtherConflicts({bool overriddenMismatch = false}) {
+                        final bool becomesHoney =
+                            selectedType == 'box' &&
+                            selectedTargetHive!.hasQueenExcluder &&
+                            !selectedTargetHive!.isDemaree;
                         // 1. Etető és Méztér összeférhetetlenség ellenőrzése
                         if (!overriddenMismatch &&
                             selectedType == 'feeder' &&
@@ -910,7 +980,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                           );
                           return;
                         }
-                        if (selectedType == 'honey' &&
+                        if (becomesHoney &&
                             (selectedTargetHive!.hasFeeder ||
                                 selectedTargetHive!.feedingMode != 'off')) {
                           showFeederHoneyConflictDialog(
@@ -926,7 +996,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
 
                         // 2. Pollengyűjtő és Méztér összeférhetetlenség ellenőrzése
                         if (!overriddenMismatch &&
-                            selectedType == 'honey' &&
+                            becomesHoney &&
                             selectedTargetHive!.hasActivePollenTrap) {
                           showPollenHoneyConflictDialog(
                             context: context,
@@ -953,11 +1023,11 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                         }
 
                         // 3. Gyenge vagy beteg család védelme
-                        final bool isHoneyOrPollen = (selectedType == 'honey' ||
+                        final bool isHoneyOrPollen = (becomesHoney ||
                             selectedType == 'pollen_trap');
                         if (isHoneyOrPollen && selectedTargetHive!.isWeakOrSick) {
-                          final String actionTitle = selectedType == 'honey'
-                              ? 'Méztér hozzáadása'
+                          final String actionTitle = becomesHoney
+                              ? 'Méztéri fiók hozzáadása'
                               : 'Pollengyűjtő hozzáadása';
                           showWeakColonyWarningDialog(
                             context: context,
@@ -1221,6 +1291,160 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
           },
         ),
       ),
+    );
+  }
+
+  void _showBossPresenceQuickSheet() {
+    HapticFeedback.lightImpact();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF141428),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return ListenableBuilder(
+          listenable: BossPresenceService.instance,
+          builder: (context, _) {
+            final svc = BossPresenceService.instance;
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(18.0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          svc.isLocallyVerified
+                              ? Icons.verified_user
+                              : Icons.shield,
+                          color: Colors.tealAccent,
+                          size: 24,
+                        ),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Text(
+                            'Főni a telephelyen – Terepi Védelem',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      svc.statusSummary,
+                      style: const TextStyle(
+                        color: Colors.tealAccent,
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    if (svc.lastMuleIngestedCount > 0) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Adat-öszvér (BLE/Wi-Fi): legutóbb ${svc.lastMuleIngestedCount} kaptár mérése átvéve a szervertől.',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.teal,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size.fromHeight(48),
+                      ),
+                      onPressed: () async {
+                        final ok = await svc.tryLocalServerHandshake(
+                          durationMinutes: 60,
+                        );
+                        if (!ctx.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              ok
+                                  ? '✅ Helyi Főni-kézfogás és Adat-öszvér szinkron sikeres!'
+                                  : 'A BeeServer most nincs BLE / Wi-Fi AP adásban (kaptárnyitáskor automatikusan felébred 5 mp-re!).',
+                            ),
+                            backgroundColor: ok
+                                ? Colors.green.shade700
+                                : Colors.orange.shade800,
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.bluetooth_connected),
+                      label: const Text(
+                        'Helyi BLE / Wi-Fi Kézfogás & Adat-öszvér most',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.amberAccent,
+                        side: const BorderSide(color: Colors.amberAccent),
+                        minimumSize: const Size.fromHeight(46),
+                      ),
+                      onPressed: () async {
+                        await svc.activateManualFieldSession(
+                          durationMinutes: 90,
+                        );
+                      },
+                      icon: const Icon(Icons.more_time),
+                      label: const Text('Hosszabbítás (+90 perc)'),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.cyanAccent,
+                        side: const BorderSide(color: Colors.cyanAccent),
+                        minimumSize: const Size.fromHeight(46),
+                      ),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const UserManagementScreen(),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.manage_accounts),
+                      label: Text(
+                        AuthService.instance.isFieldShiftActive
+                            ? 'Felhasználók & Terepi műszak (BLE: ${AuthService.instance.bleTagId} AKTÍV)'
+                            : 'Felhasználók, BLE kulcsok & Terepi műszak (3 óra)',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.redAccent,
+                      ),
+                      onPressed: () async {
+                        await svc.endFieldSession();
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      },
+                      icon: const Icon(Icons.lock),
+                      label: const Text(
+                        'Elhagytam a telephelyet (Éles riasztás visszaállítása)',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -2334,7 +2558,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
         return const Color(0xFFD97706);
       case 'green':
       default:
-        return const Color(0xFF16A34A);
+        return const Color(0xF00F172A);
     }
   }
 
@@ -2357,21 +2581,26 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
   }
 
   Widget _buildMapTaskCornerBadge(HiveTaskOverview task) {
-    final Color bg = _getTaskUrgencyBgColor(task.urgencyCode);
-    final Color border = _getTaskUrgencyBorderColor(task.urgencyCode);
-    final IconData icon =
-        (task.urgencyCode == 'flashing_red' || task.urgencyCode == 'red')
-        ? Icons.assignment_late
-        : (task.urgencyCode == 'flashing_orange'
-              ? Icons.notifications_active
-              : Icons.event_note);
+    if (task.diffDays > 3) {
+      return const SizedBox.shrink();
+    }
+    final bool isTomorrow = task.diffDays == 1;
+    final Color bg = isTomorrow
+        ? Colors.amberAccent
+        : _getTaskUrgencyBgColor(task.urgencyCode);
+    final Color border = isTomorrow
+        ? Colors.black87
+        : _getTaskUrgencyBorderColor(task.urgencyCode);
+    final Color textColor = isTomorrow ? Colors.black : Colors.white;
 
     final Widget pill = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4.5, vertical: 2),
+      constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      alignment: Alignment.center,
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: border, width: 1.5),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: border, width: 1.6),
         boxShadow: [
           BoxShadow(
             color: task.urgencyCode == 'flashing_orange'
@@ -2382,25 +2611,15 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
           ),
         ],
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, color: Colors.white, size: 10),
-          const SizedBox(width: 2),
-          Text(
-            task.diffDays < 0
-                ? '!'
-                : (task.diffDays == 0
-                      ? 'MA'
-                      : '${task.diffDays}n'),
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 8.5,
-              fontWeight: FontWeight.w900,
-              height: 1.0,
-            ),
-          ),
-        ],
+      child: Text(
+        '${task.diffDays}',
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: textColor,
+          fontSize: 11,
+          fontWeight: FontWeight.w900,
+          height: 1.0,
+        ),
       ),
     );
 
@@ -2487,12 +2706,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
       hiveNextTaskCache[h.id] = nextTask;
       if (!anyHiveNeedsFlash) {
         final bool hasOverdueEsc = h.boxes.any(
-          (b) =>
-              (b.type == 'escapement' ||
-                  b.name.toLowerCase().contains('szöktet')) &&
-              b.isActive &&
-              b.statusUpdatedAt != null &&
-              now.difference(b.statusUpdatedAt!).inHours >= 24,
+          (b) => isHiveEscapementOverdue(h, b, now: now),
         );
         if ((nextTask != null && nextTask.isBlinking) ||
             h.isQuarantined ||
@@ -2653,6 +2867,8 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                               hiveNextTaskCache[hive.id];
                           final bool topRightOccupied =
                               hive.isQueenReplacementActive || hive.isLocked;
+                          final bool isPendingSync =
+                              _repository.isHivePendingSync(hive.id);
 
                           final worstStatus =
                               hiveWorstStatusCache[hive.id] ?? hive.worstStatus;
@@ -2666,12 +2882,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                           final IconData hiveIcon = _getHiveIcon(hive);
 
                           final bool isEscapementOverdue = hive.boxes.any(
-                            (b) =>
-                                (b.type == 'escapement' ||
-                                    b.name.toLowerCase().contains('szöktet')) &&
-                                b.isActive &&
-                                b.statusUpdatedAt != null &&
-                                now.difference(b.statusUpdatedAt!).inHours >= 24,
+                            (b) => isHiveEscapementOverdue(hive, b, now: now),
                           );
 
                           final bool isImmediateIntervention = hive.isQueenReplacementActive ||
@@ -2780,21 +2991,72 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                                       ),
                                     ),
                                   ),
-                                if (nextHiveTask != null && !_isEditMode)
+                                if (isPendingSync)
                                   Positioned(
-                                    top: topRightOccupied ? null : -7,
-                                    bottom: topRightOccupied ? -7 : null,
-                                    right: topRightOccupied ? null : -8,
-                                    left: topRightOccupied ? -8 : null,
-                                    child: _buildMapTaskCornerBadge(
-                                      nextHiveTask,
+                                    top: topRightOccupied ? 11 : -5,
+                                    right: topRightOccupied ? -8 : -5,
+                                    child: Container(
+                                      padding: const EdgeInsets.all(2.5),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF0F172A),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: Colors.cyanAccent,
+                                          width: 1.6,
+                                        ),
+                                        boxShadow: const [
+                                          BoxShadow(
+                                            color: Colors.black87,
+                                            blurRadius: 4,
+                                          ),
+                                        ],
+                                      ),
+                                      child: const Icon(
+                                        Icons.sync_rounded,
+                                        color: Colors.cyanAccent,
+                                        size: 12,
+                                      ),
+                                    ),
+                                  ),
+                                if (hive.hasFeeder)
+                                  Positioned(
+                                    bottom: -6,
+                                    left: -6,
+                                    child: Container(
+                                      width: 21,
+                                      height: 21,
+                                      padding: const EdgeInsets.all(2.5),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF0F172A),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: getSyrupStatusColor(
+                                            hive.feederStatus,
+                                          ),
+                                          width: 1.6,
+                                        ),
+                                        boxShadow: const [
+                                          BoxShadow(
+                                            color: Colors.black87,
+                                            blurRadius: 4,
+                                          ),
+                                        ],
+                                      ),
+                                      child: Center(
+                                        child: CandyIcon(
+                                          size: 13,
+                                          status: hive.feederStatus,
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 if (hive.hasExtraBoxes)
                                   Positioned(
                                     bottom: -6,
                                     right: _isEditMode ? null : -6,
-                                    left: _isEditMode ? -6 : null,
+                                    left: _isEditMode
+                                        ? (hive.hasFeeder ? 16 : -6)
+                                        : null,
                                     child: Container(
                                       width: 21,
                                       height: 21,
@@ -3015,10 +3277,38 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                                       ),
                                     ),
                                   ),
+                                if (isPendingSync)
+                                  Positioned(
+                                    top: topRightOccupied ? 11 : -5,
+                                    right: topRightOccupied ? -8 : -5,
+                                    child: Container(
+                                      padding: const EdgeInsets.all(2.5),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF0F172A),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: Colors.cyanAccent,
+                                          width: 1.6,
+                                        ),
+                                        boxShadow: const [
+                                          BoxShadow(
+                                            color: Colors.black87,
+                                            blurRadius: 4,
+                                          ),
+                                        ],
+                                      ),
+                                      child: const Icon(
+                                        Icons.sync_rounded,
+                                        color: Colors.cyanAccent,
+                                        size: 12,
+                                      ),
+                                    ),
+                                  ),
                                 if (hasOverdueTask &&
                                     nextHiveTask == null &&
                                     !isImmediateIntervention &&
-                                    !hive.isLocked)
+                                    !hive.isLocked &&
+                                    !isPendingSync)
                                   Positioned(
                                     top: 0,
                                     right: 0,
@@ -3029,27 +3319,51 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                                         shape: BoxShape.circle,
                                       ),
                                       child: const Icon(
-                                        Icons.cloud_sync,
+                                        Icons.event_busy,
                                         color: Colors.white,
                                         size: 10,
                                       ),
                                     ),
                                   ),
-                                if (nextHiveTask != null && !_isEditMode)
+                                if (hive.hasFeeder)
                                   Positioned(
-                                    top: topRightOccupied ? null : -7,
-                                    bottom: topRightOccupied ? -7 : null,
-                                    right: topRightOccupied ? null : -8,
-                                    left: topRightOccupied ? -8 : null,
-                                    child: _buildMapTaskCornerBadge(
-                                      nextHiveTask,
+                                    bottom: -6,
+                                    left: -6,
+                                    child: Container(
+                                      width: 21,
+                                      height: 21,
+                                      padding: const EdgeInsets.all(2.5),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF0F172A),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: getSyrupStatusColor(
+                                            hive.feederStatus,
+                                          ),
+                                          width: 1.6,
+                                        ),
+                                        boxShadow: const [
+                                          BoxShadow(
+                                            color: Colors.black87,
+                                            blurRadius: 4,
+                                          ),
+                                        ],
+                                      ),
+                                      child: Center(
+                                        child: CandyIcon(
+                                          size: 13,
+                                          status: hive.feederStatus,
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 if (hive.hasExtraBoxes)
                                   Positioned(
                                     bottom: -6,
                                     right: _isEditMode ? null : -6,
-                                    left: _isEditMode ? -6 : null,
+                                    left: _isEditMode
+                                        ? (hive.hasFeeder ? 16 : -6)
+                                        : null,
                                     child: Container(
                                       width: 21,
                                       height: 21,
@@ -3104,6 +3418,9 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                           // Kaptár kijáró / repülőnyílás tájolási kis nyila
                           final double headingDeg = hive.entranceHeading ?? 180.0;
                           final double headingRad = (headingDeg * math.pi / 180.0) - _currentMapRotationRad;
+                          // Ha a kijárónyílás felfelé (észak felé) áll, a naptár-címkét alulra tesszük, különben felülre,
+                          // így a sárga kijárónyilacska SOHA nem takarja ki a naptár-címkét!
+                          final bool entrancePointsUp = math.cos(headingRad) > 0.45;
 
                           final entranceArrow = Positioned.fill(
                             child: Transform.rotate(
@@ -3146,6 +3463,14 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                             children: [
                               markerWidget,
                               entranceArrow,
+                              if (nextHiveTask != null &&
+                                  nextHiveTask.diffDays <= 3 &&
+                                  !_isEditMode)
+                                Positioned(
+                                  top: entrancePointsUp ? null : -20,
+                                  bottom: entrancePointsUp ? -20 : null,
+                                  child: _buildMapTaskCornerBadge(nextHiveTask),
+                                ),
                             ],
                           );
 
@@ -3631,55 +3956,6 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                       ),
                     ),
                     SizedBox(width: gap),
-                    // --- HETI CSOPORTOSÍTOTT FELADATNAPTÁR GOMB ---
-                    () {
-                      final int dueSoonCount = _repository
-                          .getTodayAndTomorrowGroupedCount(now: now);
-                      return Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          FloatingActionButton.small(
-                            heroTag: 'weeklyCalendarBtn',
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
-                            backgroundColor: const Color(0xB3000000),
-                            foregroundColor: Colors.amberAccent,
-                            tooltip:
-                                'Heti Feladatnaptár (Csoportosított teendők)',
-                            onPressed: _openWeeklyCalendar,
-                            child: const Icon(Icons.calendar_month),
-                          ),
-                          if (dueSoonCount > 0)
-                            Positioned(
-                              top: -4,
-                              right: -4,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 5.5,
-                                  vertical: 1.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.amberAccent,
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: Colors.black87,
-                                    width: 1.4,
-                                  ),
-                                ),
-                                child: Text(
-                                  '$dueSoonCount',
-                                  style: const TextStyle(
-                                    color: Colors.black,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      );
-                    }(),
-                    SizedBox(width: gap),
                     // --- IRODA GOMB ---
                     FloatingActionButton.small(
                       heroTag: 'officeBtn',
@@ -3745,6 +4021,62 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
 
         // Boxkesztyű-kompatibilis Nagyítós Zoom gombok + ALATTA A BEÁLLÍTÁSOK GOMB
         if (!_isCameraActive)
+          // --- "FŐNI A TELEPHELYEN" ÉLŐ JELZŐ ÉS GYORSVEZÉRLŐ KAPSZULA (BAL FENT, A + GOMB ALATT) ---
+          if (BossPresenceService.instance.isPresenceActive)
+            Positioned(
+              top: _isAdvancedMode ? 164 : 88,
+              left: 12,
+              child: Material(
+                color: const Color(0xEB0F172A),
+                elevation: 5,
+                borderRadius: BorderRadius.circular(20),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: _showBossPresenceQuickSheet,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: BossPresenceService.instance.isLocallyVerified
+                            ? const Color(0xFF22C55E)
+                            : Colors.tealAccent,
+                        width: 1.6,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          BossPresenceService.instance.isLocallyVerified
+                              ? Icons.verified_user
+                              : Icons.bluetooth_searching,
+                          size: 16,
+                          color: BossPresenceService.instance.isLocallyVerified
+                              ? const Color(0xFF22C55E)
+                              : Colors.tealAccent,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          BossPresenceService.instance.isLocallyVerified
+                              ? 'Főni: Helyi OK (${BossPresenceService.instance.remainingMinutes}p)'
+                              : 'Főni mód (${BossPresenceService.instance.remainingMinutes}p)',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
           AnimatedPositioned(
             duration: const Duration(milliseconds: 250),
             curve: Curves.easeInOut,
@@ -3753,6 +4085,134 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
+                // --- KIEMELT, NAGY MÉRETŰ HETI FELADATNAPTÁR GOMB: FELSŐ ÉLEN 3 SZÍNKÓDOLT SZÁMMAL ---
+                () {
+                  final WeeklyTaskUrgencyCounts counts = _repository
+                      .getWeeklyTaskCountsByUrgency(now: now);
+                  final int redCount = counts.red;
+                  final int orangeCount = counts.orange;
+                  final int yellowWeekCount = counts.yellow + counts.green;
+
+                  Widget buildTopEdgeSegment({
+                    required int count,
+                    required Color activeBg,
+                    required Color mutedBg,
+                    required Color activeText,
+                    BorderRadius? borderRadius,
+                  }) {
+                    final bool hasAny = count > 0;
+                    return Container(
+                      constraints: const BoxConstraints(minWidth: 18),
+                      height: 18,
+                      padding: const EdgeInsets.symmetric(horizontal: 3.5),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: hasAny ? activeBg : mutedBg,
+                        borderRadius: borderRadius,
+                      ),
+                      child: Text(
+                        '$count',
+                        style: TextStyle(
+                          color: hasAny ? activeText : Colors.white54,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w900,
+                          height: 1.0,
+                        ),
+                      ),
+                    );
+                  }
+
+                  final Color borderAccent = redCount > 0
+                      ? Colors.redAccent
+                      : (orangeCount > 0
+                            ? const Color(0xFFFF6D00)
+                            : Colors.amberAccent);
+
+                  return Stack(
+                    clipBehavior: Clip.none,
+                    alignment: Alignment.topCenter,
+                    children: [
+                      FloatingActionButton(
+                        heroTag: 'weeklyCalendarBtn',
+                        backgroundColor: const Color(0xEB0F172A),
+                        foregroundColor: Colors.amberAccent,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          side: BorderSide(
+                            color: borderAccent,
+                            width: 2.2,
+                          ),
+                        ),
+                        tooltip: 'Heti Feladatnaptár (Csoportosított teendők)',
+                        onPressed: _openWeeklyCalendar,
+                        child: const Padding(
+                          padding: EdgeInsets.only(top: 5),
+                          child: Icon(Icons.calendar_month, size: 28),
+                        ),
+                      ),
+                      Positioned(
+                        top: -8,
+                        child: GestureDetector(
+                          onTap: _openWeeklyCalendar,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0F172A),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: Colors.black87,
+                                width: 1.4,
+                              ),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Colors.black87,
+                                  blurRadius: 4,
+                                  offset: Offset(0, 1),
+                                ),
+                              ],
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(6.5),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  buildTopEdgeSegment(
+                                    count: redCount,
+                                    activeBg: const Color(0xFFEF4444),
+                                    mutedBg: const Color(0xFF3F1D1D),
+                                    activeText: Colors.white,
+                                  ),
+                                  Container(
+                                    width: 1,
+                                    height: 18,
+                                    color: Colors.black54,
+                                  ),
+                                  buildTopEdgeSegment(
+                                    count: orangeCount,
+                                    activeBg: const Color(0xFFFF6D00),
+                                    mutedBg: const Color(0xFF432510),
+                                    activeText: Colors.white,
+                                  ),
+                                  Container(
+                                    width: 1,
+                                    height: 18,
+                                    color: Colors.black54,
+                                  ),
+                                  buildTopEdgeSegment(
+                                    count: yellowWeekCount,
+                                    activeBg: const Color(0xFFFFD740),
+                                    mutedBg: const Color(0xFF3F3712),
+                                    activeText: Colors.black,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                }(),
+                const SizedBox(height: 16),
                 FloatingActionButton(
                   heroTag: 'zoomInBtn',
                   backgroundColor: const Color(0xD90F172A),

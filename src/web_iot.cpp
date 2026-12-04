@@ -11,6 +11,7 @@
 #include "NtfyClient.h"
 #include "modem_mgr.h"
 #include "syrup_manager.h"
+#include "ble_comm.h"
 
 extern AsyncWebServer server;
 extern NtfyClient ntfy;
@@ -311,6 +312,41 @@ void handleSyrupReset(AsyncWebServerRequest *request) {
     request->send(ok ? 200 : 404, "application/json", ok ? "{\"reset\":true}" : "{\"error\":\"Nem található reteszelt egység\"}");
 }
 
+// ─── FŐNI AZONOSÍTÁS & ADAT-ÖSZVÉR HTTP VÉGPONTOK (192.168.4.1 Wi-Fi AP) ───
+void handleBossChallenge(AsyncWebServerRequest *request) {
+    String json = "{";
+    json += "\"status\":\"ok\",";
+    json += "\"server\":\"" + getBleServerName() + "\",";
+    json += "\"nonce\":\"" + getCurrentBossNonce() + "\",";
+    json += "\"boss_present\":" + String(isBossMaintenanceActive() ? "true" : "false") + ",";
+    json += "\"remaining_sec\":" + String(getBossMaintenanceRemainingSec());
+    json += "}";
+    request->send(200, "application/json", json);
+}
+
+void handleBossAuthHttp(AsyncWebServerRequest *request) {
+    String nonce = request->hasParam("nonce", true) ? request->getParam("nonce", true)->value() : "";
+    String hmac = request->hasParam("hmac", true) ? request->getParam("hmac", true)->value() : "";
+    uint32_t durMin = request->hasParam("duration_min", true)
+        ? (uint32_t)request->getParam("duration_min", true)->value().toInt()
+        : 30;
+    if (durMin == 0) durMin = 30;
+
+    bool ok = verifyAndActivateBossAuth(nonce, hmac, durMin * 60UL, "wifi_ap_verified");
+    String json = "{";
+    json += "\"status\":\"" + String(ok ? "ok" : "denied") + "\",";
+    json += "\"boss_present\":" + String(isBossMaintenanceActive() ? "true" : "false") + ",";
+    json += "\"remaining_sec\":" + String(getBossMaintenanceRemainingSec()) + ",";
+    json += "\"nonce\":\"" + getCurrentBossNonce() + "\"";
+    json += "}";
+    request->send(ok ? 200 : 403, "application/json", json);
+}
+
+void handleBossMuleHttp(AsyncWebServerRequest *request) {
+    if (!isBossMaintenanceActive() && !checkPinGuard(request)) return;
+    request->send(200, "application/json", buildDataMuleJson());
+}
+
 void initIotRoutes() {
     server.on("/iot", HTTP_GET, handleIot);
     server.on("/api/save_iot", HTTP_POST, handleSaveIot);
@@ -322,6 +358,11 @@ void initIotRoutes() {
     server.on("/api/syrup/status", HTTP_GET, handleSyrupStatus);
     server.on("/api/syrup/refill", HTTP_POST, handleSyrupRefillReq);
     server.on("/api/syrup/reset", HTTP_POST, handleSyrupReset);
+
+    // Főni Jelenlét & Adat-öszvér API (térerő nélküli Wi-Fi AP szinkronhoz is)
+    server.on("/api/boss/challenge", HTTP_GET, handleBossChallenge);
+    server.on("/api/boss/auth", HTTP_POST, handleBossAuthHttp);
+    server.on("/api/boss/mule", HTTP_GET, handleBossMuleHttp);
 }
 
 #endif // ROLE_SERVER

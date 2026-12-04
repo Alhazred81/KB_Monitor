@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
 import '../widgets/alert_dialogs.dart';
+import 'brood_box_control_screen.dart';
 
 /// Heti Csoportosított Feladatnaptár képernyő:
 /// Az elkövetkező 7 nap (és az esetleges lejárt) teendőit jeleníti meg úgy, hogy az azonos napra eső,
@@ -71,7 +72,7 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
         return Colors.amberAccent;
       case 'green':
       default:
-        return Colors.tealAccent;
+        return const Color(0xFF22C55E);
     }
   }
 
@@ -113,11 +114,99 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
     );
   }
 
+  Future<bool> _guardSublimationFeederForHives(List<HiveData> targetHives) async {
+    final List<HiveData> feederHives = targetHives
+        .map((h) => widget.repository.resolveLiveHive(h))
+        .where((h) => h.hasFeeder)
+        .toList();
+    if (feederHives.isEmpty) return true;
+    if (feederHives.length == 1) {
+      return guardOxalicSublimationFeeder(
+        context,
+        feederHives.first,
+        widget.repository,
+      );
+    }
+    final String names = feederHives.map((h) => h.name).join(', ');
+    final bool? removed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF141428),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: Colors.redAccent, width: 2),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.block, color: Colors.redAccent, size: 26),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Tetőetető fenn van!',
+                style: TextStyle(
+                  color: Colors.redAccent,
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Az alábbi kaptárakon jelenleg tetőetető van felhelyezve:\n$names\n\n'
+          'Oxálsavszublimálásnál a szöktető fenn maradhat, de a tetőetető NEM lehet a kaptáron! '
+          'Vedd le a tetőetetőt a szublimálás előtt.',
+          style: const TextStyle(
+            color: Colors.white70,
+            fontSize: 13.5,
+            height: 1.4,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Mégse', style: TextStyle(color: Colors.white54)),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.amberAccent,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: () {
+              for (final h in feederHives) {
+                while (h.feederBox != null) {
+                  widget.repository.removeBoxFromHive(h, h.feederBox!);
+                }
+              }
+              Navigator.pop(ctx, true);
+            },
+            icon: const Icon(Icons.layers_clear, size: 18),
+            label: Text(
+              'Tetőetető levétele (${feederHives.length} kaptár) és folytatás',
+              style: const TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+    );
+    return removed == true;
+  }
+
   Future<void> _confirmAndCompleteGroup(GroupedCalendarTask group) async {
-    final int schedCount = group.entries
+    final completableEntries = group.entries
         .where((e) => e.isCompletableScheduled)
-        .length;
+        .toList();
+    final int schedCount = completableEntries.length;
     if (schedCount == 0) return;
+
+    if (isOxalicSublimationTaskTitle(group.displayTitle)) {
+      final List<HiveData> affectedHives = completableEntries
+          .map((e) => widget.repository.getHiveById(e.hiveId))
+          .whereType<HiveData>()
+          .toList();
+      final bool ok = await _guardSublimationFeederForHives(affectedHives);
+      if (!ok || !mounted) return;
+    }
 
     if (schedCount >= 2) {
       final bool? confirmed = await showDialog<bool>(
@@ -518,10 +607,19 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
                         ),
                         onPressed: selectedIds.isEmpty
                             ? null
-                            : () {
+                            : () async {
                                 final targets = availableHives
                                     .where((h) => selectedIds.contains(h.id))
                                     .toList();
+                                if (isOxalicSublimationTaskTitle(
+                                  titleCtrl.text,
+                                )) {
+                                  final bool ok =
+                                      await _guardSublimationFeederForHives(
+                                        targets,
+                                      );
+                                  if (!ok || !sheetCtx.mounted) return;
+                                }
                                 final int added = widget.repository
                                     .scheduleBatchTaskForHives(
                                       targetHives: targets,
@@ -1113,7 +1211,23 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
                                 color: Colors.tealAccent,
                                 size: 20,
                               ),
-                              onPressed: () {
+                              onPressed: () async {
+                                if (isOxalicSublimationTaskTitle(
+                                  group.displayTitle,
+                                )) {
+                                  final hive = widget.repository.getHiveById(
+                                    entry.hiveId,
+                                  );
+                                  if (hive != null) {
+                                    final ok =
+                                        await guardOxalicSublimationFeeder(
+                                          context,
+                                          hive,
+                                          widget.repository,
+                                        );
+                                    if (!ok || !mounted) return;
+                                  }
+                                }
                                 widget.repository.completeTask(entry.taskId);
                               },
                             ),

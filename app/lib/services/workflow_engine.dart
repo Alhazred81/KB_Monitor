@@ -53,6 +53,8 @@ class WorkflowStepDef {
   String description;
   String buttonLabel;
   int delayHours;
+  int stepGapHours;
+  int durationHours;
   int? preferredHour;
   bool autoCompleteOnStart;
   int lockHours;
@@ -69,6 +71,8 @@ class WorkflowStepDef {
     this.description = '',
     this.buttonLabel = 'Feladat készre jelentése',
     this.delayHours = 0,
+    this.stepGapHours = 0,
+    this.durationHours = 0,
     this.preferredHour,
     this.autoCompleteOnStart = false,
     this.lockHours = 0,
@@ -115,6 +119,8 @@ class WorkflowStepDef {
       description: (json['description'] ?? '').toString(),
       buttonLabel: (json['button_label'] ?? '').toString(),
       delayHours: (json['delay_hours'] as num?)?.toInt() ?? 0,
+      stepGapHours: (json['step_gap_hours'] as num?)?.toInt() ?? 0,
+      durationHours: (json['duration_hours'] as num?)?.toInt() ?? 0,
       preferredHour: (json['preferred_hour'] as num?)?.toInt(),
       autoCompleteOnStart: (json['auto_complete_on_start'] as bool?) ?? false,
       lockHours: (json['lock_hours'] as num?)?.toInt() ?? 0,
@@ -133,6 +139,8 @@ class WorkflowStepDef {
     'description': description,
     'button_label': buttonLabel,
     'delay_hours': delayHours,
+    'step_gap_hours': stepGapHours,
+    'duration_hours': durationHours,
     'preferred_hour': preferredHour,
     'auto_complete_on_start': autoCompleteOnStart,
     'lock_hours': lockHours,
@@ -244,6 +252,15 @@ class DefaultBeeWorkflows {
       sortOrder: 30,
     ),
     WorkflowTemplate(
+      code: 'demaree_szaporitas',
+      name: 'Demaree Szaporítás & Fészekmegosztás',
+      category: 'anyaneveles',
+      mode: 'schedule_plan',
+      description:
+          'Szaporítás és rajzásgátlás Demaree-módszerrel: alsó fészek anyarács alatt az anyával, legfelső fiók fészekként fiasítással.',
+      sortOrder: 35,
+    ),
+    WorkflowTemplate(
       code: 'grumpy_cat',
       name: 'Grumpy Cat – Zárt/Kirágós Anyásítási Protokoll',
       category: 'anyasitas',
@@ -311,7 +328,7 @@ class DefaultBeeWorkflows {
       category: 'tartozek_idozito',
       mode: 'timer_rule',
       description:
-          'Méhszöktető behelyezése utáni visszaszámlálás a mézterek elvételéig (alapból 24 óra).',
+          'Méhszöktető behelyezése után másnap reggelre (napkelte + 1 óra) szökteti le a méheket a mézterekből.',
       sortOrder: 110,
     ),
     WorkflowTemplate(
@@ -614,6 +631,43 @@ class DefaultBeeWorkflows {
       preferredHour: 9,
     ),
 
+    // 3/B. DEMAREE SZAPORÍTÁS & FÉSZEKMEGOSZTÁS
+    WorkflowStepDef(
+      workflowCode: 'demaree_szaporitas',
+      stepOrder: 1,
+      stepKey: 'demaree_0',
+      title: 'Demaree összeállítás: Alsó fészek + Anyarács + Legfelső fészek',
+      description:
+          'Az anya 1-2 fias kerettel és műlépekkel/épített lépekkel az anyarács alatti alsó fészekben marad; a többi fiasítás a legfelső fészekfiókba kerül (közte méztérrel).',
+      buttonLabel: 'Demaree összeállítva',
+      delayHours: 0,
+      preferredHour: 9,
+      autoCompleteOnStart: true,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'demaree_szaporitas',
+      stepOrder: 2,
+      stepKey: 'demaree_5',
+      title: 'Felső Demaree-fészek vészbölcsőinek ellenőrzése',
+      description:
+          'A legfelső fészekben húzott anyabölcsők átvizsgálása és válogatása a szaporításhoz.',
+      buttonLabel: 'Ellenőrizve',
+      delayHours: 120,
+      preferredHour: 10,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'demaree_szaporitas',
+      stepOrder: 3,
+      stepKey: 'demaree_9',
+      title: 'Legfelső Demaree-fészek leválasztása új szaporulatnak',
+      description:
+          'A felső fészekfiók levétele önálló szaporulatnak saját aljdeszkára (érett bölcsővel vagy új anyával).',
+      buttonLabel: 'Szaporulat leválasztva',
+      delayHours: 216,
+      preferredHour: 10,
+      urgencyOverride: 'flashing_orange',
+    ),
+
     // 4. GRUMPY CAT
     WorkflowStepDef(
       workflowCode: 'grumpy_cat',
@@ -673,9 +727,9 @@ class DefaultBeeWorkflows {
       workflowCode: 'oxalsav_egyszeri',
       stepOrder: 1,
       stepKey: 'ox_1',
-      title: 'Oxálsavas egyszeri kezelés',
-      description: 'Fiasításmentes időszaki egyszeri szublimálás vagy csurgatás.',
-      buttonLabel: 'Kezelés kész',
+      title: 'Oxálsavas egyszeri szublimálás',
+      description: 'Fiasításmentes időszaki egyszeri oxálsavas szublimálás.',
+      buttonLabel: 'Szublimálás kész',
       delayHours: 0,
       preferredHour: 9,
     ),
@@ -780,9 +834,9 @@ class DefaultBeeWorkflows {
       workflowCode: 'szoktetes_24h',
       stepOrder: 1,
       stepKey: 'escapement_timer',
-      title: 'Leszöktetett fiókok elvétele',
+      title: 'Leszöktetett fiókok elvétele (napkelte + 1 óra)',
       description:
-          'A méhszöktető behelyezése utáni maximális időtartam a mézterek elvételéig.',
+          'A méhszöktető másnap reggelre (napkelte + 1 óra) méhteleníti a felette lévő fiókokat.',
       buttonLabel: 'Szöktetés kész',
       delayHours: 24,
     ),
