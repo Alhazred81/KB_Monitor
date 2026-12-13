@@ -488,7 +488,7 @@ extension HiveTasksCalendarExtension on HiveRepository {
 
     if (completedCount > 0) {
       saveHivesBoxesLocally(immediate: true);
-      notifyListeners();
+      notifyHiveChanged();
     }
     return completedCount;
   }
@@ -568,7 +568,7 @@ extension HiveTasksCalendarExtension on HiveRepository {
 
     if (added > 0) {
       saveHivesBoxesLocally();
-      notifyListeners();
+      notifyHiveChanged();
     }
     return added;
   }

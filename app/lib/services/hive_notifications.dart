@@ -5,7 +5,6 @@ import 'package:http/http.dart' as http;
 
 import '../hive_model.dart';
 import 'hive_repository.dart';
-import 'hive_tasks_calendar.dart';
 import 'ntfy_service.dart';
 
 /// Alkalmazáson belüli riasztási esemény (borulás, vihar/fagy, szivattyú vészretesz, zárlat stb.).
@@ -78,7 +77,9 @@ extension HiveNotificationsExtension on HiveRepository {
       if (tagStr != null && tagStr.isNotEmpty) {
         headers['Tags'] = tagStr;
       }
-      await http.post(url, headers: headers, body: message);
+      await http
+          .post(url, headers: headers, body: message)
+          .timeout(const Duration(seconds: 8));
     } catch (e) {
       debugPrint('Ntfy küldési hiba: $e');
     }
@@ -130,13 +131,13 @@ extension HiveNotificationsExtension on HiveRepository {
     } else {
       pendingAppAlerts.insert(0, event);
     }
-    notifyListeners();
+    notifyHiveChanged();
   }
 
   void acknowledgeAlert(String alertId) {
     ackKeys.add(alertId);
     pendingAppAlerts.removeWhere((a) => a.id == alertId);
-    notifyListeners();
+    notifyHiveChanged();
   }
 
   static String urgentCheckSignature(HiveData h) =>
@@ -300,7 +301,7 @@ extension HiveNotificationsExtension on HiveRepository {
     }
 
     if (changed && notify) {
-      notifyListeners();
+      notifyHiveChanged();
     }
   }
 }

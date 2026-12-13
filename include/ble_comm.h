@@ -45,6 +45,8 @@ String getBossAuthSource();
 String getCurrentBossNonce();
 String getBleServerName();
 
+void ensureBossSecretLoaded();
+String getBossSecret();
 void saveBossSecret(const String& secret);
 String computeHmacSha256Hex(const String& secret, const String& message);
 bool verifyAndActivateBossAuth(

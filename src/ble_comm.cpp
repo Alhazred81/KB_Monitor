@@ -345,12 +345,35 @@ static volatile bool gPassiveBlePhoneFound = false;
 static String gPassiveBleMatchedWho = "";
 static int8_t gPassiveBleMinRssi = -75;
 
+static String gPassiveStaticKey = "";
+
 class PassiveBossPhoneScanCallbacks : public NimBLEAdvertisedDeviceCallbacks {
     void onResult(NimBLEAdvertisedDevice* dev) override {
         if (!dev || gPassiveBlePhoneFound) return;
         if (dev->getRSSI() < gPassiveBleMinRssi) return;
-        if (!dev->haveManufacturerData()) return;
 
+        // 1. Kézzel frissíthető fix BLE kulcs ellenőrzése (eszköznévben vagy manufacturer adatban, párosítás nélkül)
+        if (gPassiveStaticKey.length() >= 6) {
+            if (dev->haveName()) {
+                String advName = dev->getName().c_str();
+                if (advName.indexOf(gPassiveStaticKey) >= 0) {
+                    gPassiveBleMatchedWho = "static_key:" + gPassiveStaticKey;
+                    gPassiveBlePhoneFound = true;
+                    return;
+                }
+            }
+            if (dev->haveManufacturerData()) {
+                std::string mfg = dev->getManufacturerData();
+                if (mfg.find(gPassiveStaticKey.c_str()) != std::string::npos) {
+                    gPassiveBleMatchedWho = "static_key:" + gPassiveStaticKey;
+                    gPassiveBlePhoneFound = true;
+                    return;
+                }
+            }
+        }
+
+        // 2. Meglévő 0xBEE5 TOTP HMAC-SHA256 kulcslista ellenőrzése
+        if (!dev->haveManufacturerData()) return;
         String who;
         if (verifyBleManufacturerPacket(dev->getManufacturerData(), &who)) {
             gPassiveBleMatchedWho = who;
@@ -364,9 +387,16 @@ static void onPassiveBleScanDone(NimBLEScanResults) {}
 
 bool scanForAuthorizedBlePhone(uint32_t scanDurationMs, int8_t minRssi, String* outMatchedWho) {
     ensureBleKeyringLoaded();
-    if (gBleKeyCount <= 0) return false;
+    ensureBossSecretLoaded();
+
+    gPassiveStaticKey = getBossSecret();
+    bool hasStaticKey = (gPassiveStaticKey.length() >= 6);
+    if (gBleKeyCount <= 0 && !hasStaticKey) return false;
+
+    bool initializedLocally = false;
     if (!NimBLEDevice::getInitialized()) {
         NimBLEDevice::init("");
+        initializedLocally = true;
     }
 
     gPassiveBlePhoneFound = false;
@@ -375,7 +405,7 @@ bool scanForAuthorizedBlePhone(uint32_t scanDurationMs, int8_t minRssi, String* 
 
     NimBLEScan* pScan = NimBLEDevice::getScan();
     pScan->setAdvertisedDeviceCallbacks(&gPassiveScanCb, true);
-    pScan->setActiveScan(false);
+    pScan->setActiveScan(true);
     pScan->setInterval(45);
     pScan->setWindow(40);
 
@@ -390,6 +420,14 @@ bool scanForAuthorizedBlePhone(uint32_t scanDurationMs, int8_t minRssi, String* 
 
     pScan->stop();
     pScan->clearResults();
+
+#if CURRENT_DEVICE_ROLE == ROLE_MONITOR
+    if (initializedLocally) {
+        NimBLEDevice::deinit(true);
+    }
+#else
+    (void)initializedLocally;
+#endif
 
     if (gPassiveBlePhoneFound) {
         if (outMatchedWho) *outMatchedWho = gPassiveBleMatchedWho;
@@ -480,13 +518,34 @@ static bool constantTimeHexEquals(const String& a, const String& b) {
     return diff == 0;
 }
 
+static bool gBossSecretLoaded = false;
+
+void ensureBossSecretLoaded() {
+    if (gBossSecretLoaded) return;
+    gBossSecretLoaded = true;
+    String storedSecret = xteaLoadPref("boss_cfg", "secret_enc");
+    storedSecret.trim();
+    if (storedSecret.length() >= 6) {
+        gBossSecret = storedSecret;
+    } else {
+        gBossSecret = DEFAULT_BOSS_HMAC_SECRET;
+    }
+}
+
+String getBossSecret() {
+    ensureBossSecretLoaded();
+    return gBossSecret;
+}
+
 void saveBossSecret(const String& secret) {
     String clean = secret;
     clean.trim();
     if (clean.length() < 6) return;
+    if (gBossSecretLoaded && clean == gBossSecret) return;
     gBossSecret = clean;
+    gBossSecretLoaded = true;
     xteaSavePref("boss_cfg", "secret_enc", gBossSecret);
-    diagAdd("[FŐNI] Új HMAC titkos kulcs elmentve (XTEA NVS).");
+    diagAdd("[FŐNI] Új fix BLE / HMAC titkos kulcs elmentve (XTEA NVS).");
 }
 
 bool isBossMaintenanceActive() {

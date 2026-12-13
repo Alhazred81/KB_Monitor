@@ -7,13 +7,12 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import '../hive_model.dart';
-import '../services/hive_notifications.dart';
 import '../services/hive_repository.dart';
-import '../services/hive_tasks_calendar.dart';
 import '../widgets/hive_tower_icon.dart';
 import '../widgets/honey_pot_icon.dart';
 import '../widgets/safe_camera_controller.dart';
 import 'office_history_screen.dart';
+import 'qr_code_generator_screen.dart';
 import 'weekly_calendar_screen.dart';
 import 'workflow_editor_screen.dart';
 
@@ -424,390 +423,32 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
     return [];
   }
 
-  int _getNextAvailableSerial(String prefix) {
-    int maxSerial = 0;
-    final RegExp regex = RegExp('^${prefix}_(\\d+)\$');
-
-    for (final hive in widget.repository.hives) {
-      for (final box in hive.boxes) {
-        final match1 = regex.firstMatch(box.code.trim());
-        if (match1 != null) {
-          final val = int.tryParse(match1.group(1)!) ?? 0;
-          if (val > maxSerial) maxSerial = val;
-        }
-        if (box.secondaryCode != null) {
-          final match2 = regex.firstMatch(box.secondaryCode!.trim());
-          if (match2 != null) {
-            final val = int.tryParse(match2.group(1)!) ?? 0;
-            if (val > maxSerial) maxSerial = val;
-          }
-        }
-      }
-    }
-    return maxSerial + 1;
-  }
-
-  String _formatCode(String prefix, int number) {
-    return '${prefix}_${number.toString().padLeft(7, '0')}';
-  }
-
-  pw.Widget _buildPdfBarcode({
+  pw.Widget _buildPdfQrCode({
     required String code,
-    required String format,
     required double sizeMm,
   }) {
-    switch (format) {
-      case 'dmc':
-        return pw.BarcodeWidget(
-          barcode: pw.Barcode.dataMatrix(),
-          data: code,
-          width: sizeMm * PdfPageFormat.mm,
-          height: sizeMm * PdfPageFormat.mm,
-        );
-      case 'code128':
-        return pw.BarcodeWidget(
-          barcode: pw.Barcode.code128(),
-          data: code,
-          width: (sizeMm * 1.35) * PdfPageFormat.mm,
-          height: (sizeMm * 0.48) * PdfPageFormat.mm,
-          drawText: false,
-        );
-      case 'qr':
-      default:
-        return pw.BarcodeWidget(
-          barcode: pw.Barcode.qrCode(
-            errorCorrectLevel: pw.BarcodeQRCorrectionLevel.high,
-          ),
-          data: code,
-          width: sizeMm * PdfPageFormat.mm,
-          height: sizeMm * PdfPageFormat.mm,
-        );
-    }
+    return pw.BarcodeWidget(
+      barcode: pw.Barcode.qrCode(
+        errorCorrectLevel: pw.BarcodeQRCorrectionLevel.high,
+      ),
+      data: code,
+      width: sizeMm * PdfPageFormat.mm,
+      height: sizeMm * PdfPageFormat.mm,
+    );
   }
 
-  void _showCodeGenerationDialog() {
-    String printPrefix = 'B';
-    String selectedBarcodeFormat = 'qr';
-    int sheetsCount = 1;
-    bool isGenerating = false;
-    final TextEditingController sheetsCtrl = TextEditingController(text: '1');
-
-    showDialog(
-      context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            final int nextSerial = _getNextAvailableSerial(printPrefix);
-            final int validSheets = sheetsCount > 0 ? sheetsCount : 1;
-            final int totalLabelsPreview = validSheets * 6;
-            final String firstPreview = _formatCode(printPrefix, nextSerial);
-            final String lastPreview = _formatCode(
-              printPrefix,
-              nextSerial + totalLabelsPreview - 1,
-            );
-
-            Future<void> generatePdf() async {
-              if (sheetsCount <= 0) return;
-
-              setDialogState(() => isGenerating = true);
-              try {
-                await widget.repository.syncWithSupabase();
-                final int startSerial = _getNextAvailableSerial(printPrefix);
-                final int totalLabels = sheetsCount * 6;
-                final List<String> codesToPrint = List.generate(
-                  totalLabels,
-                  (index) => _formatCode(printPrefix, startSerial + index),
-                );
-
-                final pdf = pw.Document();
-                for (int pageIndex = 0; pageIndex < sheetsCount; pageIndex++) {
-                  final pageCodes = codesToPrint
-                      .skip(pageIndex * 6)
-                      .take(6)
-                      .toList();
-                  pdf.addPage(
-                    pw.Page(
-                      pageFormat: PdfPageFormat.a4,
-                      margin: const pw.EdgeInsets.all(15 * PdfPageFormat.mm),
-                      build: (pw.Context context) {
-                        return pw.GridView(
-                          crossAxisCount: 2,
-                          childAspectRatio: 0.98,
-                          crossAxisSpacing: 10 * PdfPageFormat.mm,
-                          mainAxisSpacing: 10 * PdfPageFormat.mm,
-                          children: pageCodes.map((code) {
-                            final String typeLabel = printPrefix == 'B'
-                                ? 'FIÓK (BOX)'
-                                : printPrefix == 'A'
-                                ? 'KELLEK'
-                                : 'HORDÓ / VÖDÖR';
-                            return pw.Container(
-                              padding: const pw.EdgeInsets.all(
-                                6 * PdfPageFormat.mm,
-                              ),
-                              decoration: pw.BoxDecoration(
-                                border: pw.Border.all(
-                                  color: PdfColors.grey700,
-                                  width: 1.5,
-                                ),
-                                borderRadius: const pw.BorderRadius.all(
-                                  pw.Radius.circular(8),
-                                ),
-                              ),
-                              child: pw.Column(
-                                mainAxisAlignment: pw.MainAxisAlignment.center,
-                                children: [
-                                  pw.Text(
-                                    typeLabel,
-                                    style: pw.TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: pw.FontWeight.bold,
-                                      color: PdfColors.grey700,
-                                    ),
-                                  ),
-                                  pw.SizedBox(height: 3 * PdfPageFormat.mm),
-                                  _buildPdfBarcode(
-                                    code: code,
-                                    format: selectedBarcodeFormat,
-                                    sizeMm: 48,
-                                  ),
-                                  pw.SizedBox(height: 3 * PdfPageFormat.mm),
-                                  pw.Container(
-                                    padding: const pw.EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3,
-                                    ),
-                                    decoration: const pw.BoxDecoration(
-                                      color: PdfColors.grey200,
-                                      borderRadius: pw.BorderRadius.all(
-                                        pw.Radius.circular(4),
-                                      ),
-                                    ),
-                                    child: pw.Text(
-                                      code,
-                                      style: pw.TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: pw.FontWeight.bold,
-                                        color: PdfColors.black,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }).toList(),
-                        );
-                      },
-                    ),
-                  );
-                }
-
-                final Uint8List pdfBytes = await pdf.save();
-                if (ctx.mounted) Navigator.pop(ctx);
-
-                await Printing.layoutPdf(
-                  onLayout: (PdfPageFormat format) async => pdfBytes,
-                  name:
-                      'QR_Cimkek_${printPrefix}_${codesToPrint.first}-${codesToPrint.last}.pdf',
-                );
-              } catch (e) {
-                if (mounted) {
-                  ScaffoldMessenger.of(this.context).showSnackBar(
-                    SnackBar(
-                      content: Text('Hiba a PDF generálásakor: $e'),
-                      backgroundColor: Colors.redAccent,
-                    ),
-                  );
-                }
-              } finally {
-                if (ctx.mounted) {
-                  setDialogState(() => isGenerating = false);
-                }
-              }
-            }
-
-            return AlertDialog(
-              backgroundColor: const Color(0xFF141428),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-                side: const BorderSide(color: Colors.amberAccent, width: 1.5),
-              ),
-              title: const Row(
-                children: [
-                  Icon(Icons.print, color: Colors.amberAccent),
-                  SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Kódgenerálás (A4 Címkék)',
-                      style: TextStyle(
-                        color: Colors.amberAccent,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  DropdownButtonFormField<String>(
-                    initialValue: printPrefix,
-                    dropdownColor: const Color(0xFF0F172A),
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: InputDecoration(
-                      labelText: 'Előtag (Típus)',
-                      labelStyle: const TextStyle(color: Colors.amber),
-                      filled: true,
-                      fillColor: const Color(0xFF0F172A),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'B',
-                        child: Text('B_ – Fiók (Box)'),
-                      ),
-                      DropdownMenuItem(value: 'A', child: Text('A_ – Kellék')),
-                      DropdownMenuItem(
-                        value: 'C',
-                        child: Text('C_ – Hordó / Vödör'),
-                      ),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) setDialogState(() => printPrefix = val);
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: selectedBarcodeFormat,
-                    dropdownColor: const Color(0xFF0F172A),
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: InputDecoration(
-                      labelText: 'Kód formátum',
-                      labelStyle: const TextStyle(color: Colors.amber),
-                      filled: true,
-                      fillColor: const Color(0xFF0F172A),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'qr',
-                        child: Text('QR-kód (Standard)'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'dmc',
-                        child: Text('DMC – Data Matrix (Ipari mátrix kód)'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'code128',
-                        child: Text('Code 128 (Lineáris vonalkód)'),
-                      ),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) {
-                        setDialogState(() => selectedBarcodeFormat = val);
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: sheetsCtrl,
-                    keyboardType: TextInputType.number,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                    ),
-                    decoration: InputDecoration(
-                      labelText: 'A4-es lapok száma (6 matrica / lap)',
-                      helperText: 'Összesen: $totalLabelsPreview db matrica',
-                      helperStyle: const TextStyle(
-                        color: Colors.amberAccent,
-                        fontSize: 11,
-                      ),
-                      labelStyle: const TextStyle(color: Colors.amber),
-                      filled: true,
-                      fillColor: const Color(0xFF0F172A),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                    onChanged: (val) {
-                      final parsed = int.tryParse(val.trim()) ?? 0;
-                      setDialogState(() {
-                        sheetsCount = parsed;
-                      });
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0F172A),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Tartomány:',
-                          style: TextStyle(color: Colors.white70, fontSize: 12),
-                        ),
-                        Text(
-                          '$firstPreview -> $lastPreview',
-                          style: const TextStyle(
-                            color: Colors.tealAccent,
-                            fontWeight: FontWeight.bold,
-                            fontFamily: 'monospace',
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text(
-                    'Mégse',
-                    style: TextStyle(color: Colors.white54),
-                  ),
-                ),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.amber,
-                    foregroundColor: Colors.black,
-                  ),
-                  onPressed: (isGenerating || sheetsCount <= 0)
-                      ? null
-                      : generatePdf,
-                  icon: isGenerating
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.black,
-                          ),
-                        )
-                      : const Icon(Icons.picture_as_pdf),
-                  label: const Text(
-                    'PDF Generálása',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    ).then((_) => sheetsCtrl.dispose());
+  Future<void> _openQrCodeGenerator({String initialPrefix = 'B'}) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => QrCodeGeneratorScreen(
+          repository: widget.repository,
+          initialPrefix: initialPrefix,
+          onOpenReprint: _showReprintSingleCodeDialog,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
   }
 
   void _showReprintSingleCodeDialog() {
@@ -819,7 +460,6 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
         BarcodeFormat.code128,
       ],
     );
-    String reprintBarcodeFormat = 'qr';
     bool isScanningForReprint = false;
 
     showDialog(
@@ -888,9 +528,8 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
                               textAlign: pw.TextAlign.center,
                             ),
                             pw.SizedBox(height: 5 * PdfPageFormat.mm),
-                            _buildPdfBarcode(
+                            _buildPdfQrCode(
                               code: codeUpper,
-                              format: reprintBarcodeFormat,
                               sizeMm: 65,
                             ),
                             pw.SizedBox(height: 5 * PdfPageFormat.mm),
@@ -934,8 +573,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
               final Uint8List pdfBytes = await pdf.save();
               await Printing.layoutPdf(
                 onLayout: (PdfPageFormat format) async => pdfBytes,
-                name:
-                    'Cimke_${reprintBarcodeFormat.toUpperCase()}_$codeUpper.pdf',
+                name: 'Cimke_QR_$codeUpper.pdf',
               );
             }
 
@@ -951,7 +589,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
                   SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Meglévő Kód Újranyomtatása (QR / DMC / Vonalkód)',
+                      'Meglévő QR-kód Újranyomtatása',
                       style: TextStyle(
                         color: Colors.tealAccent,
                         fontSize: 15,
@@ -965,42 +603,8 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Text(
-                    'Olvasd be a meglévő kódot (QR, DMC vagy Code 128) a kamerával, vagy írd be a kódját (pl. B_, A_ vagy C_). Az app visszahúzza az összerendelést, és generál egy friss nyomtatási képet.',
+                    'Olvasd be a meglévő kódot a kamerával, vagy írd be a kódját (pl. B_, A_ vagy C_). Az app visszahúzza az összerendelést, és generál egy friss QR-kódos nyomtatási képet.',
                     style: TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: reprintBarcodeFormat,
-                    dropdownColor: const Color(0xFF0F172A),
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: InputDecoration(
-                      labelText: 'Nyomtatási formátum',
-                      labelStyle: const TextStyle(color: Colors.tealAccent),
-                      filled: true,
-                      fillColor: const Color(0xFF0F172A),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'qr',
-                        child: Text('QR-kód (Standard)'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'dmc',
-                        child: Text('DMC – Data Matrix (Ipari kód)'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'code128',
-                        child: Text('Code 128 (Klasszikus vonalkód)'),
-                      ),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) {
-                        setDialogState(() => reprintBarcodeFormat = val);
-                      }
-                    },
                   ),
                   const SizedBox(height: 16),
                   if (isScanningForReprint) ...[
@@ -1408,6 +1012,11 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.qr_code_2_rounded, color: Colors.amberAccent),
+            tooltip: 'QR-kódok generálása',
+            onPressed: () => _openQrCodeGenerator(),
+          ),
           IconButton(
             icon: const Icon(Icons.schedule, color: Colors.amberAccent),
             tooltip: 'Folyamatok & Időzítések szerkesztése',
@@ -2009,49 +1618,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
                 );
               },
             ),
-            const SizedBox(height: 20),
-
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.amber,
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                onPressed: _showCodeGenerationDialog,
-                icon: const Icon(Icons.print, size: 20),
-                label: const Text(
-                  'Új Kódok Generálása (A4 Lapok)',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.tealAccent,
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                onPressed: _showReprintSingleCodeDialog,
-                icon: const Icon(Icons.qr_code_scanner, size: 20),
-                label: const Text(
-                  'Meglévő QR-kód Újranyomtatása',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
 
             SizedBox(
               width: double.infinity,

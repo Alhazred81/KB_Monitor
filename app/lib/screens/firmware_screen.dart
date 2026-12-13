@@ -43,7 +43,9 @@ class _FirmwareScreenState extends State<FirmwareScreen> {
           : (_monitorFwPath ?? '/storage/emulated/0/Download/monitor_fw.bin'),
     );
 
-    final String? chosenPath = await showDialog<String>(
+    String? chosenPath;
+    try {
+      chosenPath = await showDialog<String>(
       context: context,
       builder: (ctx) {
         return AlertDialog(
@@ -102,7 +104,11 @@ class _FirmwareScreenState extends State<FirmwareScreen> {
         );
       },
     );
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 300), pathCtrl.dispose);
+    }
 
+    if (!mounted) return;
     if (chosenPath != null && chosenPath.isNotEmpty) {
       setState(() {
         if (isServer) {

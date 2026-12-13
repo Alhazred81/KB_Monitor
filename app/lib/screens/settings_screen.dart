@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
 import '../services/boss_presence_service.dart';
-import '../services/hive_notifications.dart';
 import '../services/hive_repository.dart';
 import '../services/ntfy_service.dart';
 import 'ble_pairing_screen.dart';
@@ -51,6 +50,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _keyController;
   late bool _isAdvancedMode;
   bool _isTesting = false;
+  bool _isSendingNtfyTest = false;
 
   // Minden beállítási egység alapértelmezetten összecsukva
   bool _isUserMgmtExpanded = false;
@@ -86,6 +86,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _keyController.dispose();
     _localOtaServer?.close(force: true);
     super.dispose();
+  }
+
+  Future<void> _sendNtfyTestMessage() async {
+    if (_isSendingNtfyTest) return;
+    setState(() => _isSendingNtfyTest = true);
+
+    final ntfy = NtfyService.instance;
+    if (ntfy.channels.isEmpty) {
+      await ntfy.init();
+    }
+
+    final NtfySiteChannel? activeChannel = ntfy.channels
+        .cast<NtfySiteChannel?>()
+        .firstWhere((c) => c != null && c.enabled, orElse: () => null);
+
+    final now = DateTime.now();
+    final timeStr =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+
+    final bool ok = await ntfy.publishNotification(
+      title: 'Teszt riasztas',
+      message: 'Beállítások tesztüzenet ($timeStr)',
+      priority: 4,
+      tags: 'bell,test_tube',
+      targetChannel: activeChannel,
+    );
+
+    if (!mounted) return;
+    setState(() => _isSendingNtfyTest = false);
+
+    final String targetLabel = activeChannel != null
+        ? '${activeChannel.siteName} (${activeChannel.topic})'
+        : 'nincs engedélyezett csatorna';
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Tesztüzenet elküldve: $targetLabel'
+              : 'Nem sikerült elküldeni a tesztüzenetet ($targetLabel). Ellenőrizd a csatorna beállításokat.',
+        ),
+        backgroundColor: ok ? Colors.teal.shade700 : Colors.red.shade800,
+      ),
+    );
   }
 
   Widget _buildCollapsibleHeader({
@@ -258,6 +302,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
       });
     }
+    pathCtrl.dispose();
   }
 
   Widget _buildFileSelectorBar({
@@ -411,7 +456,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                // --- PUSH ÜZENETEK (NTFY TELEPHELYI CSATORNÁK POPUP) ---
+                // --- PUSH ÜZENETEK (NTFY TELEPHELYI CSATORNÁK POPUP + TESZT) ---
                 ListenableBuilder(
                   listenable: NtfyService.instance,
                   builder: (context, _) {
@@ -478,6 +523,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                               ),
                             ),
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.tealAccent,
+                                  side: const BorderSide(
+                                    color: Colors.tealAccent,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 11,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                onPressed: _isSendingNtfyTest
+                                    ? null
+                                    : _sendNtfyTestMessage,
+                                icon: _isSendingNtfyTest
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.tealAccent,
+                                        ),
+                                      )
+                                    : const Icon(Icons.send_rounded, size: 18),
+                                label: Text(
+                                  _isSendingNtfyTest
+                                      ? 'Tesztüzenet küldése...'
+                                      : 'Tesztüzenet küldése a csatornába',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ),
                           ],
                         ],
                       ),
@@ -540,7 +624,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 Expanded(
                                   child: Text(
                                     auth.isBleAdvertising
-                                        ? '📡 BLE azonosító aktív (${auth.bleTagId})${auth.isFieldShiftActive ? " • Terepi műszak" : ""}'
+                                        ? 'BLE azonosító aktív (${auth.bleTagId})${auth.isFieldShiftActive ? " • Terepi műszak" : ""}'
                                         : 'BLE Tag: ${auth.bleTagId}',
                                     style: TextStyle(
                                       color: auth.isBleAdvertising
@@ -723,7 +807,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
 
-                // --- FŐNI JELENLÉT & TEREPI VÉDELEM (BLE + SUPABASE + ADAT-ÖSZVÉR) KÁRTYA ---
+                // --- FŐNI JELENLÉT & FIX BLE KULCS KÁRTYA ---
                 ListenableBuilder(
                   listenable: BossPresenceService.instance,
                   builder: (context, _) {
@@ -745,7 +829,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           _buildCollapsibleHeader(
-                            title: 'Főni Jelenlét & Terepi Mód (Puszta-biztos)',
+                            title: 'Főni Jelenlét & Fix BLE Kulcs',
                             subtitle: bossSvc.statusSummary,
                             icon: bossSvc.isLocallyVerified
                                 ? Icons.verified_user
@@ -768,11 +852,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                           if (_isBossPresenceExpanded) ...[
                             const SizedBox(height: 8),
-                            const Text(
-                              '• Kaptármozgáskor a Szerver 5 mp-re felnyitja a BLE-t: a zsebedben lévő telefon 0% térerőnél is HMAC-aláírással igazol téged, és átveszi a méréseket (Adat-öszvér).\n'
-                              '• Útközben (5 km-en belül, amíg még van 4G) automatikusan előjelzi a Supabase-nek is az érkezésedet.\n'
-                              '• Telefon nélkül: 4 mp mágnes-érintés (vagy dupla érintés) a Szerver dobozán = 30 perc karbantartási mód.',
-                              style: TextStyle(
+                            Text(
+                              '• Aktuális fix BLE kulcs: ${bossSvc.sharedSecret}\n'
+                              '• A kaptármonitor csak valós mozgásnál nyit rövid BLE ablakot; egyezés esetén „semmi gond” jelzést küld a szervernek.\n'
+                              '• A kulcs kézzel frissíthető, mentéskor feltöltődik a Supabase-be, ahonnan a szerver továbbítja a kaptármonitoroknak.',
+                              style: const TextStyle(
                                 color: Colors.white60,
                                 fontSize: 11.5,
                                 height: 1.38,
@@ -799,7 +883,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           .showSnackBar(
                                             const SnackBar(
                                               content: Text(
-                                                '🛡️ Terepi Főni-mód aktiválva (90 perc Supabase előjelzés + automatikus BLE válaszadó)!',
+                                                'Terepi Főni-mód aktiválva (90 perc).',
                                               ),
                                               backgroundColor: Colors.teal,
                                             ),
@@ -841,7 +925,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                             0xFF1E293B,
                                           ),
                                           title: const Text(
-                                            'Főni HMAC Titkos Kulcs',
+                                            'Fix BLE Kulcs',
                                             style: TextStyle(
                                               color: Colors.amberAccent,
                                               fontSize: 16,
@@ -851,15 +935,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                             controller: ctrl,
                                             style: const TextStyle(
                                               color: Colors.white,
+                                              fontFamily: 'monospace',
                                             ),
                                             decoration: const InputDecoration(
-                                              labelText: 'Közös titkos kulcs (min. 6 karakter)',
+                                              labelText: 'Közös fix kulcs (min. 6 karakter)',
                                               labelStyle: TextStyle(
                                                 color: Colors.white70,
                                               ),
                                             ),
                                           ),
                                           actions: [
+                                            TextButton(
+                                              onPressed: () {
+                                                ctrl.text = bossSvc
+                                                    .generateRandomStaticKey();
+                                              },
+                                              child: const Text(
+                                                'Új random kód',
+                                              ),
+                                            ),
                                             TextButton(
                                               onPressed: () =>
                                                   Navigator.pop(ctx),
@@ -875,8 +969,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           ],
                                         ),
                                       );
+                                      ctrl.dispose();
                                       if (saved != null && saved.length >= 6) {
-                                        await bossSvc.updateSharedSecret(saved);
+                                        final synced = await bossSvc
+                                            .updateSharedSecret(saved);
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                                SnackBar(
+                                                  content: Text(
+                                                    synced
+                                                        ? 'Fix BLE kulcs elmentve és feltöltve a Supabase-be.'
+                                                        : 'Fix BLE kulcs helyileg elmentve (Supabase szinkron sikertelen).',
+                                                  ),
+                                                  backgroundColor: synced
+                                                      ? Colors.teal
+                                                      : Colors.orange.shade800,
+                                                ),
+                                              );
+                                        }
                                       }
                                     },
                                     icon: const Icon(Icons.vpn_key, size: 18),
@@ -915,7 +1026,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   },
                 ),
 
-                // --- ESP32 SZERVER & IDŐJÁRÁS KONFIGURÁCIÓ KÁRTYA ---
+                // --- SZERVER & IDŐJÁRÁS-ÁLLOMÁS KONFIGURÁCIÓ KÁRTYA ---
                 Container(
                   margin: const EdgeInsets.only(bottom: 14),
                   padding: const EdgeInsets.all(14),
@@ -931,7 +1042,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _buildCollapsibleHeader(
-                        title: 'ESP32 Szerver & Időjárás Konfig',
+                        title: 'Szerver & Időjárás-állomás Konfig',
                         subtitle: 'Wi-Fi, AP, Szenzorok, GSM/SIM, IoT',
                         icon: Icons.developer_board,
                         accentColor: const Color(0xFF10b981),
@@ -944,7 +1055,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       if (_isServerConfigExpanded) ...[
                         const SizedBox(height: 10),
                         const Text(
-                          'Wi-Fi, AP, Időjárás-állomás, CAN busz, GSM/SIM és felhő beállítások közvetlen szerkesztése.',
+                          'Wi-Fi, AP, időjárás-állomás, CAN busz, GSM/SIM és felhő beállítások közvetlen szerkesztése.',
                           style: TextStyle(color: Colors.white70, fontSize: 12),
                         ),
                         const SizedBox(height: 12),
@@ -1124,7 +1235,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       if (_isOtaExpanded) ...[
                         const SizedBox(height: 8),
                         const Text(
-                          'Kapcsold be a hotspotot a telefonon, majd indítsd el a fájlszervert, hogy az ESP32 eszközök letölthessék a frissítést.',
+                          'Kapcsold be a hotspotot a telefonon, majd indítsd el a fájlszervert, hogy a szerver és a kaptármonitor letölthesse a frissítést.',
                           style: TextStyle(color: Colors.white60, fontSize: 12),
                         ),
                         const SizedBox(height: 10),
@@ -1161,7 +1272,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(height: 4),
                           _buildFileSelectorBar(
                             title: 'Szerver Firmware (.bin)',
-                            subtitle: 'TTGO T-SIM7000G frissítés',
+                            subtitle: 'Raspberry Pi / Szerver frissítés',
                             icon: Icons.dns,
                             selectedPath: _serverFwPath,
                             onBrowse: () => _selectFirmwareFile(isServer: true),

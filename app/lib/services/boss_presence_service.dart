@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -138,7 +139,8 @@ class BossPresenceService extends ChangeNotifier {
       }
     } catch (_) {}
 
-    _startBleAutoWatchLoop();
+    _bleScanTimer?.cancel();
+    _bleScanTimer = null;
     notifyListeners();
   }
 
@@ -164,8 +166,8 @@ class BossPresenceService extends ChangeNotifier {
     if (_isForeground == inForeground) return;
     _isForeground = inForeground;
     if (inForeground) {
-      _startBleAutoWatchLoop();
-      unawaited(tryLocalServerHandshake());
+      _bleScanTimer?.cancel();
+      _bleScanTimer = null;
     } else {
       _bleScanTimer?.cancel();
       _bleScanTimer = null;
@@ -177,8 +179,8 @@ class BossPresenceService extends ChangeNotifier {
     _autoResponderEnabled = enabled;
     await _persistState();
     if (enabled) {
-      _startBleAutoWatchLoop();
-      unawaited(tryLocalServerHandshake());
+      _bleScanTimer?.cancel();
+      _bleScanTimer = null;
     } else {
       _bleScanTimer?.cancel();
       _bleScanTimer = null;
@@ -186,12 +188,37 @@ class BossPresenceService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> updateSharedSecret(String newSecret) async {
+  /// Kézi frissítéshez használható rövid, párosítás nélküli fix BLE kulcs generálása (pl. BMK-A7F3C91E).
+  String generateRandomStaticKey() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final rnd = Random.secure();
+    final suffix = List.generate(
+      8,
+      (_) => chars[rnd.nextInt(chars.length)],
+    ).join();
+    return 'BMK-$suffix';
+  }
+
+  /// Fix BLE kulcs mentése helyileg és feltöltése a Supabase-be,
+  /// hogy a szerver átvehesse és továbbíthassa a kaptármonitorok felé.
+  Future<bool> updateSharedSecret(String newSecret) async {
     final clean = newSecret.trim();
-    if (clean.length < 6) return;
+    if (clean.length < 6) return false;
     _sharedSecret = clean;
     await _persistState();
     notifyListeners();
+    return HiveRepository.instance.upsertStaticBleKeyToSupabase(clean);
+  }
+
+  /// Fix BLE kulcs szinkronizálása a Supabase-ből (ha másik eszközről lett frissítve).
+  Future<void> syncStaticKeyFromSupabase() async {
+    final remoteKey = await HiveRepository.instance
+        .fetchStaticBleKeyFromSupabase();
+    if (remoteKey != null && remoteKey.length >= 6 && remoteKey != _sharedSecret) {
+      _sharedSecret = remoteKey;
+      await _persistState();
+      notifyListeners();
+    }
   }
 
   /// Pontosan ugyanazt a kisbetűs 64 karakteres HMAC-SHA256 hex értéket számolja,
@@ -295,23 +322,18 @@ class BossPresenceService extends ChangeNotifier {
         );
       }
 
-      // Ha egészen közel (< 300 m) vagyunk a kaptárhoz, megpróbáljuk a közvetlen helyi kézfogást is!
-      if (bestDist <= 300.0) {
-        unawaited(tryLocalServerHandshake());
-      }
+      // Automatikus BLE pásztázás kikapcsolva; csak riasztás vagy kézi kézfogás indítja.
     }
   }
 
   void _startBleAutoWatchLoop() {
     _bleScanTimer?.cancel();
-    if (!_autoResponderEnabled || !_isForeground) return;
-    // 4.5 másodpercenként gyors, alacsony fogyasztású BLE pásztázás, hogy az ESP32
-    // 5.5 mp-es előriasztási ablakát garantáltan elkapja zsebben is!
-    _bleScanTimer = Timer.periodic(const Duration(milliseconds: 4500), (_) {
-      if (_autoResponderEnabled && _isForeground && !_isBleBusy) {
-        unawaited(_tryBleChallengeHandshake(durationMinutes: 45, quiet: true));
-      }
-    });
+    _bleScanTimer = null;
+  }
+
+  /// Riasztási eseménynél egyetlen célzott helyi kézfogási kísérlet indítása.
+  Future<bool> triggerAlarmHandshake({int durationMinutes = 45}) async {
+    return tryLocalServerHandshake(durationMinutes: durationMinutes);
   }
 
   /// Helyi (0% mobilnetes) kézfogás megkísérlése: először BLE-n, majd helyi Wi-Fi AP-n (`192.168.4.1`).

@@ -114,7 +114,8 @@ Future<void> showQueenReplacementFlowDialog({
     '${DateTime.now().year - 4} (Sárga)',
   ];
 
-  await showDialog(
+  try {
+    await showDialog(
     context: context,
     barrierDismissible: true,
     builder: (dialogCtx) {
@@ -1413,6 +1414,15 @@ Future<void> showQueenReplacementFlowDialog({
       );
     },
   );
+  } finally {
+    Future<void>.delayed(const Duration(milliseconds: 300), () {
+      idController.dispose();
+      motherBreederController.dispose();
+      motherSeriesController.dispose();
+      fatherBreederController.dispose();
+      fatherSeriesController.dispose();
+    });
+  }
 }
 
 /// 2. Zárolt Kaptár (LAKAT: Ne nyúlj hozzá!) figyelmeztető párbeszédpanel

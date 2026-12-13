@@ -145,13 +145,21 @@ void processIncomingJson(const String& payload, const String& protocol, const St
         if (st) st->knownBleKeyVer = reportedKv;
     }
 
-    // Ha egy kaptármonitor piszkáláskor helyben meghallotta a Főni / Segítő BLE-jelét (0xBEE5)
+    // Ha egy kaptármonitor piszkáláskor helyben meghallotta a fix BLE kulcsot vagy a 0xBEE5 Főni/Segítő jelet ("semmi gond")
+    String motionStatus = doc["status"] | "";
     if (doc["boss_tag"].is<const char*>()) {
         String who = doc["boss_tag"].as<String>();
         if (who.length() > 0) {
             activateBossMaintenanceMode(1800, "monitor_ble:" + who);
-            addLogEntry(protocol, deviceMac, "Főni/Segítő helyi BLE azonosítva a kaptárnál: " + who);
+            addLogEntry(protocol, deviceMac, "Semmi gond – jogosult BLE jelenlét a kaptárnál: " + who);
         }
+    } else if (motionStatus == "ok_authorized" || commType == "motion_ok") {
+        activateBossMaintenanceMode(1800, "monitor_ble:static_key");
+        addLogEntry(protocol, deviceMac, "Semmi gond – jogosult mozgás (fix BLE kulcs egyezés).");
+    }
+
+    if (commType == "motion_ok") {
+        return;
     }
 
     // Ha egy korábban ellopott / AirTag módba kapcsolt monitor visszatért
@@ -237,6 +245,10 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
     ackDoc["server_rssi"] = rssi;
     ackDoc["boss_present"] = isBossMaintenanceActive();
     ackDoc["kv"] = getAuthorizedBleKeysVersion();
+    String staticBleKey = getBossSecret();
+    if (staticBleKey.length() >= 6) {
+        ackDoc["static_ble_key"] = staticBleKey;
+    }
 
     RadioNodeState* nodeSt = findNodeInRamCache(String(macStr));
     uint32_t nodeKv = nodeSt ? nodeSt->knownBleKeyVer : 0;
@@ -395,6 +407,10 @@ bool sendLoraAck(const String& targetMac, int rssi) {
     ackDoc["server_rssi"] = rssi;
     ackDoc["boss_present"] = isBossMaintenanceActive();
     ackDoc["kv"] = getAuthorizedBleKeysVersion();
+    String staticBleKey = getBossSecret();
+    if (staticBleKey.length() >= 6) {
+        ackDoc["static_ble_key"] = staticBleKey;
+    }
 
     RadioNodeState* loraNodeSt = findNodeInRamCache(targetMac);
     uint32_t loraNodeKv = loraNodeSt ? loraNodeSt->knownBleKeyVer : 0;

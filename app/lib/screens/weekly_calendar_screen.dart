@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:latlong2/latlong.dart';
 
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
-import '../services/hive_tasks_calendar.dart';
 
 class WeeklyCalendarScreen extends StatefulWidget {
   final HiveRepository repository;

@@ -9,6 +9,7 @@
 #include "ble_comm.h"
 #include "connections.h"
 #include <Preferences.h>
+#include <ArduinoJson.h>
 
 String gSupabaseUrl = "nlpfnnkinesxgxfxndnx.supabase.co";
 String gSupabaseKey = "";
@@ -330,6 +331,82 @@ bool syncAuthorizedBleKeysFromSupabase() {
     return applyAuthorizedBleKeysJsonPayload(bodyResp);
 }
 
+bool syncStaticBleKeyFromSupabase() {
+    if (!gData.active || gSupabaseUrl.length() == 0 || gSupabaseKey.length() == 0) {
+        return false;
+    }
+
+    String baseUrl = "https://" + gSupabaseUrl;
+    String path = "/rest/v1/apiary_presence?device_id=eq.STATIC_BLE_KEY&select=owner_label&limit=1";
+
+    modemDrain(20);
+    modemSerial.println("AT+SHDISC");
+    modemReadUntilFinal(800);
+
+    modemSerial.println("AT+CSSLCFG=\"sslversion\",1,4");
+    modemReadUntilFinal(600);
+    modemSerial.println("AT+CSSLCFG=\"authmode\",1,0");
+    modemReadUntilFinal(600);
+
+    modemSerial.println("AT+SHCONF=\"URL\",\"" + baseUrl + "\"");
+    modemReadUntilFinal(1000);
+    modemSerial.println("AT+SHCONF=\"BODYLEN\",512");
+    modemReadUntilFinal(600);
+    modemSerial.println("AT+SHCONF=\"HEADERLEN\",500");
+    modemReadUntilFinal(600);
+    modemSerial.println("AT+SHCONF=\"SSLPAR\",1");
+    modemReadUntilFinal(600);
+
+    modemSerial.println("AT+SHCONN");
+    String rConn = modemReadUntilFinal(5000);
+    if (rConn.indexOf("OK") < 0) {
+        modemSerial.println("AT+SHDISC");
+        return false;
+    }
+
+    modemSerial.println("AT+SHCHEAD");
+    modemReadUntilFinal(400);
+    modemSerial.println("AT+SHAHEAD=\"apikey\",\"" + gSupabaseKey + "\"");
+    modemReadUntilFinal(400);
+    modemSerial.println("AT+SHAHEAD=\"Authorization\",\"Bearer " + gSupabaseKey + "\"");
+    modemReadUntilFinal(400);
+
+    // HTTP GET (1)
+    modemSerial.println("AT+SHREQ=\"" + path + "\",1");
+    String actionResp = modemReadUntilFinal(6000);
+    if (actionResp.indexOf(",200,") < 0) {
+        modemSerial.println("AT+SHDISC");
+        return false;
+    }
+
+    modemSerial.println("AT+SHREAD=0,512");
+    String bodyResp = modemReadUntilFinal(2500);
+    modemSerial.println("AT+SHDISC");
+    modemReadUntilFinal(800);
+
+    int jsonStart = bodyResp.indexOf('[');
+    int jsonEnd = bodyResp.lastIndexOf(']');
+    if (jsonStart < 0 || jsonEnd <= jsonStart) {
+        return false;
+    }
+
+    String jsonPayload = bodyResp.substring(jsonStart, jsonEnd + 1);
+    JsonDocument doc;
+    if (deserializeJson(doc, jsonPayload) == DeserializationError::Ok &&
+        doc.is<JsonArray>() && doc.size() > 0) {
+        String remoteKey = doc[0]["owner_label"] | "";
+        remoteKey.trim();
+        if (remoteKey.length() >= 6) {
+            if (remoteKey != getBossSecret()) {
+                saveBossSecret(remoteKey);
+                diagAdd("[SUPABASE] Friss fix BLE kulcs szinkronizálva a monitorokhoz.");
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 void supabaseSyncLoop() {
     static bool sInitialKeysSynced = false;
     static unsigned long sLastUploadedNodeSeen[MAX_RADIO_NODES] = {0};
@@ -337,14 +414,16 @@ void supabaseSyncLoop() {
 
     if (!sInitialKeysSynced) {
         sInitialKeysSynced = true;
+        syncStaticBleKeyFromSupabase();
         syncAuthorizedBleKeysFromSupabase();
     }
 
     if (millis() - gLastSupabaseSync < 300000UL) return; 
     gLastSupabaseSync = millis();
 
-    // Szokásos jelentéskor lerántjuk a friss jogosult telefonos BLE-kulcsokat is a Supabase-ből,
+    // Szokásos jelentéskor lerántjuk a kézzel frissíthető fix BLE kulcsot és a kulcslistát a Supabase-ből,
     // hogy a következő monitor-jelentéseknél (comm_ack) minden kaptármonitor megkapja!
+    syncStaticBleKeyFromSupabase();
     syncAuthorizedBleKeysFromSupabase();
 
     // KIZÁRÓLAG a ténylegesen bejelentkezett, valós kaptármonitorok friss méréseit küldjük fel

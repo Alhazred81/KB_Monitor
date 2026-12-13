@@ -9,9 +9,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../hive_model.dart';
 import '../services/boss_presence_service.dart';
-import '../services/hive_notifications.dart';
 import '../services/hive_repository.dart';
-import '../services/hive_tasks_calendar.dart';
 import '../services/location_compass_service.dart';
 import '../services/ntfy_service.dart';
 import '../widgets/alert_dialogs.dart';
@@ -44,17 +42,17 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
   final LocationCompassService _locationCompass = LocationCompassService();
   final MapController _mapController = MapController();
 
-  final MobileScannerController _cameraController = MobileScannerController(
-    detectionSpeed: DetectionSpeed.normal,
-    facing: CameraFacing.back,
-    torchEnabled: false,
-  );
+  MobileScannerController? _cameraController;
 
   bool _isScanning = false;
+  bool _isDetailSheetOpen = false;
   bool _isNfcScanning = false;
   bool _hasGpsFix = false;
   bool _isAdvancedMode = false;
   bool _isSatelliteView = false;
+  bool _followCompassHeading = false;
+  double _mapRotationDeg = 0.0;
+  bool _compassCalibrationBannerDismissed = false;
   bool _isShowingEmergencyDialog = false;
   double _currentZoom = 18.5;
 
@@ -67,6 +65,8 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
   late Animation<Color?> _nfcColorAnim;
   late AnimationController _redFlashController;
   late Animation<double> _redFlashOpacityAnim;
+  late AnimationController _gentlePulseController;
+  late Animation<double> _gentlePulseAnim;
 
   double? _currentHeading;
   double? _compassAccuracy;
@@ -89,7 +89,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     _nfcAnimController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 600),
-    )..repeat(reverse: true);
+    );
 
     _nfcColorAnim = ColorTween(
       begin: Colors.amberAccent,
@@ -99,19 +99,96 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     _redFlashController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 500),
-    )..repeat(reverse: true);
+    );
 
     _redFlashOpacityAnim = Tween<double>(begin: 0.2, end: 1.0).animate(
       CurvedAnimation(parent: _redFlashController, curve: Curves.easeInOut),
     );
+
+    _gentlePulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 650),
+    );
+
+    _gentlePulseAnim = Tween<double>(begin: 0.15, end: 0.92).animate(
+      CurvedAnimation(parent: _gentlePulseController, curve: Curves.easeInOut),
+    );
+  }
+
+  void _syncController(AnimationController ctrl, bool shouldRun) {
+    if (shouldRun) {
+      if (!ctrl.isAnimating) {
+        ctrl.repeat(reverse: true);
+      }
+    } else if (ctrl.isAnimating) {
+      ctrl.stop();
+      ctrl.value = 0.0;
+    }
+  }
+
+  void _startScanning() {
+    _cameraController ??= MobileScannerController(
+      detectionSpeed: DetectionSpeed.normal,
+      facing: CameraFacing.back,
+      torchEnabled: false,
+    );
+    if (!_isScanning) {
+      setState(() => _isScanning = true);
+    }
+  }
+
+  void _stopScanning() {
+    final MobileScannerController? ctrl = _cameraController;
+    _cameraController = null;
+    if (_isScanning) {
+      setState(() => _isScanning = false);
+    }
+    if (ctrl != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        ctrl.dispose();
+      });
+    }
+  }
+
+  void _applyMapRotation(double degrees) {
+    final double normalized = ((degrees % 360.0) + 360.0) % 360.0;
+    final double signedDeg = normalized > 180.0 ? normalized - 360.0 : normalized;
+    _mapRotationDeg = signedDeg;
+    try {
+      _mapController.rotate(signedDeg);
+    } catch (_) {
+      // MapController még nem csatlakozott a widget fához
+    }
+  }
+
+  void _toggleMapOrientation() {
+    final bool nextFollow = !_followCompassHeading;
+    setState(() {
+      _followCompassHeading = nextFollow;
+      if (nextFollow && LocationCompassService.isAccuracyPoor(_compassAccuracy)) {
+        _compassCalibrationBannerDismissed = false;
+      }
+    });
+    if (nextFollow) {
+      _applyMapRotation(-(_currentHeading ?? 0.0));
+    } else {
+      _applyMapRotation(0.0);
+    }
   }
 
   void _initSensors() {
     _locationCompass.initCompass((heading, accuracy) {
       if (mounted) {
+        final bool poorNow = LocationCompassService.isAccuracyPoor(accuracy);
         setState(() {
           _currentHeading = heading;
           _compassAccuracy = accuracy;
+          if (!poorNow) {
+            _compassCalibrationBannerDismissed = false;
+          }
+          if (_followCompassHeading && heading != null) {
+            _applyMapRotation(-heading);
+          }
         });
       }
     });
@@ -275,6 +352,8 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
   }
 
   void _showHiveDetails(HiveData hive) {
+    _isDetailSheetOpen = true;
+    _syncController(_redFlashController, true);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -306,7 +385,262 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
           );
         },
       ),
+    ).whenComplete(() {
+      _isDetailSheetOpen = false;
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _showTankCalibrationDialog({required bool isSyrupTank}) async {
+    final emptyCtrl = TextEditingController(
+      text: (isSyrupTank
+              ? _repository.syrupTankCalibEmptyMm
+              : _repository.watererCalibEmptyMm)
+          .toStringAsFixed(0),
     );
+    final fullCtrl = TextEditingController(
+      text: (isSyrupTank
+              ? _repository.syrupTankCalibFullMm
+              : _repository.watererCalibFullMm)
+          .toStringAsFixed(0),
+    );
+    final capCtrl = TextEditingController(
+      text: (isSyrupTank
+              ? _repository.syrupTankCapacityLiters
+              : _repository.watererCapacityLiters)
+          .toStringAsFixed(0),
+    );
+    final rawCtrl = TextEditingController(
+      text: (isSyrupTank
+              ? _repository.syrupTankRawDistanceMm
+              : _repository.watererRawDistanceMm)
+          .toStringAsFixed(0),
+    );
+
+    final Color accent = isSyrupTank
+        ? Colors.amberAccent
+        : Colors.lightBlueAccent;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final double? emptyMm = double.tryParse(emptyCtrl.text.trim());
+            final double? fullMm = double.tryParse(fullCtrl.text.trim());
+            final double? rawMm = double.tryParse(rawCtrl.text.trim());
+            final bool validRange =
+                emptyMm != null && fullMm != null && emptyMm > fullMm + 5.0;
+
+            double? previewPct;
+            if (validRange && rawMm != null) {
+              previewPct =
+                  (((emptyMm - rawMm) / (emptyMm - fullMm)) * 100.0).clamp(
+                    0.0,
+                    100.0,
+                  );
+            }
+
+            return AlertDialog(
+              backgroundColor: const Color(0xFF0F172A),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: accent, width: 1.5),
+              ),
+              title: Text(
+                isSyrupTank
+                    ? 'Sziruptartály kalibrálása'
+                    : 'Víztartály / itató kalibrálása',
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Add meg az ultrahangos szintérzékelő távolságait (mm). Az üres érték mindig nagyobb, mint a teli.',
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: emptyCtrl,
+                      keyboardType: TextInputType.number,
+                      style: const TextStyle(color: Colors.white),
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Üres tartály távolság (0%, mm)',
+                        labelStyle: TextStyle(color: Colors.white70),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: fullCtrl,
+                      keyboardType: TextInputType.number,
+                      style: const TextStyle(color: Colors.white),
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Teli tartály távolság (100%, mm)',
+                        labelStyle: TextStyle(color: Colors.white70),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: capCtrl,
+                      keyboardType: TextInputType.number,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: const InputDecoration(
+                        labelText: 'Tartály űrtartalma (liter)',
+                        labelStyle: TextStyle(color: Colors.white70),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: rawCtrl,
+                      keyboardType: TextInputType.number,
+                      style: const TextStyle(color: Colors.white),
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Aktuális mért távolság (mm, opcionális)',
+                        labelStyle: TextStyle(color: Colors.white70),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.orangeAccent,
+                              side: const BorderSide(color: Colors.orangeAccent),
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                            ),
+                            onPressed: () {
+                              if (rawCtrl.text.trim().isNotEmpty) {
+                                emptyCtrl.text = rawCtrl.text.trim();
+                                setDialogState(() {});
+                              }
+                            },
+                            child: const Text(
+                              'Mért = Üres (0%)',
+                              style: TextStyle(fontSize: 11),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.tealAccent,
+                              side: const BorderSide(color: Colors.tealAccent),
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                            ),
+                            onPressed: () {
+                              if (rawCtrl.text.trim().isNotEmpty) {
+                                fullCtrl.text = rawCtrl.text.trim();
+                                setDialogState(() {});
+                              }
+                            },
+                            child: const Text(
+                              'Mért = Teli (100%)',
+                              style: TextStyle(fontSize: 11),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (!validRange)
+                      const Text(
+                        'Az üres távolságnak legalább 5 mm-rel nagyobbnak kell lennie a teli értéknél.',
+                        style: TextStyle(
+                          color: Colors.redAccent,
+                          fontSize: 11.5,
+                        ),
+                      )
+                    else if (previewPct != null)
+                      Text(
+                        'Számított töltöttség: ${previewPct.toStringAsFixed(0)}%',
+                        style: TextStyle(
+                          color: accent,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Mégse'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: accent,
+                    foregroundColor: Colors.black,
+                  ),
+                  onPressed: !validRange
+                      ? null
+                      : () {
+                          final double? capL = double.tryParse(
+                            capCtrl.text.trim(),
+                          );
+                          if (isSyrupTank) {
+                            _repository.updateSyrupTankCalibration(
+                              emptyMm: emptyMm,
+                              fullMm: fullMm,
+                              capacityLiters: capL,
+                              measuredRawMm: rawMm,
+                            );
+                          } else {
+                            _repository.updateWatererCalibration(
+                              emptyMm: emptyMm,
+                              fullMm: fullMm,
+                              capacityLiters: capL,
+                              measuredRawMm: rawMm,
+                            );
+                          }
+                          Navigator.pop(ctx);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  isSyrupTank
+                                      ? 'Sziruptartály kalibráció elmentve.'
+                                      : 'Víztartály kalibráció elmentve.',
+                                ),
+                                backgroundColor: Colors.teal.shade700,
+                              ),
+                            );
+                          }
+                        },
+                  child: const Text(
+                    'Mentés',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    Future<void>.delayed(const Duration(milliseconds: 300), () {
+      emptyCtrl.dispose();
+      fullCtrl.dispose();
+      capCtrl.dispose();
+      rawCtrl.dispose();
+    });
   }
 
   void _showSyrupPumpSheet() {
@@ -364,11 +698,28 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                   ),
                   const SizedBox(height: 6),
                   Text(
+                    'Kalibráció: üres ${_repository.syrupTankCalibEmptyMm.toStringAsFixed(0)} mm • teli ${_repository.syrupTankCalibFullMm.toStringAsFixed(0)} mm • ${_repository.syrupTankCapacityLiters.toStringAsFixed(0)} L',
+                    style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
                     'Állapot: ${pump.lastOperationStatus}',
                     style: const TextStyle(color: Colors.white60, fontSize: 12),
                   ),
+                  const SizedBox(height: 14),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.amberAccent,
+                      side: const BorderSide(color: Colors.amberAccent),
+                      minimumSize: const Size(double.infinity, 44),
+                    ),
+                    onPressed: () =>
+                        _showTankCalibrationDialog(isSyrupTank: true),
+                    icon: const Icon(Icons.straighten),
+                    label: const Text('Sziruptartály kalibrálása'),
+                  ),
                   if (pump.isPumpInterlocked || pump.status == 'blinking_red') ...[
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 10),
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.redAccent,
@@ -445,6 +796,11 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                     'Vízszint: ${w.waterLevel.toStringAsFixed(0)}% • Vízhőmérséklet: ${w.waterTemp.toStringAsFixed(1)} °C',
                     style: const TextStyle(color: Colors.white70, fontSize: 13),
                   ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Kalibráció: üres ${_repository.watererCalibEmptyMm.toStringAsFixed(0)} mm • teli ${_repository.watererCalibFullMm.toStringAsFixed(0)} mm • ${_repository.watererCapacityLiters.toStringAsFixed(0)} L',
+                    style: const TextStyle(color: Colors.white54, fontSize: 11.5),
+                  ),
                   if (w.emergencyStopReason != null &&
                       w.emergencyStopReason!.isNotEmpty) ...[
                     const SizedBox(height: 6),
@@ -457,8 +813,20 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                       ),
                     ),
                   ],
+                  const SizedBox(height: 14),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.lightBlueAccent,
+                      side: const BorderSide(color: Colors.lightBlueAccent),
+                      minimumSize: const Size(double.infinity, 44),
+                    ),
+                    onPressed: () =>
+                        _showTankCalibrationDialog(isSyrupTank: false),
+                    icon: const Icon(Icons.straighten),
+                    label: const Text('Víztartály kalibrálása'),
+                  ),
                   if (w.isInterlocked || w.waterTemp <= 1.0) ...[
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 10),
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.teal,
@@ -542,17 +910,17 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
 
     final found = _repository.findElementByCode(clean);
     if (found is HiveData) {
-      setState(() => _isScanning = false);
+      _stopScanning();
       _focusOnHive(found);
       return;
     }
     if (found is Map && found['hive'] is HiveData) {
-      setState(() => _isScanning = false);
+      _stopScanning();
       _focusOnHive(found['hive'] as HiveData);
       return;
     }
 
-    setState(() => _isScanning = false);
+    _stopScanning();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Ismeretlen kód: $clean'),
@@ -562,8 +930,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
   }
 
   bool get _isCompassRedFlashing {
-    if (_compassAccuracy == null) return false;
-    return _compassAccuracy! > 45.0;
+    return LocationCompassService.isAccuracyPoor(_compassAccuracy);
   }
 
   Color get _compassColor {
@@ -668,8 +1035,9 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     NtfyService.instance.removeListener(_onNtfyAlertChanged);
     _nfcAnimController.dispose();
     _redFlashController.dispose();
+    _gentlePulseController.dispose();
     _locationCompass.dispose();
-    _cameraController.dispose();
+    _cameraController?.dispose();
     super.dispose();
   }
 
@@ -679,6 +1047,57 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     final LatLng initialCenter = hives.isNotEmpty
         ? hives.first.location
         : _locationCompass.currentPosition;
+
+    final Map<String, ({String? taskUrgency, bool hasAnyPendingTask, bool shouldPulseRed, String feederStatus})>
+        markerStates = {};
+    bool anyHivePulses = false;
+    bool anyBlinkingRedFeeder = false;
+
+    for (final h in hives) {
+      final tasks = _repository.getOpenTasksOverviewForHive(h);
+      String? worstUrgency;
+      int worstRank = 0;
+      bool hasAnyPendingTask = false;
+      for (final t in tasks) {
+        if (t.diffDays <= 0) {
+          hasAnyPendingTask = true;
+          if (t.type != 'feeder_refill') {
+            final rank = HiveTasksCalendarExtension.urgencySeverityRank(
+              t.urgencyCode,
+            );
+            if (rank > worstRank) {
+              worstRank = rank;
+              worstUrgency = t.urgencyCode;
+            }
+          }
+        }
+      }
+      final bool shouldPulseRed =
+          hasAnyPendingTask ||
+          _repository.hasActivePollenTrapForHive(h) ||
+          _repository.hasActiveEscapement(h);
+      final bool showActiveFeeder = h.hasFeeder && h.feedingMode != 'off';
+      final String feederStatus = showActiveFeeder
+          ? _effectiveFeederMarkerStatus(h)
+          : 'green';
+      if (shouldPulseRed) anyHivePulses = true;
+      if (showActiveFeeder && feederStatus == 'blinking_red') {
+        anyBlinkingRedFeeder = true;
+      }
+      markerStates[h.id] = (
+        taskUrgency: worstUrgency,
+        hasAnyPendingTask: hasAnyPendingTask,
+        shouldPulseRed: shouldPulseRed,
+        feederStatus: feederStatus,
+      );
+    }
+
+    _syncController(_nfcAnimController, _isNfcScanning);
+    _syncController(
+      _redFlashController,
+      _isDetailSheetOpen || _isCompassRedFlashing || anyBlinkingRedFeeder,
+    );
+    _syncController(_gentlePulseController, anyHivePulses);
 
     return Scaffold(
       backgroundColor: const Color(0xFF1E293B),
@@ -696,6 +1115,11 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                   if (hasGesture && (pos.zoom - _currentZoom).abs() > 0.05) {
                     _currentZoom = pos.zoom;
                   }
+                  if (hasGesture &&
+                      !_followCompassHeading &&
+                      (pos.rotation - _mapRotationDeg).abs() > 0.5) {
+                    _mapRotationDeg = pos.rotation;
+                  }
                 },
               ),
               children: [
@@ -712,15 +1136,24 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                         point: h.location,
                         width: 82,
                         height: 86,
+                        rotate: true,
                         child: GestureDetector(
                           onTap: () => _onHiveMarkerTapped(h),
-                          child: _buildHiveMapMarker(h),
+                          child: _buildHiveMapMarker(
+                            h,
+                            taskUrgency: markerStates[h.id]?.taskUrgency,
+                            shouldPulseRed:
+                                markerStates[h.id]?.shouldPulseRed ?? false,
+                            feederStatus:
+                                markerStates[h.id]?.feederStatus ?? 'green',
+                          ),
                         ),
                       ),
                     Marker(
                       point: _repository.syrupPump.location,
                       width: 64,
                       height: 64,
+                      rotate: true,
                       child: GestureDetector(
                         onTap: _showSyrupPumpSheet,
                         child: Center(
@@ -735,6 +1168,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                       point: _repository.waterer.location,
                       width: 60,
                       height: 60,
+                      rotate: true,
                       child: GestureDetector(
                         onTap: _showWatererSheet,
                         child: Center(
@@ -749,6 +1183,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                       point: _repository.weatherStation.location,
                       width: 56,
                       height: 56,
+                      rotate: true,
                       child: GestureDetector(
                         onTap: _showWeatherStationSheet,
                         child: Container(
@@ -844,12 +1279,15 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                   ),
                   const SizedBox(width: 8),
                   _buildTopDarkIconButton(
-                    icon: _isSatelliteView ? Icons.map : Icons.navigation,
-                    tooltip: _isSatelliteView
-                        ? 'Utcai térkép nézet'
-                        : 'Műhold nézet',
-                    onTap: () =>
-                        setState(() => _isSatelliteView = !_isSatelliteView),
+                    icon: Icons.navigation,
+                    iconColor: _followCompassHeading
+                        ? const Color(0xFFFACC15)
+                        : Colors.white70,
+                    isActive: _followCompassHeading,
+                    tooltip: _followCompassHeading
+                        ? 'Telefon irányába néz (koppints az északi irányhoz)'
+                        : 'Északi irány (koppints a telefon irányához)',
+                    onTap: _toggleMapOrientation,
                   ),
                 ],
               ),
@@ -871,6 +1309,15 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                     icon: Icons.zoom_out,
                     tooltip: 'Kicsinyítés',
                     onTap: () => _zoomBy(-0.75),
+                  ),
+                  const SizedBox(height: 10),
+                  _buildSideMapButton(
+                    icon: _isSatelliteView ? Icons.map : Icons.layers,
+                    tooltip: _isSatelliteView
+                        ? 'Utcai térkép nézet'
+                        : 'Műhold nézet',
+                    onTap: () =>
+                        setState(() => _isSatelliteView = !_isSatelliteView),
                   ),
                   const SizedBox(height: 10),
                   _buildSideMapButton(
@@ -909,6 +1356,82 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
               ),
             ),
 
+            if (!_isAdvancedMode &&
+                _isCompassRedFlashing &&
+                !_compassCalibrationBannerDismissed)
+              Positioned(
+                top: 76,
+                left: 12,
+                right: 74,
+                child: Material(
+                  color: const Color(0xE6450A0A),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: const BorderSide(color: Colors.redAccent, width: 1.8),
+                  ),
+                  elevation: 6,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: [
+                        FadeTransition(
+                          opacity: _redFlashOpacityAnim,
+                          child: const Icon(
+                            Icons.screen_rotation_alt,
+                            color: Colors.amberAccent,
+                            size: 24,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Pontatlan az iránytű',
+                                style: TextStyle(
+                                  color: Colors.amberAccent,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Mozgasd a telefont fekvő 8-as alakban a kalibráláshoz!',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 32,
+                            minHeight: 32,
+                          ),
+                          icon: const Icon(
+                            Icons.close,
+                            color: Colors.white70,
+                            size: 18,
+                          ),
+                          tooltip: 'Elrejtés',
+                          onPressed: () => setState(
+                            () => _compassCalibrationBannerDismissed = true,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
             if (_isAdvancedMode)
               TopGpsBar(
                 hasGpsFix: _hasGpsFix,
@@ -923,17 +1446,17 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
             ScannerControls(
               isNfcScanning: _isNfcScanning,
               nfcColorAnim: _nfcColorAnim,
-              onCameraPressed: () => setState(() => _isScanning = true),
+              onCameraPressed: _startScanning,
               onNfcPressed: () => setState(() => _isNfcScanning = true),
               onNfcStop: () => setState(() => _isNfcScanning = false),
             ),
 
-            if (_isScanning)
+            if (_isScanning && _cameraController != null)
               Positioned.fill(
                 child: ScannerOverlay(
-                  cameraController: _cameraController,
+                  cameraController: _cameraController!,
                   onDetect: _handleScannedCode,
-                  onClose: () => setState(() => _isScanning = false),
+                  onClose: _stopScanning,
                 ),
               ),
           ],
@@ -942,10 +1465,66 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     );
   }
 
-  Widget _buildHiveMapMarker(HiveData h) {
+  String _effectiveFeederMarkerStatus(HiveData h) {
+    final st = h.feederStatus.trim().toLowerCase();
+    if (st == 'blinking_red' || st == 'red') return st;
+    if (h.feederLevelPercent <= 5.0) return 'red';
+    if (st == 'orange' || h.feederLevelPercent < 20.0) return 'orange';
+    if (st == 'yellow' || h.feederLevelPercent < 50.0) return 'yellow';
+    return 'green';
+  }
+
+  Widget _buildHiveMapMarker(
+    HiveData h, {
+    required String? taskUrgency,
+    required bool shouldPulseRed,
+    required String feederStatus,
+  }) {
     final Color fill = _hiveCardColor(h);
     final double headingRad =
-        ((h.entranceHeading ?? 180.0) - 90.0) * math.pi / 180.0;
+        (((h.entranceHeading ?? 180.0) + _mapRotationDeg) - 90.0) *
+        math.pi /
+        180.0;
+    final bool isCriticalHive =
+        h.isQuarantined || h.status == 'red' || h.status == 'flashing_red';
+    final bool isCriticalTask =
+        taskUrgency == 'red' || taskUrgency == 'flashing_red';
+    final bool showAlertBadge = isCriticalHive || taskUrgency != null;
+    final bool showActiveFeeder = h.hasFeeder && h.feedingMode != 'off';
+    final bool isFeederCritical =
+        feederStatus == 'red' || feederStatus == 'blinking_red';
+
+    Widget buildFeederBadge() {
+      final Color borderColor = isFeederCritical
+          ? Colors.redAccent
+          : getSyrupStatusColor(feederStatus);
+      final Widget badge = Container(
+        width: 24,
+        height: 24,
+        decoration: BoxDecoration(
+          color: isFeederCritical
+              ? const Color(0xFF450A0A)
+              : const Color(0xFF1E293B),
+          borderRadius: BorderRadius.circular(7),
+          border: Border.all(color: borderColor, width: 1.8),
+          boxShadow: const [
+            BoxShadow(
+              color: Colors.black54,
+              blurRadius: 4,
+              offset: Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Center(
+          child: CandyIcon(size: 15, status: feederStatus),
+        ),
+      );
+
+      if (feederStatus == 'blinking_red') {
+        return FadeTransition(opacity: _redFlashOpacityAnim, child: badge);
+      }
+      return badge;
+    }
 
     return SizedBox(
       width: 82,
@@ -954,26 +1533,57 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
         clipBehavior: Clip.none,
         alignment: Alignment.center,
         children: [
-          Container(
-            width: 52,
-            height: 52,
-            decoration: BoxDecoration(
-              color: fill,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: h.isLocked ? Colors.amberAccent : Colors.white,
-                width: h.isLocked ? 3.0 : 2.5,
-              ),
-              boxShadow: const [
-                BoxShadow(
-                  color: Colors.black45,
-                  blurRadius: 6,
-                  offset: Offset(0, 3),
+          () {
+
+            Widget buildCardWithColor(Color cardColor, Color borderColor) {
+              return Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: cardColor,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: borderColor,
+                    width: h.isLocked ? 3.0 : 2.5,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black45,
+                      blurRadius: 6,
+                      offset: Offset(0, 3),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            child: Center(child: _buildHiveFunctionIcon(h)),
-          ),
+                child: Center(child: _buildHiveFunctionIcon(h)),
+              );
+            }
+
+            if (!shouldPulseRed) {
+              return buildCardWithColor(
+                fill,
+                h.isLocked ? Colors.amberAccent : Colors.white,
+              );
+            }
+
+            const Color pulseRedFill = Color(0xFFEF4444);
+            const Color pulseRedBorder = Color(0xFFFCA5A5);
+
+            return AnimatedBuilder(
+              animation: _gentlePulseAnim,
+              builder: (context, _) {
+                final double t = _gentlePulseAnim.value;
+                final Color blendedFill =
+                    Color.lerp(fill, pulseRedFill, t) ?? fill;
+                final Color blendedBorder = Color.lerp(
+                      h.isLocked ? Colors.amberAccent : Colors.white,
+                      pulseRedBorder,
+                      t,
+                    ) ??
+                    pulseRedBorder;
+                return buildCardWithColor(blendedFill, blendedBorder);
+              },
+            );
+          }(),
           if (h.isLocked || h.queenReplacementState == 'introduced_cage')
             Positioned(
               top: 6,
@@ -1021,16 +1631,25 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                 ),
               ),
             ),
-          if (h.isQuarantined || h.status == 'red' || h.status == 'flashing_red')
+          if (showAlertBadge)
             Positioned(
               top: 6,
               right: 6,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFB91C1C),
+                  color: (isCriticalHive || isCriticalTask)
+                      ? const Color(0xFFB91C1C)
+                      : const Color(0xFFEA580C),
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: Colors.white, width: 1.4),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black54,
+                      blurRadius: 4,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
                 ),
                 child: const Text(
                   '!',
@@ -1041,6 +1660,41 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                   ),
                 ),
               ),
+            ),
+          if (_repository.hasActiveEscapement(h))
+            Positioned(
+              top: 6,
+              left: 6,
+              child: Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF450A0A),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: Colors.redAccent,
+                    width: 1.6,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black54,
+                      blurRadius: 4,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: const Icon(
+                  Icons.filter_alt,
+                  size: 14,
+                  color: Colors.redAccent,
+                ),
+              ),
+            ),
+          if (showActiveFeeder)
+            Positioned(
+              bottom: 14,
+              left: 6,
+              child: buildFeederBadge(),
             ),
           if (h.hasExtraBoxes)
             Positioned(
@@ -1088,10 +1742,17 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     required IconData icon,
     required String tooltip,
     required VoidCallback onTap,
+    Color iconColor = Colors.white70,
+    bool isActive = false,
   }) {
     return Material(
       color: const Color(0xFF1E293B).withAlpha(230),
-      borderRadius: BorderRadius.circular(14),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: isActive
+            ? const BorderSide(color: Color(0xFFFACC15), width: 1.8)
+            : BorderSide.none,
+      ),
       elevation: 4,
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
@@ -1101,7 +1762,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
           child: SizedBox(
             width: 50,
             height: 50,
-            child: Icon(icon, color: Colors.white70, size: 24),
+            child: Icon(icon, color: iconColor, size: 24),
           ),
         ),
       ),

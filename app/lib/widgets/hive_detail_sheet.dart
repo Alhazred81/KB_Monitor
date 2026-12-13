@@ -4,9 +4,7 @@ import 'package:flutter/material.dart';
 import '../hive_model.dart';
 import '../screens/brood_box_control_screen.dart';
 import '../screens/varroa_counter_screen.dart';
-import '../services/hive_notifications.dart';
 import '../services/hive_repository.dart';
-import '../services/hive_tasks_calendar.dart';
 import 'candy_icon.dart';
 import 'help_bubble.dart';
 import 'hive_tower_icon.dart';
@@ -29,7 +27,8 @@ class HiveDetailSheet extends StatefulWidget {
   State<HiveDetailSheet> createState() => _HiveDetailSheetState();
 }
 
-class _HiveDetailSheetState extends State<HiveDetailSheet> {
+class _HiveDetailSheetState extends State<HiveDetailSheet>
+    with SingleTickerProviderStateMixin {
   static final Stream<int> _sharedOneSecondTicker = Stream<int>.periodic(
     const Duration(seconds: 1),
     (i) => i,
@@ -49,22 +48,33 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
   bool get _feederExpanded => _isFeederExpanded ?? false;
   bool get _towerExpanded => _isTowerExpanded ?? false;
 
-  @override
-  void initState() {
-    super.initState();
-    HiveRepository.instance.addListener(_onRepositoryChanged);
+  late final AnimationController _softPulseController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 650),
+  );
+
+  late final Animation<double> _softPulseAnim = Tween<double>(
+    begin: 0.22,
+    end: 0.90,
+  ).animate(
+    CurvedAnimation(parent: _softPulseController, curve: Curves.easeInOut),
+  );
+
+  void _syncSoftPulseAnimation(bool shouldPulse) {
+    if (shouldPulse) {
+      if (!_softPulseController.isAnimating) {
+        _softPulseController.repeat(reverse: true);
+      }
+    } else if (_softPulseController.isAnimating) {
+      _softPulseController.stop();
+      _softPulseController.value = 0.0;
+    }
   }
 
   @override
   void dispose() {
-    HiveRepository.instance.removeListener(_onRepositoryChanged);
+    _softPulseController.dispose();
     super.dispose();
-  }
-
-  void _onRepositoryChanged() {
-    if (mounted) {
-      setState(() {});
-    }
   }
 
   void _showFinishEscapementConfirmation(
@@ -427,6 +437,9 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
       builder: (context, _) {
         repository.resolveLiveHive(widget.hive);
         sortHiveBoxes(widget.hive.boxes);
+        _syncSoftPulseAnimation(
+          _towerExpanded && repository.hasActivePollenTrapForHive(widget.hive),
+        );
         final displayedBoxes = widget.hive.boxes.reversed.toList();
         final int escapementIndex = widget.hive.boxes.indexWhere(
           (b) =>
@@ -629,6 +642,26 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                                   ),
                                                 ),
                                               ],
+                                            ),
+                                          ),
+                                        if (repository.hasActiveEscapement(widget.hive))
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: Colors.red.withAlpha(45),
+                                              borderRadius: BorderRadius.circular(6),
+                                              border: Border.all(
+                                                color: Colors.redAccent,
+                                                width: 1.3,
+                                              ),
+                                            ),
+                                            child: const Icon(
+                                              Icons.filter_alt,
+                                              size: 15,
+                                              color: Colors.redAccent,
                                             ),
                                           ),
                                         if (widget.hive.hasExtraBoxes)
@@ -1183,6 +1216,8 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                   (displayName == 'Szöktető' ||
                                       box.type == 'escapement' ||
                                       box.type == '13');
+                              final bool isPropolisGrid =
+                                  isPropolisGridBox(box);
 
                               final bool canBeEscaped = (box.isFrameBox &&
                                   !isBottomBroodBox &&
@@ -1482,9 +1517,12 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                       );
                                     });
                                     ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
+                                      SnackBar(
                                         content: Text(
-                                          'Virágporgyűjtés kikapcsolva',
+                                          !repository.hasActivePollenTrapForHive(widget.hive) &&
+                                                  widget.hive.familyFunction.trim().toLowerCase().contains('méz')
+                                              ? 'Virágporgyűjtés kikapcsolva – család visszaállt mézgyűjtésre'
+                                              : 'Virágporgyűjtés kikapcsolva',
                                         ),
                                         backgroundColor: Colors.teal,
                                       ),
@@ -1499,17 +1537,24 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                     child: InkWell(
                                       borderRadius: BorderRadius.circular(12),
                                       onTap: () => togglePollen(!box.isActive),
-                                      child: Container(
+                                      child: box.isActive
+                                          ? FadeTransition(
+                                              opacity: _softPulseAnim,
+                                              child: Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 14,
                                           vertical: 10,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: const Color(0xFF1E293B),
+                                          color: box.isActive
+                                              ? const Color(0xFF450A0A)
+                                              : const Color(0xFF1E293B),
                                           borderRadius: BorderRadius.circular(12),
                                           border: Border.all(
-                                            color: boxBorderColor,
-                                            width: box.isActive ? 2.0 : 1.5,
+                                            color: box.isActive
+                                                ? Colors.redAccent
+                                                : boxBorderColor,
+                                            width: box.isActive ? 2.2 : 1.5,
                                           ),
                                         ),
                                         child: Row(
@@ -1545,9 +1590,9 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                             ),
                                             Switch(
                                               value: box.isActive,
-                                              activeThumbColor: Colors.orange,
+                                              activeThumbColor: Colors.redAccent,
                                               activeTrackColor:
-                                                  Colors.orange.withAlpha(120),
+                                                  Colors.redAccent.withAlpha(140),
                                               onChanged: widget.hive.isQuarantined
                                                   ? null
                                                   : togglePollen,
@@ -1555,6 +1600,62 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                           ],
                                         ),
                                       ),
+                                    )
+                                          : Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 14,
+                                                vertical: 10,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFF1E293B),
+                                                borderRadius: BorderRadius.circular(12),
+                                                border: Border.all(
+                                                  color: boxBorderColor,
+                                                  width: 1.5,
+                                                ),
+                                              ),
+                                              child: Row(
+                                                children: [
+                                                  Icon(
+                                                    Icons.filter_vintage,
+                                                    color: boxBorderColor,
+                                                    size: 22,
+                                                  ),
+                                                  const SizedBox(width: 10),
+                                                  Expanded(
+                                                    child: FittedBox(
+                                                      fit: BoxFit.scaleDown,
+                                                      alignment: Alignment.centerLeft,
+                                                      child: Row(
+                                                        children: [
+                                                          const Text(
+                                                            'Pollengyűjtő',
+                                                            style: TextStyle(
+                                                              color: Colors.white,
+                                                              fontWeight: FontWeight.bold,
+                                                              fontSize: 14,
+                                                            ),
+                                                          ),
+                                                          const SizedBox(width: 6),
+                                                          BoxInfoButton(box: box),
+                                                          const SizedBox(width: 4),
+                                                          BoxHelpButton(box: box),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  Switch(
+                                                    value: box.isActive,
+                                                    activeThumbColor: Colors.orange,
+                                                    activeTrackColor:
+                                                        Colors.orange.withAlpha(120),
+                                                    onChanged: widget.hive.isQuarantined
+                                                        ? null
+                                                        : togglePollen,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
                                     ),
                                   ),
                                 );
@@ -2007,6 +2108,57 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                                       ),
                                                     ),
                                                   ),
+                                                ],
+                                                if ((isPropolisGrid || isFeeder) &&
+                                                    !widget.hive.isQuarantined) ...[
+                                                  Material(
+                                                    color: Colors.red.withAlpha(32),
+                                                    borderRadius: BorderRadius.circular(10),
+                                                    child: InkWell(
+                                                      borderRadius: BorderRadius.circular(10),
+                                                      onTap: () {
+                                                        repository
+                                                            .removeBoxFromHive(
+                                                              widget.hive,
+                                                              box,
+                                                            );
+                                                        setState(() {});
+                                                        ScaffoldMessenger.of(
+                                                          context,
+                                                        ).showSnackBar(
+                                                          SnackBar(
+                                                            content: Text(
+                                                              isFeeder
+                                                                  ? 'Tetőetető eltávolítva a kaptárból.'
+                                                                  : !widget.hive.hasPropolisGrid &&
+          widget.hive.familyFunction.trim().toLowerCase().contains('méz')
+      ? 'Propoliszháló eltávolítva, a család visszaállt méztermelőre.'
+      : 'Propoliszháló eltávolítva a kaptárból.',
+                                                            ),
+                                                            backgroundColor:
+                                                                Colors.orange,
+                                                          ),
+                                                        );
+                                                      },
+                                                      child: Tooltip(
+                                                        message: isFeeder
+                                                            ? 'Tetőetető eltávolítása'
+                                                            : 'Propoliszháló eltávolítása',
+                                                        child: const SizedBox(
+                                                          width: 44,
+                                                          height: 44,
+                                                          child: Center(
+                                                            child: Icon(
+                                                              Icons.delete_rounded,
+                                                              color: Colors.redAccent,
+                                                              size: 24,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 6),
                                                 ],
                                                 const Icon(
                                                   Icons.open_in_full,
@@ -5442,7 +5594,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                           hive,
                                           maxLiters,
                                         );
-                                    setState(() {});
+                                    if (mounted) setState(() {});
                                   },
                             icon: const Icon(Icons.play_arrow, size: 18),
                             label: const Text(
@@ -5472,7 +5624,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet> {
                                   maxLiters,
                                   simulateTimeout: true,
                                 );
-                            setState(() {});
+                            if (mounted) setState(() {});
                           },
                           icon: const Icon(Icons.bug_report, size: 16),
                           label: const Text(

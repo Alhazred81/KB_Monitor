@@ -12,7 +12,6 @@ import 'package:latlong2/latlong.dart';
 import '../hive_model.dart';
 import 'auth_service.dart';
 import 'hive_notifications.dart';
-import 'hive_tasks_calendar.dart';
 import 'ntfy_service.dart';
 import 'treatment_adviser.dart';
 import 'workflow_engine.dart';
@@ -125,6 +124,50 @@ class HiveRepository extends ChangeNotifier {
   List<Map<String, dynamic>>? _honeyContainers;
   List<Map<String, dynamic>> get honeyContainers =>
       _honeyContainers ??= <Map<String, dynamic>>[];
+
+  static const List<String> defaultHoneyTypes = [
+    'Akácméz',
+    'Repceméz',
+    'Hársméz',
+    'Napraforgóméz',
+    'Vegyes virágméz',
+    'Selyemfűméz (Vaddohány)',
+    'Erdei méz (Édesharmat)',
+    'Szelídgesztenyeméz',
+    'Vadszederméz',
+    'Málnaméz',
+    'Facéliaméz (Mézontófű)',
+    'Gyümölcsfavirág-méz',
+    'Fűzméz',
+    'Pitypangméz (Gyermekláncfű)',
+    'Galagonyaméz',
+    'Medvehagymaméz',
+    'Gyalogakác-méz (Ámorakác)',
+    'Bálványfaméz',
+    'Aranyvesszőméz (Szolidágó)',
+    'Hajdinaméz',
+    'Korianderméz',
+    'Édesköményméz',
+    'Levendulaméz',
+    'Zsályaméz',
+    'Kakukkfűméz',
+    'Mentaméz',
+    'Somkóróméz',
+    'Fehérhereméz',
+    'Lucernaméz',
+    'Mustárméz',
+    'Olajretekméz',
+    'Fenyőméz',
+    'Tölgy-édesharmatméz',
+  ];
+
+  List<String>? _honeyTypes;
+  List<String> get honeyTypes {
+    if (_honeyTypes == null || _honeyTypes!.isEmpty) {
+      _honeyTypes = List<String>.from(defaultHoneyTypes);
+    }
+    return _honeyTypes!;
+  }
 
   List<HistoryLogEntry>? _historyLogs;
   List<HistoryLogEntry> get historyLogs =>
@@ -539,6 +582,12 @@ class HiveRepository extends ChangeNotifier {
           jsonEncode(honeyContainers),
         );
       }
+      if (_honeyTypes != null && _honeyTypes!.isNotEmpty) {
+        await prefs.setString(
+          'local_honey_types',
+          jsonEncode(_honeyTypes),
+        );
+      }
       await prefs.setString(
         'local_history_logs',
         jsonEncode(historyLogs.take(500).map((e) => e.toJson()).toList()),
@@ -567,6 +616,14 @@ class HiveRepository extends ChangeNotifier {
           'pump_interlocked': _syrupPump.isPumpInterlocked,
           'pump_reason': _syrupPump.emergencyStopReason,
           'pump_status': _syrupPump.status,
+          'pump_calib_empty_mm': _syrupTankCalibEmptyMm,
+          'pump_calib_full_mm': _syrupTankCalibFullMm,
+          'pump_raw_distance_mm': _syrupTankRawDistanceMm,
+          'pump_capacity_liters': _syrupTankCapacityLiters,
+          'waterer_calib_empty_mm': _watererCalibEmptyMm,
+          'waterer_calib_full_mm': _watererCalibFullMm,
+          'waterer_raw_distance_mm': _watererRawDistanceMm,
+          'waterer_capacity_liters': _watererCapacityLiters,
         }),
       );
     } catch (e) {
@@ -628,6 +685,18 @@ class HiveRepository extends ChangeNotifier {
           ..addAll(
             hcDecoded.whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
           );
+      }
+
+      final String? htStr = prefs.getString('local_honey_types');
+      if (htStr != null && htStr.isNotEmpty) {
+        final List<dynamic> htDecoded = jsonDecode(htStr);
+        final parsed = htDecoded
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        if (parsed.isNotEmpty) {
+          _honeyTypes = parsed;
+        }
       }
 
       final String? histStr = prefs.getString('local_history_logs');
@@ -705,6 +774,30 @@ class HiveRepository extends ChangeNotifier {
           }
           if (d['pump_status'] is String) {
             _syrupPump.status = d['pump_status'] as String;
+          }
+          if (d['pump_calib_empty_mm'] is num) {
+            _syrupTankCalibEmptyMm = (d['pump_calib_empty_mm'] as num).toDouble();
+          }
+          if (d['pump_calib_full_mm'] is num) {
+            _syrupTankCalibFullMm = (d['pump_calib_full_mm'] as num).toDouble();
+          }
+          if (d['pump_raw_distance_mm'] is num) {
+            _syrupTankRawDistanceMm = (d['pump_raw_distance_mm'] as num).toDouble();
+          }
+          if (d['pump_capacity_liters'] is num) {
+            _syrupTankCapacityLiters = (d['pump_capacity_liters'] as num).toDouble();
+          }
+          if (d['waterer_calib_empty_mm'] is num) {
+            _watererCalibEmptyMm = (d['waterer_calib_empty_mm'] as num).toDouble();
+          }
+          if (d['waterer_calib_full_mm'] is num) {
+            _watererCalibFullMm = (d['waterer_calib_full_mm'] as num).toDouble();
+          }
+          if (d['waterer_raw_distance_mm'] is num) {
+            _watererRawDistanceMm = (d['waterer_raw_distance_mm'] as num).toDouble();
+          }
+          if (d['waterer_capacity_liters'] is num) {
+            _watererCapacityLiters = (d['waterer_capacity_liters'] as num).toDouble();
           }
         }
       }
@@ -959,6 +1052,7 @@ class HiveRepository extends ChangeNotifier {
                   .toList();
             }
             hive.name = sanitizeHiveDisplayName(hive.name);
+            _deduplicateQueenExcluders(hive.boxes);
             sortHiveBoxes(hive.boxes);
             if (!hive.hasFeeder) {
               hive.feedingMode = 'off';
@@ -1424,6 +1518,69 @@ class HiveRepository extends ChangeNotifier {
   List<ScheduledTask> get scheduledTasks => _scheduledTasks;
 
   StationData get weatherStation => _weatherStation;
+
+  bool hasActiveEscapement(HiveData targetHive) {
+    final HiveData hive = _canonicalHive(targetHive);
+    return hive.boxes.any(
+      (b) =>
+          b.type == 'escapement' ||
+          b.name.toLowerCase().contains('szöktet') ||
+          b.name.toLowerCase().contains('szoktet'),
+    );
+  }
+
+  bool hasActivePollenTrapForHive(HiveData targetHive) {
+    final HiveData hive = _canonicalHive(targetHive);
+    return hive.boxes.any(
+      (b) =>
+          b.isActive &&
+          (b.type == 'pollen_trap' ||
+              b.name.toLowerCase().contains('pollen') ||
+              b.name.toLowerCase().contains('virágpor') ||
+              b.name.toLowerCase().contains('viragpor')),
+    );
+  }
+
+  bool isEscapementFlashingRed(HiveData targetHive, {DateTime? now}) {
+    final HiveData hive = _canonicalHive(targetHive);
+    final DateTime ref = now ?? DateTime.now();
+    for (final b in hive.boxes) {
+      if (b.type == 'escapement' ||
+          b.name.toLowerCase().contains('szöktet') ||
+          b.name.toLowerCase().contains('szoktet')) {
+        final DateTime startTime = b.statusUpdatedAt ?? ref;
+        final DateTime dueDate = computeNextMorningEscapementDueDate(
+          startTime,
+          latitude: hive.location.latitude,
+          longitude: hive.location.longitude,
+        );
+        if (!ref.isBefore(dueDate)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  double _syrupTankCalibEmptyMm = 950.0;
+  double _syrupTankCalibFullMm = 120.0;
+  double _syrupTankRawDistanceMm = 450.0;
+  double _syrupTankCapacityLiters = 100.0;
+
+  double _watererCalibEmptyMm = 600.0;
+  double _watererCalibFullMm = 80.0;
+  double _watererRawDistanceMm = 260.0;
+  double _watererCapacityLiters = 50.0;
+
+  double get syrupTankCalibEmptyMm => _syrupTankCalibEmptyMm;
+  double get syrupTankCalibFullMm => _syrupTankCalibFullMm;
+  double get syrupTankRawDistanceMm => _syrupTankRawDistanceMm;
+  double get syrupTankCapacityLiters => _syrupTankCapacityLiters;
+
+  double get watererCalibEmptyMm => _watererCalibEmptyMm;
+  double get watererCalibFullMm => _watererCalibFullMm;
+  double get watererRawDistanceMm => _watererRawDistanceMm;
+  double get watererCapacityLiters => _watererCapacityLiters;
+
   WatererData get waterer => _waterer;
   SyrupPumpData get syrupPump {
     if (_didPlacePumpNearHives != true && _hives.isNotEmpty) {
@@ -1843,6 +2000,34 @@ class HiveRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  void addHoneyType(String rawName, {String category = 'egyéb'}) {
+    final String clean = rawName.trim();
+    if (clean.isEmpty) return;
+    final List<String> list = honeyTypes;
+    final bool exists = list.any(
+      (t) => t.toLowerCase() == clean.toLowerCase(),
+    );
+    if (!exists) {
+      list.add(clean);
+    }
+
+    _postToSupabase('honey_types', {
+      'name': clean,
+      'category': category,
+      'sort_order': list.length * 10,
+      'is_active': true,
+    });
+
+    logHistoryEvent(
+      'PROCESSING_ROOM',
+      'torzsadat_uj_mezfajta',
+      'Új mézfajta felvéve az adatbázisba: $clean.',
+      metadata: {'name': clean, 'category': category},
+    );
+    saveHivesBoxesLocally();
+    notifyListeners();
+  }
+
   void upsertHoneyContainer(Map<String, dynamic> containerJson) {
     final String id = (containerJson['id'] ?? '').toString().trim();
     if (id.isEmpty) return;
@@ -1854,6 +2039,9 @@ class HiveRepository extends ChangeNotifier {
       'net_kg': containerJson['net_kg'],
       'max_capacity_kg': containerJson['max_capacity_kg'],
       'avg_moisture': containerJson['avg_moisture'],
+      'avg_sugar_brix': containerJson['avg_sugar_brix'],
+      'taste_rating': containerJson['taste_rating'],
+      'consistency_rating': containerJson['consistency_rating'],
       'batch_code': containerJson['batch_code'],
       'status': containerJson['status'],
       'updated_at': DateTime.now().toUtc().toIso8601String(),
@@ -2223,6 +2411,32 @@ class HiveRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _isQueenExcluderBox(BoxElement b) {
+    final String t = b.type.toLowerCase();
+    final String n = b.name.toLowerCase();
+    return t == 'queen_excluder' ||
+        n.contains('anyarács') ||
+        n.contains('anyaracs') ||
+        n.contains('excluder');
+  }
+
+  /// Kaptáranként maximum 1 db anyarács engedélyezett: a felesleges duplikátumokat eltávolítja.
+  List<BoxElement> _deduplicateQueenExcluders(List<BoxElement> boxes) {
+    bool seen = false;
+    final List<BoxElement> removed = [];
+    boxes.removeWhere((b) {
+      if (_isQueenExcluderBox(b)) {
+        if (seen) {
+          removed.add(b);
+          return true;
+        }
+        seen = true;
+      }
+      return false;
+    });
+    return removed;
+  }
+
   void addBoxToHive(HiveData targetHive, BoxElement box) {
     final HiveData hive = _canonicalHive(targetHive);
     if (!identical(hive, targetHive)) {
@@ -2249,6 +2463,7 @@ class HiveRepository extends ChangeNotifier {
         box.type == 'roof_feeder' ||
         box.name.toLowerCase().contains('etet');
     final isPropolis = isPropolisGridBox(box);
+    final isQueenExcluder = _isQueenExcluderBox(box);
 
     if (isRoof &&
         hive.boxes.any(
@@ -2287,6 +2502,9 @@ class HiveRepository extends ChangeNotifier {
       return;
     }
     if (isPropolis && hive.boxes.any(isPropolisGridBox)) {
+      return;
+    }
+    if (isQueenExcluder && hive.boxes.any(_isQueenExcluderBox)) {
       return;
     }
     if (!hive.canFitAdditionalBox(box)) {
@@ -2544,6 +2762,23 @@ class HiveRepository extends ChangeNotifier {
     if (!hive.hasQueenExcluder && hive.isDemaree) {
       hive.isDemaree = false;
     }
+    final bool removedPropolis = isPropolisGridBox(box);
+    if (removedPropolis &&
+        !hive.hasPropolisGrid &&
+        !hive.isQuarantined &&
+        !hive.isLocked &&
+        !hive.isQueenReplacementActive &&
+        !hive.isDemaree) {
+      final String curFn = hive.familyFunction.trim().toLowerCase();
+      final String curCat = normalizeHiveFamilyFunctionCategory(hive.familyFunction);
+      if (curCat == 'propolis' ||
+          curFn.contains('propolisz') ||
+          curFn.contains('virágpor') ||
+          curFn.contains('viragpor') ||
+          curFn.contains('pollen')) {
+        hive.familyFunction = 'méz';
+      }
+    }
     hive.applyPositionalBoxRoles();
 
     if (box.type == 'escapement' ||
@@ -2781,10 +3016,36 @@ class HiveRepository extends ChangeNotifier {
       'updated_at': box.updatedAt.toIso8601String(),
     };
 
+    final bool isPollenToggle = box.type == 'pollen_trap' ||
+        box.name.toLowerCase().contains('pollen') ||
+        box.name.toLowerCase().contains('virágpor') ||
+        box.name.toLowerCase().contains('viragpor');
+    bool switchedToHoney = false;
+    if (isPollenToggle &&
+        !newValue &&
+        !hasActivePollenTrapForHive(hive) &&
+        !hive.isQuarantined &&
+        !hive.isLocked &&
+        !hive.isQueenReplacementActive &&
+        !hive.isDemaree) {
+      final String curFn = hive.familyFunction.trim().toLowerCase();
+      final String curCat = normalizeHiveFamilyFunctionCategory(hive.familyFunction);
+      if (curCat == 'pollen' ||
+          curFn.contains('pollen') ||
+          curFn.contains('virágpor') ||
+          curFn.contains('viragpor')) {
+        hive.familyFunction = 'méz';
+        switchedToHoney = true;
+      }
+    }
+
     if (box.dbId != null) {
       _patchToSupabase('bodies', 'id=eq.${box.dbId}', patchPayload);
     } else {
       _syncHiveTowerToSupabase(hive);
+    }
+    if (switchedToHoney) {
+      _syncHiveStateToSupabase(hive);
     }
 
     logHistoryEvent(
@@ -3586,6 +3847,90 @@ class HiveRepository extends ChangeNotifier {
       );
     }
     saveHivesBoxesLocally();
+    notifyListeners();
+  }
+
+  double _computeTankPercentFromDistance({
+    required double rawMm,
+    required double emptyMm,
+    required double fullMm,
+  }) {
+    final double span = emptyMm - fullMm;
+    if (span <= 1.0) return 0.0;
+    return (((emptyMm - rawMm) / span) * 100.0).clamp(0.0, 100.0);
+  }
+
+  void updateSyrupTankCalibration({
+    required double emptyMm,
+    required double fullMm,
+    double? capacityLiters,
+    double? measuredRawMm,
+  }) {
+    if (emptyMm <= fullMm + 5.0) return;
+    _syrupTankCalibEmptyMm = emptyMm;
+    _syrupTankCalibFullMm = fullMm;
+    if (capacityLiters != null && capacityLiters > 0) {
+      _syrupTankCapacityLiters = capacityLiters;
+    }
+    if (measuredRawMm != null && measuredRawMm >= 0) {
+      _syrupTankRawDistanceMm = measuredRawMm;
+      _syrupPump.tankLevelPercent = _computeTankPercentFromDistance(
+        rawMm: measuredRawMm,
+        emptyMm: emptyMm,
+        fullMm: fullMm,
+      );
+    }
+    _syncPumpAndDevicesToSupabase();
+    logHistoryEvent(
+      _syrupPump.id,
+      'sziruptartaly_kalibracio',
+      'Sziruptartály kalibrálva: üres=${emptyMm.toStringAsFixed(0)} mm, teli=${fullMm.toStringAsFixed(0)} mm, űrtartalom=${_syrupTankCapacityLiters.toStringAsFixed(0)} L (szint: ${_syrupPump.tankLevelPercent.toStringAsFixed(0)}%).',
+      metadata: {
+        'calib_empty_mm': emptyMm,
+        'calib_full_mm': fullMm,
+        'capacity_liters': _syrupTankCapacityLiters,
+        'raw_distance_mm': _syrupTankRawDistanceMm,
+        'tank_level_percent': _syrupPump.tankLevelPercent,
+      },
+    );
+    saveHivesBoxesLocally(immediate: true);
+    notifyListeners();
+  }
+
+  void updateWatererCalibration({
+    required double emptyMm,
+    required double fullMm,
+    double? capacityLiters,
+    double? measuredRawMm,
+  }) {
+    if (emptyMm <= fullMm + 5.0) return;
+    _watererCalibEmptyMm = emptyMm;
+    _watererCalibFullMm = fullMm;
+    if (capacityLiters != null && capacityLiters > 0) {
+      _watererCapacityLiters = capacityLiters;
+    }
+    if (measuredRawMm != null && measuredRawMm >= 0) {
+      _watererRawDistanceMm = measuredRawMm;
+      _waterer.waterLevel = _computeTankPercentFromDistance(
+        rawMm: measuredRawMm,
+        emptyMm: emptyMm,
+        fullMm: fullMm,
+      );
+    }
+    _syncPumpAndDevicesToSupabase();
+    logHistoryEvent(
+      _waterer.id,
+      'viztartaly_kalibracio',
+      'Víztartály / itató kalibrálva: üres=${emptyMm.toStringAsFixed(0)} mm, teli=${fullMm.toStringAsFixed(0)} mm, űrtartalom=${_watererCapacityLiters.toStringAsFixed(0)} L (szint: ${_waterer.waterLevel.toStringAsFixed(0)}%).',
+      metadata: {
+        'calib_empty_mm': emptyMm,
+        'calib_full_mm': fullMm,
+        'capacity_liters': _watererCapacityLiters,
+        'raw_distance_mm': _watererRawDistanceMm,
+        'water_level_percent': _waterer.waterLevel,
+      },
+    );
+    saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -5504,6 +5849,16 @@ class HiveRepository extends ChangeNotifier {
           .timeout(const Duration(seconds: 5))
           .then<http.Response?>((r) => r, onError: (_) => null);
 
+      final Future<http.Response?> honeyTypesFuture = _httpClient
+          .get(
+            Uri.parse(
+              '$_supabaseUrl/rest/v1/honey_types?select=*&is_active=eq.true&order=sort_order.asc,name.asc',
+            ),
+            headers: _headers,
+          )
+          .timeout(const Duration(seconds: 5))
+          .then<http.Response?>((r) => r, onError: (_) => null);
+
       final Future<http.Response?> recentHistoryFuture = _httpClient
           .get(
             Uri.parse(
@@ -5725,6 +6080,28 @@ class HiveRepository extends ChangeNotifier {
           }
         } catch (e) {
           debugPrint('Kötegelt honey_containers lekérés hiba: $e');
+        }
+
+        try {
+          final http.Response? htRes = await honeyTypesFuture;
+          if (htRes != null && htRes.statusCode == 200) {
+            final List<dynamic> htList = jsonDecode(htRes.body);
+            final List<String> fetched = [];
+            for (final row in htList) {
+              if (row is Map) {
+                final String name = (row['name'] ?? '').toString().trim();
+                if (name.isNotEmpty &&
+                    !fetched.any((e) => e.toLowerCase() == name.toLowerCase())) {
+                  fetched.add(name);
+                }
+              }
+            }
+            if (fetched.isNotEmpty) {
+              _honeyTypes = fetched;
+            }
+          }
+        } catch (e) {
+          debugPrint('Kötegelt honey_types lekérés hiba: $e');
         }
 
         final Map<String, List<dynamic>> bodiesByMac = {};
@@ -6190,6 +6567,14 @@ class HiveRepository extends ChangeNotifier {
             (b) => b.type == 'brood_box' || b.type == 'nest',
           );
 
+          final removedDupExcluders = _deduplicateQueenExcluders(loadedBoxes);
+          for (final dup in removedDupExcluders) {
+            if (dup.dbId != null &&
+                _supabaseUrl.isNotEmpty &&
+                _supabaseAnonKey.isNotEmpty) {
+              _deleteFromSupabase('bodies', 'id=eq.${dup.dbId}');
+            }
+          }
           sortHiveBoxes(loadedBoxes);
 
           final bool hasFeederOnHive = loadedBoxes.any(
@@ -6921,6 +7306,72 @@ class HiveRepository extends ChangeNotifier {
       'valid_until': expiredIso,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
     });
+  }
+
+  /// Fix BLE kulcs mentése a Supabase `apiary_presence` táblába (`device_id = STATIC_BLE_KEY`),
+  /// hogy a szerver innen szinkronizálhassa és továbbíthassa a kaptármonitorok felé.
+  Future<bool> upsertStaticBleKeyToSupabase(String bleKey) async {
+    final cleanKey = bleKey.trim();
+    if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty || cleanKey.length < 6) {
+      return false;
+    }
+
+    final Map<String, dynamic> payload = {
+      'device_id': 'STATIC_BLE_KEY',
+      'owner_label': cleanKey,
+      'auth_source': 'static_ble_key',
+      'valid_until': '2099-12-31T23:59:59Z',
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    };
+
+    try {
+      final res = await _httpClient
+          .post(
+            Uri.parse(
+              '$_supabaseUrl/rest/v1/apiary_presence?on_conflict=device_id',
+            ),
+            headers: {
+              ..._headers,
+              'Prefer': 'resolution=merge-duplicates,return=minimal',
+            },
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return true;
+      }
+      debugPrint(
+        'STATIC_BLE_KEY upsert hiba (${res.statusCode}): ${res.body}',
+      );
+    } catch (e) {
+      debugPrint('STATIC_BLE_KEY upsert kivétel: $e');
+    }
+    return false;
+  }
+
+  /// Fix BLE kulcs lekérése a Supabase `apiary_presence` táblából.
+  Future<String?> fetchStaticBleKeyFromSupabase() async {
+    if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) return null;
+    try {
+      final res = await _httpClient
+          .get(
+            Uri.parse(
+              '$_supabaseUrl/rest/v1/apiary_presence?device_id=eq.STATIC_BLE_KEY&select=owner_label&limit=1',
+            ),
+            headers: _headers,
+          )
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+          final String key = (decoded.first['owner_label'] ?? '').toString().trim();
+          if (key.length >= 6) return key;
+        }
+      }
+    } catch (e) {
+      debugPrint('STATIC_BLE_KEY fetch hiba: $e');
+    }
+    return null;
   }
 
   int ingestDataMuleBundle(Map<String, dynamic> bundle) {

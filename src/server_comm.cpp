@@ -172,6 +172,16 @@ void onReceive(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
                     timeSynchronized = true;
                 }
 
+                // Ha a nyugta tartalmaz kézzel frissíthető fix BLE kulcsot, elmentjük NVS-be
+                if (ackDoc["static_ble_key"].is<const char*>()) {
+                    String newStaticKey = ackDoc["static_ble_key"].as<String>();
+                    newStaticKey.trim();
+                    if (newStaticKey.length() >= 6 && newStaticKey != getBossSecret()) {
+                        saveBossSecret(newStaticKey);
+                        Serial.println("[SYNC] Fix BLE kulcs frissítve a szervertől.");
+                    }
+                }
+
                 // Ha a nyugta tartalmaz új Főni/Segítő BLE-kulcsszeletet (kv/kp/kt/k), befogadjuk NVS-be
                 if (ackDoc["k"].is<JsonArray>()) {
                     ingestMonitorBleKeyChunkJson(ackStr);
@@ -201,6 +211,7 @@ void initServerComm() {
         sRtcStolenAirtagActive = true;
     }
     ensureBleKeyringLoaded();
+    ensureBossSecretLoaded();
 }
 
 // Gyors 13 csatornás élő-szerver keresés
@@ -374,6 +385,7 @@ bool sendTelemetry(
     }
     if (disarmBossTag.length() > 0) {
         doc["boss_tag"] = disarmBossTag;
+        doc["status"] = "ok_authorized";
     }
     if (stolenRecovered) {
         doc["stolen_recovered"] = true;
@@ -424,58 +436,119 @@ bool sendTelemetry(
     return gotAck;
 }
 
-// 1. LÉPÉS: Gyorsulásérzékelő (MPU6050) + hardveres mozgás-ébresztés ellenőrzése
-static bool checkAccelerometerMovementOrTilt(float* outTiltDeg, bool skipI2cIfTimerWake = false) {
+// 1. LÉPÉS: MPU6050 interrupt -> ~500 ms táp/kondi stabilizáció -> I2C drift- és széllökésszűrés
+static bool checkAccelerometerMovementOrTilt(float* outTiltDeg, bool skipI2cIfTimerWake = false, bool* outWasHwWake = nullptr) {
     if (outTiltDeg) *outTiltDeg = 0.0f;
 
     esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
     bool hwMotionWake = (cause == ESP_SLEEP_WAKEUP_EXT0 ||
                          cause == ESP_SLEEP_WAKEUP_EXT1 ||
                          cause == ESP_SLEEP_WAKEUP_GPIO);
+    if (outWasHwWake) *outWasHwWake = hwMotionWake;
 
     if (skipI2cIfTimerWake && !hwMotionWake && sRtcHasBaselineAccel) {
         return false;
     }
 
+    // Fokozatos ébredés: ~0,5 mp várakozás rádió/BLE nélkül, hogy a táp és a kondik beálljanak
+    if (hwMotionWake) {
+        delay(500);
+    }
+
     gMpu.enabled = true;
-    bool motIntBit = isKnockDetected();
-    mpu6050Poll();
+    (void)isKnockDetected(); // INT státusz regiszter kiolvasása / nyugtázása
 
-    bool vectorMoved = false;
-    float tiltDeg = 0.0f;
+    // Ha még nincs elmentett nyugalmi baseline, most felvesszük
+    if (!sRtcHasBaselineAccel) {
+        mpu6050Poll();
+        if (gMpu.lastReadOk) {
+            float mag = sqrtf(gMpu.accelX * gMpu.accelX +
+                              gMpu.accelY * gMpu.accelY +
+                              gMpu.accelZ * gMpu.accelZ);
+            if (mag > 0.5f && mag < 1.5f) {
+                sRtcBaseAx = gMpu.accelX;
+                sRtcBaseAy = gMpu.accelY;
+                sRtcBaseAz = gMpu.accelZ;
+                sRtcHasBaselineAccel = true;
+            }
+        }
+        return false;
+    }
 
-    if (gMpu.lastReadOk) {
-        float ax = gMpu.accelX;
-        float ay = gMpu.accelY;
-        float az = gMpu.accelZ;
-        float mag = sqrtf(ax * ax + ay * ay + az * az);
+    // Többmintás I2C ellenőrzés: egyszeri széllökés vagy lassú hőmérsékleti drift kiszűrése
+    constexpr int kSampleCount = 8;        // ~800 ms ablak (8 x 100 ms)
+    constexpr int kSampleDelayMs = 100;
+    constexpr int kMinHits = 4;            // Legalább 4/8 minta legyen küszöb felett
+    constexpr float kDeltaGThreshold = 0.14f;
+    constexpr float kTiltDegThreshold = 15.0f;
+    constexpr float kDriftAlpha = 0.08f;
 
-        if (!sRtcHasBaselineAccel && mag > 0.5f && mag < 1.5f) {
-            sRtcBaseAx = ax;
-            sRtcBaseAy = ay;
-            sRtcBaseAz = az;
-            sRtcHasBaselineAccel = true;
-        } else if (sRtcHasBaselineAccel && mag > 0.25f) {
-            float baseMag = sqrtf(sRtcBaseAx * sRtcBaseAx +
-                                  sRtcBaseAy * sRtcBaseAy +
-                                  sRtcBaseAz * sRtcBaseAz);
-            if (baseMag > 0.25f) {
+    int hits = 0;
+    int validReads = 0;
+    float sumAx = 0.0f, sumAy = 0.0f, sumAz = 0.0f;
+    float maxTiltDeg = 0.0f;
+
+    float baseMag = sqrtf(sRtcBaseAx * sRtcBaseAx +
+                          sRtcBaseAy * sRtcBaseAy +
+                          sRtcBaseAz * sRtcBaseAz);
+
+    int samplesToTake = hwMotionWake ? kSampleCount : 1;
+    for (int i = 0; i < samplesToTake; i++) {
+        mpu6050Poll();
+        if (gMpu.lastReadOk) {
+            float ax = gMpu.accelX;
+            float ay = gMpu.accelY;
+            float az = gMpu.accelZ;
+            float mag = sqrtf(ax * ax + ay * ay + az * az);
+
+            float dx = ax - sRtcBaseAx;
+            float dy = ay - sRtcBaseAy;
+            float dz = az - sRtcBaseAz;
+            float deltaG = sqrtf(dx * dx + dy * dy + dz * dz);
+
+            float sampleTilt = 0.0f;
+            if (mag > 0.25f && baseMag > 0.25f) {
                 float cosAngle = (ax * sRtcBaseAx + ay * sRtcBaseAy + az * sRtcBaseAz) / (mag * baseMag);
                 if (cosAngle > 1.0f) cosAngle = 1.0f;
                 if (cosAngle < -1.0f) cosAngle = -1.0f;
-                tiltDeg = acosf(cosAngle) * 57.2957795f;
+                sampleTilt = acosf(cosAngle) * 57.2957795f;
             }
-            if (tiltDeg >= 18.0f || fabsf(mag - 1.0f) >= 0.32f) {
-                vectorMoved = true;
+            if (sampleTilt > maxTiltDeg) maxTiltDeg = sampleTilt;
+
+            if (deltaG >= kDeltaGThreshold || sampleTilt >= kTiltDegThreshold || fabsf(mag - 1.0f) >= 0.30f) {
+                hits++;
             }
+
+            sumAx += ax;
+            sumAy += ay;
+            sumAz += az;
+            validReads++;
+        }
+        if (i + 1 < samplesToTake) {
+            delay(kSampleDelayMs);
         }
     }
 
-    if (hwMotionWake && tiltDeg < 20.0f) {
-        tiltDeg = 25.0f;
+    if (outTiltDeg) *outTiltDeg = maxTiltDeg;
+    if (validReads == 0) return false;
+
+    float avgAx = sumAx / validReads;
+    float avgAy = sumAy / validReads;
+    float avgAz = sumAz / validReads;
+
+    bool confirmedMotion = hwMotionWake ? (hits >= kMinHits) : (hits >= 1);
+    if (!confirmedMotion) {
+        // Lassú szenzordrift simítása a nyugalmi alapvonalba; BLE nem indul!
+        float avgMag = sqrtf(avgAx * avgAx + avgAy * avgAy + avgAz * avgAz);
+        if (avgMag > 0.5f && avgMag < 1.5f) {
+            sRtcBaseAx = sRtcBaseAx * (1.0f - kDriftAlpha) + avgAx * kDriftAlpha;
+            sRtcBaseAy = sRtcBaseAy * (1.0f - kDriftAlpha) + avgAy * kDriftAlpha;
+            sRtcBaseAz = sRtcBaseAz * (1.0f - kDriftAlpha) + avgAz * kDriftAlpha;
+        }
+        return false;
     }
-    if (outTiltDeg) *outTiltDeg = tiltDeg;
-    return hwMotionWake || motIntBit || vectorMoved;
+
+    return true;
 }
 
 // 2. LÉPÉS: Riasztás kiütésének ellenőrzése (Hall mágnes VAGY 0xBEE5 Főni/Segítő BLE telefon)
@@ -563,8 +636,16 @@ void runMonitorWakeCycle() {
     initServerComm();
 
     float tiltDeg = 0.0f;
+    bool wasHwMotionWake = false;
     bool skipI2c = sRtcStolenAirtagActive && ((sRtcStolenCycleCount % 4UL) != 0UL);
-    bool accelTriggered = checkAccelerometerMovementOrTilt(&tiltDeg, skipI2c);
+    bool accelTriggered = checkAccelerometerMovementOrTilt(&tiltDeg, skipI2c, &wasHwMotionWake);
+
+    // Ha MPU interrupt ébresztett, de az I2C-s szűrés széllökésnek/driftnek minősítette, vissza alvásba rádió nélkül!
+    if (wasHwMotionWake && !accelTriggered && !sRtcStolenAirtagActive && !sRtcPendingTiltWatchdog) {
+        Serial.println("[MPU-SZŰRŐ] Széllökés vagy drift kiszűrve -> BLE nem indult, vissza mélyalvásba.");
+        goToDeepSleepSeconds(sAckSleepSec);
+        return;
+    }
     if (!sRtcStolenAirtagActive || (sRtcStolenCycleCount % 8UL == 0UL)) {
         sRtcLastBattMv = readMonitorBatteryMv();
     }

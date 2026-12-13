@@ -24,6 +24,14 @@ class LocationCompassService {
   double? get heading => _heading;
   double? get accuracy => _accuracy;
 
+  /// Androidon és iOS-en egyaránt jelzi, ha az iránytű kalibrálása gyenge vagy érvénytelen.
+  static bool isAccuracyPoor(double? accuracy) {
+    if (accuracy == null || accuracy.isNaN) return false;
+    return accuracy < 0.0 || accuracy >= 35.0;
+  }
+
+  bool get isCompassAccuracyPoor => isAccuracyPoor(_accuracy);
+
   // GPS pozíció frissítése (párhuzamos hívások összevonásával)
   Future<LatLng?> updatePosition() {
     if (_pendingPositionFuture != null) {
@@ -116,7 +124,8 @@ class LocationCompassService {
         double diff = _heading == null ? 360.0 : (rawHeading - _heading!).abs();
         if (diff > 180.0) diff = 360.0 - diff;
 
-        if (diff >= 2.0) {
+        final bool accuracyChanged = event.accuracy != _accuracy;
+        if (diff >= 2.0 || accuracyChanged) {
           _lastCompassUpdate = now;
           _heading = rawHeading;
           _accuracy = event.accuracy;

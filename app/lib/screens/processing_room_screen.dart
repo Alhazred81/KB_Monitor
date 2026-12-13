@@ -13,6 +13,9 @@ class HoneyContainer {
   double currentNetWeightKg;
   double maxCapacityKg;
   double avgMoisture;
+  double avgSugarBrix;
+  String tasteRating;
+  String consistencyRating;
   String batchCode;
   String status;
 
@@ -28,6 +31,9 @@ class HoneyContainer {
     required this.currentNetWeightKg,
     required this.maxCapacityKg,
     required this.avgMoisture,
+    this.avgSugarBrix = 81.0,
+    this.tasteRating = '0',
+    this.consistencyRating = '0',
     required this.batchCode,
     this.status = 'Töltés alatt',
     this.isPlacedOnScale = false,
@@ -42,6 +48,9 @@ class HoneyContainer {
     'net_kg': currentNetWeightKg,
     'max_capacity_kg': maxCapacityKg,
     'avg_moisture': avgMoisture,
+    'avg_sugar_brix': avgSugarBrix,
+    'taste_rating': tasteRating,
+    'consistency_rating': consistencyRating,
     'batch_code': batchCode,
     'status': status,
   };
@@ -49,6 +58,10 @@ class HoneyContainer {
   factory HoneyContainer.fromJson(Map<String, dynamic> json) {
     final double tare = (json['tare_kg'] as num?)?.toDouble() ?? 1.1;
     final double net = (json['net_kg'] as num?)?.toDouble() ?? 0.0;
+    final double moisture = (json['avg_moisture'] as num?)?.toDouble() ?? 17.0;
+    final double defaultSugar = double.parse(
+      (100.0 - moisture).clamp(60.0, 90.0).toStringAsFixed(1),
+    );
     return HoneyContainer(
       id: (json['id'] ?? '').toString(),
       type: (json['container_type'] ?? '20L Vödör (28 kg)').toString(),
@@ -56,7 +69,11 @@ class HoneyContainer {
       tareWeightKg: tare,
       currentNetWeightKg: net,
       maxCapacityKg: (json['max_capacity_kg'] as num?)?.toDouble() ?? 28.0,
-      avgMoisture: (json['avg_moisture'] as num?)?.toDouble() ?? 17.0,
+      avgMoisture: moisture,
+      avgSugarBrix:
+          (json['avg_sugar_brix'] as num?)?.toDouble() ?? defaultSugar,
+      tasteRating: (json['taste_rating'] ?? '0').toString(),
+      consistencyRating: (json['consistency_rating'] ?? '0').toString(),
       batchCode: (json['batch_code'] ?? '').toString(),
       status: (json['status'] ?? 'Töltés alatt').toString(),
       isPlacedOnScale: false,
@@ -73,6 +90,9 @@ class ExtractionRecord {
   final double grossKg;
   final double tareKg;
   final double moisture;
+  final double sugarBrix;
+  final String tasteRating;
+  final String consistencyRating;
   final String cappingLook;
   final String consistency;
   final String tasteNotes;
@@ -86,6 +106,9 @@ class ExtractionRecord {
     required this.grossKg,
     required this.tareKg,
     required this.moisture,
+    this.sugarBrix = 81.0,
+    this.tasteRating = '0',
+    this.consistencyRating = '0',
     required this.cappingLook,
     required this.consistency,
     required this.tasteNotes,
@@ -143,24 +166,23 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
   final TextEditingController _moistureCtrl = TextEditingController(
     text: '17.2',
   );
+  final TextEditingController _sugarCtrl = TextEditingController(
+    text: '81.2',
+  );
   final TextEditingController _tasteCtrl = TextEditingController();
 
-  final String _selectedHoneyType = 'Akácméz';
+  static const List<String> _ratingScale = ['--', '-', '0', '+', '++'];
+
+  String _selectedHoneyType = 'Akácméz';
   final String _selectedCappingLook = 'Száraz (fehér, légbuborékos)';
   final double _cappingPercent = 90.0;
   final String _selectedConsistency = 'Sűrűn folyó';
   final String _selectedTasteProfile = 'Tiszta, fajtajelleges';
+  String _selectedTasteRating = '0';
+  String _selectedConsistencyRating = '0';
   String _selectedTargetContainerId = 'C_0000001';
 
-  final List<String> _honeyTypes = [
-    'Akácméz',
-    'Repceméz',
-    'Hársméz',
-    'Napraforgóméz',
-    'Vegyes virágméz',
-    'Selyemfűméz',
-    'Erdei méz (Édesharmat)',
-  ];
+  List<String> get _honeyTypes => widget.repository.honeyTypes;
 
   final List<String> _cappingOptions = [
     'Száraz (fehér, légbuborékos)',
@@ -245,6 +267,13 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
     _hydrateFromRepository();
+    widget.repository.addListener(_onRepositoryChanged);
+  }
+
+  void _onRepositoryChanged() {
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   void _hydrateFromRepository() {
@@ -277,6 +306,9 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
             grossKg: (meta['gross_kg'] as num?)?.toDouble() ?? 0.0,
             tareKg: (meta['tare_kg'] as num?)?.toDouble() ?? 0.0,
             moisture: (meta['moisture'] as num?)?.toDouble() ?? 17.0,
+            sugarBrix: (meta['sugar_brix'] as num?)?.toDouble() ?? 81.0,
+            tasteRating: (meta['taste_rating'] ?? '0').toString(),
+            consistencyRating: (meta['consistency_rating'] ?? '0').toString(),
             cappingLook: 'Naplózott pergetés',
             consistency: 'Normál',
             tasteNotes: '',
@@ -306,11 +338,13 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
 
   @override
   void dispose() {
+    widget.repository.removeListener(_onRepositoryChanged);
     _tabController.dispose();
     _boxCodeCtrl.dispose();
     _grossWeightCtrl.dispose();
     _tareWeightCtrl.dispose();
     _moistureCtrl.dispose();
+    _sugarCtrl.dispose();
     _tasteCtrl.dispose();
     _jarCountCtrl.dispose();
     _lotCtrl.dispose();
@@ -491,6 +525,8 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
         double.tryParse(_tareWeightCtrl.text.replaceAll(',', '.')) ?? 0.0;
     final double moisture =
         double.tryParse(_moistureCtrl.text.replaceAll(',', '.')) ?? 0.0;
+    final double sugarBrix =
+        double.tryParse(_sugarCtrl.text.replaceAll(',', '.')) ?? 0.0;
     final double net = (gross - tare).clamp(0.0, 999.0);
 
     if (net <= 0) return;
@@ -514,6 +550,9 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
       grossKg: gross,
       tareKg: tare,
       moisture: moisture,
+      sugarBrix: sugarBrix,
+      tasteRating: _selectedTasteRating,
+      consistencyRating: _selectedConsistencyRating,
       cappingLook: '$_selectedCappingLook (${_cappingPercent.round()}%)',
       consistency: _selectedConsistency,
       tasteNotes: _tasteCtrl.text.trim().isEmpty
@@ -525,7 +564,9 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     HiveRepository.instance.logHistoryEvent(
       extractedHive?.id ?? 'PROCESSING_ROOM',
       'pergetes',
-      'Mézpergetés rögzítve ($code): ${net.toStringAsFixed(1)} kg $_selectedHoneyType (${moisture.toStringAsFixed(1)}% víztartalom, tároló: $_selectedTargetContainerId).',
+      'Mézpergetés rögzítve ($code): ${net.toStringAsFixed(1)} kg $_selectedHoneyType '
+      '(Víz: ${moisture.toStringAsFixed(1)}%, Cukor: ${sugarBrix.toStringAsFixed(1)} °Brix, '
+      'Íz: $_selectedTasteRating, Állag: $_selectedConsistencyRating, tároló: $_selectedTargetContainerId).',
       metadata: {
         'box_code': code,
         'hive_name': record.hiveName,
@@ -534,6 +575,9 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
         'tare_kg': tare,
         'net_kg': net,
         'moisture': moisture,
+        'sugar_brix': sugarBrix,
+        'taste_rating': _selectedTasteRating,
+        'consistency_rating': _selectedConsistencyRating,
         'target_container_id': _selectedTargetContainerId,
       },
     );
@@ -547,13 +591,22 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
       if (containerIdx != -1) {
         final c = _containers[containerIdx];
         final totalOldMoisture = c.currentNetWeightKg * c.avgMoisture;
+        final totalOldSugar = c.currentNetWeightKg * c.avgSugarBrix;
         final newTotalWeight = c.currentNetWeightKg + net;
         if (newTotalWeight > 0) {
           c.avgMoisture = double.parse(
             ((totalOldMoisture + (net * moisture)) / newTotalWeight)
                 .toStringAsFixed(1),
           );
+          if (sugarBrix > 0) {
+            c.avgSugarBrix = double.parse(
+              ((totalOldSugar + (net * sugarBrix)) / newTotalWeight)
+                  .toStringAsFixed(1),
+            );
+          }
         }
+        c.tasteRating = _selectedTasteRating;
+        c.consistencyRating = _selectedConsistencyRating;
         c.currentNetWeightKg = double.parse(newTotalWeight.toStringAsFixed(1));
         c.honeyType = _selectedHoneyType;
         widget.repository.upsertHoneyContainer(c.toJson());
@@ -568,6 +621,106 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
       _boxCodeCtrl.clear();
       _tasteCtrl.clear();
     });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Pergetés és mézminősítés rögzítve (${net.toStringAsFixed(1)} kg • Víz: ${moisture.toStringAsFixed(1)}% • Cukor: ${sugarBrix.toStringAsFixed(1)} °Brix • Íz: $_selectedTasteRating • Állag: $_selectedConsistencyRating).',
+        ),
+        backgroundColor: Colors.green.shade700,
+      ),
+    );
+  }
+
+  Future<String?> _showAddHoneyTypeDialog() async {
+    final TextEditingController nameCtrl = TextEditingController();
+    String? addedName;
+    try {
+      addedName = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF141428),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Colors.amberAccent, width: 1.5),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.add_circle_outline, color: Colors.amberAccent),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Új mézfajta felvétele',
+                  style: TextStyle(
+                    color: Colors.amberAccent,
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: TextField(
+            controller: nameCtrl,
+            autofocus: true,
+            style: const TextStyle(color: Colors.white),
+            decoration: InputDecoration(
+              labelText: 'Mézfajta neve (pl. Vadszederméz)',
+              labelStyle: const TextStyle(color: Colors.amber, fontSize: 12),
+              filled: true,
+              fillColor: const Color(0xFF0F172A),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            onSubmitted: (val) {
+              final clean = val.trim();
+              if (clean.isNotEmpty) Navigator.pop(ctx, clean);
+            },
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text(
+                'Mégse',
+                style: TextStyle(color: Colors.white54),
+              ),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.amber,
+                foregroundColor: Colors.black,
+              ),
+              onPressed: () {
+                final clean = nameCtrl.text.trim();
+                if (clean.isEmpty) return;
+                Navigator.pop(ctx, clean);
+              },
+              icon: const Icon(Icons.save, size: 18),
+              label: const Text(
+                'Mentés',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 300), nameCtrl.dispose);
+    }
+
+    if (addedName != null && addedName.isNotEmpty) {
+      widget.repository.addHoneyType(addedName);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Új mézfajta mentve az adatbázisba: $addedName'),
+            backgroundColor: Colors.teal.shade700,
+          ),
+        );
+      }
+    }
+    return addedName;
   }
 
   void _showAddContainerDialog() {
@@ -581,7 +734,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     );
     final TextEditingController batchCtrl = TextEditingController(
       text:
-          'LOT-2026-${_selectedHoneyType.substring(0, 4).toUpperCase()}-0$nextNum',
+          'LOT-2026-${_selectedHoneyType.replaceAll(RegExp(r'\s+'), '').substring(0, _selectedHoneyType.replaceAll(RegExp(r'\s+'), '').length < 4 ? _selectedHoneyType.replaceAll(RegExp(r'\s+'), '').length : 4).toUpperCase()}-0$nextNum',
     );
     String containerType = '20L Vödör (28 kg)';
     String honeyType = _selectedHoneyType;
@@ -680,27 +833,68 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
                       },
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: honeyType,
-                      dropdownColor: const Color(0xFF0F172A),
-                      style: const TextStyle(color: Colors.white, fontSize: 13),
-                      decoration: InputDecoration(
-                        labelText: 'Méz fajtája',
-                        labelStyle: const TextStyle(color: Colors.tealAccent),
-                        filled: true,
-                        fillColor: const Color(0xFF0F172A),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            isExpanded: true,
+                            initialValue: _honeyTypes.contains(honeyType)
+                                ? honeyType
+                                : _honeyTypes.first,
+                            dropdownColor: const Color(0xFF0F172A),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                            ),
+                            decoration: InputDecoration(
+                              labelText: 'Méz fajtája',
+                              labelStyle: const TextStyle(
+                                color: Colors.tealAccent,
+                              ),
+                              filled: true,
+                              fillColor: const Color(0xFF0F172A),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            items: _honeyTypes
+                                .map(
+                                  (t) => DropdownMenuItem(
+                                    value: t,
+                                    child: Text(
+                                      t,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (val) {
+                              if (val != null) {
+                                setDialogState(() => honeyType = val);
+                              }
+                            },
+                          ),
                         ),
-                      ),
-                      items: _honeyTypes
-                          .map(
-                            (t) => DropdownMenuItem(value: t, child: Text(t)),
-                          )
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) setDialogState(() => honeyType = val);
-                      },
+                        const SizedBox(width: 6),
+                        IconButton(
+                          tooltip: 'Új mézfajta felvétele',
+                          style: IconButton.styleFrom(
+                            backgroundColor: const Color(0xFF0F172A),
+                            foregroundColor: Colors.amberAccent,
+                            side: const BorderSide(
+                              color: Colors.amberAccent,
+                              width: 1.2,
+                            ),
+                          ),
+                          onPressed: () async {
+                            final added = await _showAddHoneyTypeDialog();
+                            if (added != null && added.isNotEmpty) {
+                              setDialogState(() => honeyType = added);
+                            }
+                          },
+                          icon: const Icon(Icons.add),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 12),
                     Row(
@@ -895,6 +1089,387 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     );
   }
 
+
+  ({String label, Color color}) _moistureGrade(double moisture) {
+    if (moisture <= 0) {
+      return (label: 'Nincs megadva', color: Colors.white54);
+    }
+    if (moisture <= 17.5) {
+      return (label: 'Prémium (<=17.5%)', color: Colors.greenAccent);
+    }
+    if (moisture <= 18.5) {
+      return (label: 'Kiváló (17.6–18.5%)', color: Colors.tealAccent);
+    }
+    if (moisture <= 20.0) {
+      return (label: 'Határeset (18.6–20%)', color: Colors.amberAccent);
+    }
+    return (label: 'Túl magas (>20%)', color: Colors.redAccent);
+  }
+
+  ({String label, Color color}) _sugarGrade(double brix) {
+    if (brix <= 0) {
+      return (label: 'Nincs megadva', color: Colors.white54);
+    }
+    if (brix >= 81.0) {
+      return (label: 'Prémium (>=81 °Brix)', color: Colors.greenAccent);
+    }
+    if (brix >= 79.0) {
+      return (label: 'Megfelelő (79–80.9 °Brix)', color: Colors.tealAccent);
+    }
+    return (label: 'Alacsony (<79 °Brix)', color: Colors.amberAccent);
+  }
+
+  Color _ratingColor(String rating) {
+    switch (rating) {
+      case '--':
+        return Colors.redAccent;
+      case '-':
+        return Colors.orangeAccent;
+      case '+':
+        return Colors.tealAccent;
+      case '++':
+        return Colors.greenAccent;
+      case '0':
+      default:
+        return Colors.white70;
+    }
+  }
+
+  Widget _buildRatingScaleSelector({
+    required String title,
+    required IconData icon,
+    required String value,
+    required ValueChanged<String> onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, color: Colors.amberAccent, size: 16),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: _ratingColor(value).withAlpha(35),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: _ratingColor(value).withAlpha(140)),
+              ),
+              child: Text(
+                value,
+                style: TextStyle(
+                  color: _ratingColor(value),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                  fontFamily: 'monospace',
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: _ratingScale.map((opt) {
+            final bool selected = value == opt;
+            final Color c = _ratingColor(opt);
+            return Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => onChanged(opt),
+                  child: Container(
+                    height: 40,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? c.withAlpha(55)
+                          : const Color(0xFF0F172A),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: selected ? c : Colors.white24,
+                        width: selected ? 2.0 : 1.0,
+                      ),
+                    ),
+                    child: Text(
+                      opt,
+                      style: TextStyle(
+                        color: selected ? c : Colors.white70,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w900,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showContainerGradingDialog(HoneyContainer container) async {
+    final moistureCtrl = TextEditingController(
+      text: container.avgMoisture.toStringAsFixed(1),
+    );
+    final sugarCtrl = TextEditingController(
+      text: container.avgSugarBrix.toStringAsFixed(1),
+    );
+    String tasteRating = _ratingScale.contains(container.tasteRating)
+        ? container.tasteRating
+        : '0';
+    String consistencyRating =
+        _ratingScale.contains(container.consistencyRating)
+            ? container.consistencyRating
+            : '0';
+
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) {
+          return StatefulBuilder(
+            builder: (dialogCtx, setDialogState) {
+              final double mVal =
+                  double.tryParse(moistureCtrl.text.replaceAll(',', '.')) ??
+                      0.0;
+              final double sVal =
+                  double.tryParse(sugarCtrl.text.replaceAll(',', '.')) ?? 0.0;
+              final mGrade = _moistureGrade(mVal);
+              final sGrade = _sugarGrade(sVal);
+
+              return AlertDialog(
+                backgroundColor: const Color(0xFF141428),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: const BorderSide(color: Colors.amberAccent, width: 1.5),
+                ),
+                title: Row(
+                  children: [
+                    const Icon(Icons.grade, color: Colors.amberAccent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Mézminősítés – ${container.id}',
+                        style: const TextStyle(
+                          color: Colors.amberAccent,
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                content: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        '${container.honeyType} • LOT: ${container.batchCode}',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: moistureCtrl,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontFamily: 'monospace',
+                                fontWeight: FontWeight.bold,
+                              ),
+                              decoration: InputDecoration(
+                                labelText: 'Víztartalom (%)',
+                                labelStyle: const TextStyle(
+                                  color: Colors.tealAccent,
+                                  fontSize: 12,
+                                ),
+                                filled: true,
+                                fillColor: const Color(0xFF0F172A),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              onChanged: (_) => setDialogState(() {}),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: sugarCtrl,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontFamily: 'monospace',
+                                fontWeight: FontWeight.bold,
+                              ),
+                              decoration: InputDecoration(
+                                labelText: 'Cukor (°Brix)',
+                                labelStyle: const TextStyle(
+                                  color: Colors.amberAccent,
+                                  fontSize: 12,
+                                ),
+                                filled: true,
+                                fillColor: const Color(0xFF0F172A),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              onChanged: (_) => setDialogState(() {}),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              mGrade.label,
+                              style: TextStyle(
+                                color: mGrade.color,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              sGrade.label,
+                              style: TextStyle(
+                                color: sGrade.color,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      _buildRatingScaleSelector(
+                        title: 'Íz osztályozás',
+                        icon: Icons.restaurant,
+                        value: tasteRating,
+                        onChanged: (v) => setDialogState(() => tasteRating = v),
+                      ),
+                      const SizedBox(height: 12),
+                      _buildRatingScaleSelector(
+                        title: 'Állag osztályozás',
+                        icon: Icons.water_drop,
+                        value: consistencyRating,
+                        onChanged: (v) =>
+                            setDialogState(() => consistencyRating = v),
+                      ),
+                    ],
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text(
+                      'Mégse',
+                      style: TextStyle(color: Colors.white54),
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.amber,
+                      foregroundColor: Colors.black,
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        if (mVal > 0) {
+                          container.avgMoisture = double.parse(
+                            mVal.toStringAsFixed(1),
+                          );
+                        }
+                        if (sVal > 0) {
+                          container.avgSugarBrix = double.parse(
+                            sVal.toStringAsFixed(1),
+                          );
+                        }
+                        container.tasteRating = tasteRating;
+                        container.consistencyRating = consistencyRating;
+                      });
+                      widget.repository.upsertHoneyContainer(
+                        container.toJson(),
+                      );
+                      widget.repository.logHistoryEvent(
+                        'PROCESSING_ROOM',
+                        'mez_minosites',
+                        'Mézminősítés (${container.id} - ${container.honeyType}): '
+                        'Víz: ${container.avgMoisture.toStringAsFixed(1)}%, '
+                        'Cukor: ${container.avgSugarBrix.toStringAsFixed(1)} °Brix, '
+                        'Íz: $tasteRating, Állag: $consistencyRating.',
+                        metadata: {
+                          'container_id': container.id,
+                          'honey_type': container.honeyType,
+                          'batch_code': container.batchCode,
+                          'moisture': container.avgMoisture,
+                          'sugar_brix': container.avgSugarBrix,
+                          'taste_rating': tasteRating,
+                          'consistency_rating': consistencyRating,
+                        },
+                      );
+                      Navigator.pop(ctx);
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Minősítés elmentve (${container.id}): Víz ${container.avgMoisture}%, Cukor ${container.avgSugarBrix} °Brix, Íz $tasteRating, Állag $consistencyRating.',
+                            ),
+                            backgroundColor: Colors.teal.shade700,
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.save, size: 18),
+                    label: const Text(
+                      'Mentés',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 300), () {
+        moistureCtrl.dispose();
+        sugarCtrl.dispose();
+      });
+    }
+  }
+
   Widget _buildExtractionTab() {
     final double gross =
         double.tryParse(_grossWeightCtrl.text.replaceAll(',', '.')) ?? 0.0;
@@ -976,29 +1551,34 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.scale, color: Colors.amberAccent, size: 20),
-                      SizedBox(width: 8),
-                      Text(
-                        '1. Mérleg & Méztér Azonosítás',
-                        style: TextStyle(
-                          color: Colors.amberAccent,
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                        ),
+                  const Icon(Icons.scale, color: Colors.amberAccent, size: 20),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      '1. Mérleg & Méztér Azonosítás',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.amberAccent,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
                       ),
-                    ],
+                    ),
                   ),
+                  const SizedBox(width: 6),
                   TextButton.icon(
                     style: TextButton.styleFrom(
                       foregroundColor: Colors.tealAccent,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     onPressed: _simulateRaspberryPiScaleRead,
-                    icon: const Icon(Icons.sensors, size: 16),
+                    icon: const Icon(Icons.sensors, size: 15),
                     label: const Text(
                       'Mérleg olvasás',
                       style: TextStyle(fontSize: 11),
@@ -1252,6 +1832,423 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
             ],
           ),
         ),
+        const SizedBox(height: 14),
+
+        // 2. MÉZMINŐSÍTÉS & OSZTÁLYOZÁS (Víztartalom, Cukortartalom, Íz, Állag)
+        () {
+          final double sugarBrix =
+              double.tryParse(_sugarCtrl.text.replaceAll(',', '.')) ?? 0.0;
+          final mGrade = _moistureGrade(moisture);
+          final sGrade = _sugarGrade(sugarBrix);
+
+          return Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFF141428),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: isMoistureHigh
+                    ? Colors.orangeAccent
+                    : Colors.tealAccent.withAlpha(110),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.grade, color: Colors.amberAccent, size: 20),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '2. Mézminősítés & Osztályozás',
+                        style: TextStyle(
+                          color: Colors.amberAccent,
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        initialValue: _honeyTypes.contains(_selectedHoneyType)
+                            ? _selectedHoneyType
+                            : _honeyTypes.first,
+                        dropdownColor: const Color(0xFF0F172A),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: 'Mézfajta',
+                          labelStyle: const TextStyle(
+                            color: Colors.amber,
+                            fontSize: 12,
+                          ),
+                          filled: true,
+                          fillColor: const Color(0xFF0F172A),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 10,
+                          ),
+                        ),
+                        items: _honeyTypes
+                            .map(
+                              (t) => DropdownMenuItem(
+                                value: t,
+                                child: Text(
+                                  t,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setState(() => _selectedHoneyType = v);
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: 'Új mézfajta felvétele adatbázisba',
+                      style: IconButton.styleFrom(
+                        backgroundColor: const Color(0xFF0F172A),
+                        foregroundColor: Colors.amberAccent,
+                        side: const BorderSide(
+                          color: Colors.amberAccent,
+                          width: 1.2,
+                        ),
+                      ),
+                      onPressed: () async {
+                        final added = await _showAddHoneyTypeDialog();
+                        if (added != null && added.isNotEmpty && mounted) {
+                          setState(() => _selectedHoneyType = added);
+                        }
+                      },
+                      icon: const Icon(Icons.add, size: 20),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: _containers.any(
+                    (c) => c.id == _selectedTargetContainerId,
+                  )
+                      ? _selectedTargetContainerId
+                      : (_containers.isNotEmpty ? _containers.first.id : null),
+                  dropdownColor: const Color(0xFF0F172A),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: 'Céltároló',
+                    labelStyle: const TextStyle(
+                      color: Colors.tealAccent,
+                      fontSize: 12,
+                    ),
+                    filled: true,
+                    fillColor: const Color(0xFF0F172A),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 10,
+                    ),
+                  ),
+                  items: _containers
+                      .map(
+                        (c) => DropdownMenuItem(
+                          value: c.id,
+                          child: Text(
+                            '${c.id} – ${c.honeyType}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() => _selectedTargetContainerId = v);
+                    }
+                  },
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _moistureCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontFamily: 'monospace',
+                          fontWeight: FontWeight.bold,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: 'Víztartalom (%)',
+                          labelStyle: const TextStyle(
+                            color: Colors.tealAccent,
+                            fontSize: 12,
+                          ),
+                          filled: true,
+                          fillColor: const Color(0xFF0F172A),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _sugarCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontFamily: 'monospace',
+                          fontWeight: FontWeight.bold,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: 'Cukortartalom (°Brix)',
+                          labelStyle: const TextStyle(
+                            color: Colors.amberAccent,
+                            fontSize: 12,
+                          ),
+                          filled: true,
+                          fillColor: const Color(0xFF0F172A),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: mGrade.color.withAlpha(25),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: mGrade.color.withAlpha(110),
+                          ),
+                        ),
+                        child: Text(
+                          'Víz: ${mGrade.label}',
+                          style: TextStyle(
+                            color: mGrade.color,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: sGrade.color.withAlpha(25),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: sGrade.color.withAlpha(110),
+                          ),
+                        ),
+                        child: Text(
+                          'Cukor: ${sGrade.label}',
+                          style: TextStyle(
+                            color: sGrade.color,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                _buildRatingScaleSelector(
+                  title: 'Íz osztályozás (-- / - / 0 / + / ++)',
+                  icon: Icons.restaurant,
+                  value: _selectedTasteRating,
+                  onChanged: (v) => setState(() => _selectedTasteRating = v),
+                ),
+                const SizedBox(height: 12),
+                _buildRatingScaleSelector(
+                  title: 'Állag osztályozás (-- / - / 0 / + / ++)',
+                  icon: Icons.water_drop,
+                  value: _selectedConsistencyRating,
+                  onChanged: (v) =>
+                      setState(() => _selectedConsistencyRating = v),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _tasteCtrl,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  decoration: InputDecoration(
+                    labelText: 'Megjegyzés (opcionális)',
+                    labelStyle: const TextStyle(
+                      color: Colors.white54,
+                      fontSize: 12,
+                    ),
+                    filled: true,
+                    fillColor: const Color(0xFF0F172A),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.amber,
+                      foregroundColor: Colors.black,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: netWeight > 0 ? _saveExtraction : null,
+                    icon: const Icon(Icons.save_alt, size: 20),
+                    label: const Text(
+                      'Pergetés & Minősítés Rögzítése',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }(),
+
+        if (_extractionHistory.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          const Text(
+            'Legutóbbi pergetések & minősítések',
+            style: TextStyle(
+              color: Colors.white70,
+              fontSize: 12.5,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 8),
+          ..._extractionHistory.take(8).map((rec) {
+            return Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF141428),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.white12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${rec.honeyType} • ${rec.boxCode} (${rec.hiveName})',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${rec.netKg.toStringAsFixed(1)} kg',
+                        style: const TextStyle(
+                          color: Colors.tealAccent,
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        'Víz: ${rec.moisture.toStringAsFixed(1)}%',
+                        style: TextStyle(
+                          color: _moistureGrade(rec.moisture).color,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const Text('•', style: TextStyle(color: Colors.white38)),
+                      Text(
+                        'Cukor: ${rec.sugarBrix.toStringAsFixed(1)} °Brix',
+                        style: TextStyle(
+                          color: _sugarGrade(rec.sugarBrix).color,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const Text('•', style: TextStyle(color: Colors.white38)),
+                      Text(
+                        'Íz: ${rec.tasteRating}',
+                        style: TextStyle(
+                          color: _ratingColor(rec.tasteRating),
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const Text('•', style: TextStyle(color: Colors.white38)),
+                      Text(
+                        'Állag: ${rec.consistencyRating}',
+                        style: TextStyle(
+                          color: _ratingColor(rec.consistencyRating),
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
       ],
     );
   }
@@ -1321,28 +2318,28 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.oil_barrel,
-                          color: c.isPlacedOnScale
-                              ? Colors.tealAccent
-                              : Colors.amberAccent,
-                          size: 20,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '${c.id} – ${c.honeyType}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
+                    Icon(
+                      Icons.oil_barrel,
+                      color: c.isPlacedOnScale
+                          ? Colors.tealAccent
+                          : Colors.amberAccent,
+                      size: 20,
                     ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${c.id} – ${c.honeyType}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     // --- MÉRLEG SIMULÁCIÓS GOMB ---
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
@@ -1377,8 +2374,73 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '${c.type} • LOT: ${c.batchCode} • Átl. víz: ${c.avgMoisture}%',
+                  '${c.type} • LOT: ${c.batchCode}',
                   style: const TextStyle(color: Colors.white60, fontSize: 11),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            'Víz: ${c.avgMoisture.toStringAsFixed(1)}%',
+                            style: TextStyle(
+                              color: _moistureGrade(c.avgMoisture).color,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            'Cukor: ${c.avgSugarBrix.toStringAsFixed(1)} °Brix',
+                            style: TextStyle(
+                              color: _sugarGrade(c.avgSugarBrix).color,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            'Íz: ${c.tasteRating}',
+                            style: TextStyle(
+                              color: _ratingColor(c.tasteRating),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            'Állag: ${c.consistencyRating}',
+                            style: TextStyle(
+                              color: _ratingColor(c.consistencyRating),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.amberAccent,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => _showContainerGradingDialog(c),
+                      icon: const Icon(Icons.grade, size: 15),
+                      label: const Text(
+                        'Minősítés',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 10),
                 ClipRRect(
@@ -1394,18 +2456,22 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
                 ),
                 const SizedBox(height: 8),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      'Tárolt nettó: ${c.currentNetWeightKg.toStringAsFixed(1)} / ${c.maxCapacityKg.toStringAsFixed(0)} kg',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        fontFamily: 'monospace',
+                    Expanded(
+                      child: Text(
+                        'Tárolt nettó: ${c.currentNetWeightKg.toStringAsFixed(1)} / ${c.maxCapacityKg.toStringAsFixed(0)} kg',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'monospace',
+                        ),
                       ),
                     ),
-                    if (c.isPlacedOnScale)
+                    if (c.isPlacedOnScale) ...[
+                      const SizedBox(width: 8),
                       Text(
                         'Élő bruttó: ${c.currentLiveGrossKg.toStringAsFixed(1)} kg',
                         style: const TextStyle(
@@ -1415,6 +2481,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
                           fontFamily: 'monospace',
                         ),
                       ),
+                    ],
                   ],
                 ),
               ],
