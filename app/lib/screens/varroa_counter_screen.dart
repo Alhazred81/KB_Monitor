@@ -111,14 +111,9 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
   }
 
   void _generateInitialLiveMites() {
-    final rand = math.Random();
-    final count = rand.nextInt(4) + 1;
-    _liveMites = List.generate(count, (index) {
-      return Offset(
-        0.2 + rand.nextDouble() * 0.6,
-        0.25 + rand.nextDouble() * 0.5,
-      );
-    });
+    // Nem generálunk véletlenszerű mű-atkákat: a számláló mindig 0-ról indul,
+    // és kizárólag a méhész által megjelölt valós találatokat menti az adatbázisba!
+    _liveMites = <Offset>[];
   }
 
   // Teljes atkaszám: vagy a fotós szektorokból, vagy az élőképesből
@@ -267,14 +262,9 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
           '${widget.hive.id}_SECTOR_${sectorNum}_${DateTime.now().millisecondsSinceEpoch}.jpg';
       final savedFile = await File(photo.path).copy('${tempDir.path}/$fileName');
 
-      // Automatikus pont-előbecslés a fotón
-      final rand = math.Random();
-      final estimatedPoints = List.generate(rand.nextInt(4) + 1, (idx) {
-        return Offset(
-          0.2 + rand.nextDouble() * 0.6,
-          0.25 + rand.nextDouble() * 0.5,
-        );
-      });
+      // Üres pontlistával nyílik meg, hogy kizárólag a méhész által bejelölt
+      // valódi atkák kerüljenek az adatbázisba (nincs random pontgenerálás!)
+      final estimatedPoints = <Offset>[];
 
       final sector = PhotoSectorRecord(
         id: 'SEC_${DateTime.now().millisecondsSinceEpoch}',

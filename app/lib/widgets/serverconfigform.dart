@@ -26,8 +26,6 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
   );
   final _supaKeyController = TextEditingController();
   final _reportTimesController = TextEditingController(text: '08:00,20:00');
-  final _windThController = TextEditingController(text: '60');
-  final _rainThController = TextEditingController(text: '20');
   final _rs485BaudController = TextEditingController(text: '9600');
 
   bool _dataConnActive = true;
@@ -53,8 +51,6 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
     _supaUrlController.dispose();
     _supaKeyController.dispose();
     _reportTimesController.dispose();
-    _windThController.dispose();
-    _rainThController.dispose();
     _rs485BaudController.dispose();
     super.dispose();
   }

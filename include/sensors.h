@@ -18,7 +18,7 @@ struct WindSpeedState {
   bool      enabled     = false;
   bool      lastReadOk  = false;
   float     speedMs     = 0;
-  uint8_t   modbusAddr  = 2;
+  uint8_t   modbusAddr  = SJ57_SLAVE_ID_DEFAULT;
   unsigned long lastPoll = 0;
   unsigned long lastGoodRead = 0;
   String    lastError   = "";
@@ -29,7 +29,7 @@ struct WindDirState {
   bool      enabled     = false;
   bool      lastReadOk  = false;
   float     directionDeg= 0;
-  uint8_t   modbusAddr  = 3;
+  uint8_t   modbusAddr  = SJ57_SLAVE_ID_DEFAULT;
   unsigned long lastPoll = 0;
   unsigned long lastGoodRead = 0;
   String    lastError   = "";
@@ -41,7 +41,7 @@ struct ShtSensorState {
   bool      lastReadOk  = false;
   float     tempC       = 0;
   float     humidityPct = 0;
-  uint8_t   modbusAddr  = 4;
+  uint8_t   modbusAddr  = SJ57_SLAVE_ID_DEFAULT;
   unsigned long lastPoll = 0;
   unsigned long lastGoodRead = 0;
   String    lastError   = "";
@@ -52,9 +52,10 @@ struct RainSensorState {
   bool      enabled     = false;
   int       rawValue    = 0;
   int       percentWet  = 0;
+  float     rainMm      = 0.0f;
   bool      isRaining   = false;
-  bool      isModbus    = false;
-  uint8_t   modbusAddr  = 5;
+  bool      isModbus    = true;
+  uint8_t   modbusAddr  = SJ57_SLAVE_ID_DEFAULT;
   unsigned long lastPoll = 0;
   String    lastError   = "";
   String    rawHex      = "";
@@ -153,10 +154,12 @@ void windSpeedPoll();
 void windDirPoll();
 void shtSensorPoll();
 void rainSensorPoll();
+bool pollSj57SensorBlock(uint8_t slaveId = SJ57_SLAVE_ID_DEFAULT);
 
 bool mpu6050WriteReg(uint8_t reg, uint8_t val);
 void mpu6050Init();
 void mpu6050Poll();
+void mpu6050EnterLowPowerMotionWatch();
 
 void i2c2Init();
 void aht20Poll();

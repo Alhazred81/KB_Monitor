@@ -140,6 +140,47 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1E293B),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: _auth.isUserManagementEnabled
+                    ? Colors.tealAccent
+                    : Colors.white24,
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  _auth.isUserManagementEnabled
+                      ? Icons.security
+                      : Icons.lock_open,
+                  color: _auth.isUserManagementEnabled
+                      ? Colors.tealAccent
+                      : Colors.white54,
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Felhasználókezelés & Belépési védelem aktív',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                ),
+                Switch(
+                  value: _auth.isUserManagementEnabled,
+                  activeThumbColor: Colors.tealAccent,
+                  onChanged: (val) => _auth.setUserManagementEnabled(val),
+                ),
+              ],
+            ),
+          ),
           if (_auth.migrationMissingWarning)
             Container(
               margin: const EdgeInsets.only(bottom: 14),
@@ -195,7 +236,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                             ),
                           ),
                           Text(
-                            '${_auth.userEmail} • ${_auth.roleDisplayLabel}',
+                            '@${_auth.username} • ${_auth.roleDisplayLabel}',
                             style: TextStyle(
                               color: _roleColor(_auth.role),
                               fontSize: 12.5,
@@ -436,15 +477,60 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
             ),
           ),
 
-          // 2. ADMIN SZEKCIÓ: ÖSSZES FELHASZNÁLÓ ÉS TELEFON KEZELÉSE
+          // 2. ADMIN SZEKCIÓ: JÓVÁHAGYÁSRA VÁRÓK + ÖSSZES FELHASZNÁLÓ KEZELÉSE
           if (_auth.isAdmin) ...[
+            if (_auth.allProfiles.any((u) => !u.isApproved && u.isActive)) ...[
+              const SizedBox(height: 22),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withAlpha(28),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: Colors.amberAccent, width: 1.8),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.notifications_active,
+                          color: Colors.amberAccent,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Jóváhagyásra váró regisztrációk (${_auth.pendingApprovalCount})',
+                            style: const TextStyle(
+                              color: Colors.amberAccent,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Amíg nem hagyod jóvá, sem a térképet, sem a kaptáradatokat nem látják!',
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                    const SizedBox(height: 12),
+                    for (final pending in _auth.allProfiles.where(
+                      (u) => !u.isApproved && u.isActive,
+                    ))
+                      _buildPendingApprovalAdminCard(pending),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 22),
             const Row(
               children: [
                 Icon(Icons.manage_accounts, color: Colors.amberAccent),
                 SizedBox(width: 8),
                 Text(
-                  'Felhasználók & Jogosult Telefonok (Főni)',
+                  'Jóváhagyott Felhasználók & Telefonok',
                   style: TextStyle(
                     color: Colors.amberAccent,
                     fontSize: 15.5,
@@ -455,12 +541,91 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
             ),
             const SizedBox(height: 6),
             const Text(
-              'Csak az aktív Főni és Segítő szerepkörű felhasználók engedélyezett telefonjait tölti le a Szerver és adja tovább a Monitoroknak!',
+              'Csak a jóváhagyott és aktív Főni / Segítő szerepkörű felhasználók telefonjait tölti le a Szerver és adja tovább a Monitoroknak!',
               style: TextStyle(color: Colors.white60, fontSize: 12),
             ),
             const SizedBox(height: 12),
-            for (final user in _auth.allProfiles) _buildAdminUserCard(user),
+            for (final user in _auth.allProfiles.where(
+              (u) => u.isApproved || !u.isActive,
+            ))
+              _buildAdminUserCard(user),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPendingApprovalAdminCard(ManagedUserProfile user) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0F172A),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.amberAccent.withAlpha(150)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            user.displayName,
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+              fontSize: 15,
+            ),
+          ),
+          Text(
+            '@${user.username}',
+            style: const TextStyle(color: Colors.white60, fontSize: 12),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.teal,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () => _auth.adminUpdateUserRoleOrStatus(
+                  targetUserId: user.id,
+                  newRole: 'helper',
+                  newIsApproved: true,
+                  newIsActive: true,
+                ),
+                icon: const Icon(Icons.check_circle, size: 17),
+                label: const Text('Jóváhagyás: Segítő (BLE+)'),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.lightBlueAccent,
+                  side: const BorderSide(color: Colors.lightBlueAccent),
+                ),
+                onPressed: () => _auth.adminUpdateUserRoleOrStatus(
+                  targetUserId: user.id,
+                  newRole: 'viewer',
+                  newIsApproved: true,
+                  newIsActive: true,
+                ),
+                icon: const Icon(Icons.visibility, size: 17),
+                label: const Text('Jóváhagyás: Megfigyelő'),
+              ),
+              TextButton.icon(
+                onPressed: () => _auth.adminUpdateUserRoleOrStatus(
+                  targetUserId: user.id,
+                  newIsApproved: false,
+                  newIsActive: false,
+                ),
+                icon: const Icon(Icons.block, color: Colors.redAccent, size: 17),
+                label: const Text(
+                  'Elutasítás',
+                  style: TextStyle(color: Colors.redAccent),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -503,7 +668,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                       ),
                     ),
                     Text(
-                      user.email,
+                      '@${user.username}',
                       style: const TextStyle(
                         color: Colors.white60,
                         fontSize: 12,

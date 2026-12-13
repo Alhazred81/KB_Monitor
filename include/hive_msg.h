@@ -5,9 +5,10 @@
 
 enum WakeupReason : uint8_t {
     WAKE_TIMER = 0,
-    WAKE_ALARM_WEIGHT,
-    WAKE_ALARM_TILT,
-    WAKE_ALARM_AUDIO
+    WAKE_ALARM_WEIGHT = 1,
+    WAKE_ALARM_TILT = 2,
+    WAKE_ALARM_AUDIO = 3,
+    WAKE_STOLEN_BEACON = 4
 };
 
 typedef struct __attribute__((packed)) {

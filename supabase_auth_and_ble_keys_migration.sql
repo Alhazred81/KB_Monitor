@@ -1,22 +1,23 @@
 -- ============================================================================
--- FELHASZNÁLÓKEZELÉS (SUPABASE AUTH + 3 SZEREPKÖR) ÉS MONITOR BLE-KULCSOK
--- Futtasd a Supabase Dashboard -> SQL Editor felületén!
--- Szerepkörök:
---   'admin'  = Főni (teljes hozzáférés + felhasználókezelés + BLE riasztás-feloldás)
---   'helper' = Segítő / Méhész (kaptárkezelés + BLE riasztás-feloldás)
---   'viewer' = Megfigyelő (csak olvasás, NEM kap BLE riasztás-feloldó kulcsot!)
+-- EGYESÍTETT MIGRÁCIÓ: FELHASZNÁLÓKEZELÉS (SUPABASE AUTH + 3 SZEREPKÖR +
+-- FŐNI-JÓVÁHAGYÁS) + MONITOR BLE-KULCSOK + ÖSSZES PUBLIC TÁBLA RLS VÉDELME
+-- Egyetlen futtatással mindent létrehoz a helyes sorrendben!
 -- ============================================================================
 
--- 1. Felhasználói profilok tábla (a natív auth.users kiegészítése szerepkörrel)
+-- 1. Felhasználói profilok tábla (a natív auth.users kiegészítése szerepkörrel és jóváhagyással)
 CREATE TABLE IF NOT EXISTS public.user_profiles (
     id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
     email text NOT NULL,
     display_name text NOT NULL DEFAULT 'Méhész',
     role text NOT NULL DEFAULT 'viewer' CHECK (role IN ('admin', 'helper', 'viewer')),
+    is_approved boolean NOT NULL DEFAULT false,
     is_active boolean NOT NULL DEFAULT true,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.user_profiles
+    ADD COLUMN IF NOT EXISTS is_approved boolean NOT NULL DEFAULT false;
 
 -- 2. Jogosult telefonok BLE-kulcs táblája (ezt rántja le a Szerver és adja tovább a Monitoroknak)
 CREATE TABLE IF NOT EXISTS public.authorized_ble_devices (
@@ -30,7 +31,7 @@ CREATE TABLE IF NOT EXISTS public.authorized_ble_devices (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- 3. Monoton verziószámláló tábla, hogy a Szerver és a Monitorok tudják, mikor változott a kulcslista
+-- 3. Monoton verziószámláló tábla
 CREATE TABLE IF NOT EXISTS public.ble_keyring_meta (
     id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     version bigint NOT NULL DEFAULT 1,
@@ -41,11 +42,11 @@ INSERT INTO public.ble_keyring_meta (id, version)
 VALUES (1, 1)
 ON CONFLICT (id) DO NOTHING;
 
--- Segédfüggvény: kulcslista verzió léptetése bármilyen szerepkör/aktív/eszköz változáskor
 CREATE OR REPLACE FUNCTION public.bump_ble_keyring_version()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 BEGIN
     UPDATE public.ble_keyring_meta
@@ -63,12 +64,12 @@ FOR EACH STATEMENT EXECUTE FUNCTION public.bump_ble_keyring_version();
 
 DROP TRIGGER IF EXISTS trg_bump_keyring_on_profile ON public.user_profiles;
 CREATE TRIGGER trg_bump_keyring_on_profile
-AFTER UPDATE OF role, is_active OR DELETE ON public.user_profiles
+AFTER UPDATE OF role, is_active, is_approved OR DELETE ON public.user_profiles
 FOR EACH STATEMENT EXECUTE FUNCTION public.bump_ble_keyring_version();
 
 -- 4. Automatikus profil-létrehozás regisztrációkor:
--- Az ELSŐ regisztráló felhasználó automatikusan 'admin' (Főni) lesz,
--- minden további regisztráló 'viewer' (Megfigyelő), amíg a Főni át nem állítja!
+-- • Az 1. regisztráló felhasználó automatikusan 'admin' (Főni) ÉS azonnal jóváhagyott (is_approved = true)!
+-- • Minden további regisztráló jóváhagyásra vár (is_approved = false), amíg a Főni be nem engedi!
 CREATE OR REPLACE FUNCTION public.handle_new_auth_user()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -78,6 +79,7 @@ AS $$
 DECLARE
     has_admin boolean;
     assigned_role text;
+    auto_approved boolean;
     raw_name text;
 BEGIN
     SELECT EXISTS (
@@ -85,13 +87,14 @@ BEGIN
     ) INTO has_admin;
 
     assigned_role := CASE WHEN has_admin THEN 'viewer' ELSE 'admin' END;
+    auto_approved := NOT has_admin;
     raw_name := COALESCE(
         NULLIF(TRIM(NEW.raw_user_meta_data->>'display_name'), ''),
         SPLIT_PART(COALESCE(NEW.email, 'Méhész'), '@', 1)
     );
 
-    INSERT INTO public.user_profiles (id, email, display_name, role, is_active)
-    VALUES (NEW.id, COALESCE(NEW.email, ''), raw_name, assigned_role, true)
+    INSERT INTO public.user_profiles (id, email, display_name, role, is_approved, is_active)
+    VALUES (NEW.id, COALESCE(NEW.email, ''), raw_name, assigned_role, auto_approved, true)
     ON CONFLICT (id) DO NOTHING;
 
     RETURN NEW;
@@ -103,8 +106,7 @@ CREATE TRIGGER on_auth_user_created
 AFTER INSERT ON auth.users
 FOR EACH ROW EXECUTE FUNCTION public.handle_new_auth_user();
 
--- Ha már voltak korábban regisztrált auth.users sorok, pótoljuk a profiljukat:
-INSERT INTO public.user_profiles (id, email, display_name, role, is_active)
+INSERT INTO public.user_profiles (id, email, display_name, role, is_approved, is_active)
 SELECT
     u.id,
     COALESCE(u.email, ''),
@@ -114,16 +116,22 @@ SELECT
          THEN 'admin'
          ELSE 'viewer'
     END,
+    CASE WHEN ROW_NUMBER() OVER (ORDER BY u.created_at ASC) = 1
+              AND NOT EXISTS (SELECT 1 FROM public.user_profiles WHERE role = 'admin')
+         THEN true
+         ELSE false
+    END,
     true
 FROM auth.users u
 ON CONFLICT (id) DO NOTHING;
 
--- 5. RLS (Row Level Security) szabályok
+UPDATE public.user_profiles SET is_approved = true WHERE role = 'admin';
+
+-- 5. RLS a felhasználókezelő táblákon
 ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.authorized_ble_devices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ble_keyring_meta ENABLE ROW LEVEL SECURITY;
 
--- Segédfüggvény rekurziómentes admin-ellenőrzéshez
 CREATE OR REPLACE FUNCTION public.is_current_user_admin()
 RETURNS boolean
 LANGUAGE sql
@@ -133,7 +141,20 @@ SET search_path = public
 AS $$
     SELECT EXISTS (
         SELECT 1 FROM public.user_profiles
-        WHERE id = auth.uid() AND role = 'admin' AND is_active = true
+        WHERE id = auth.uid() AND role = 'admin' AND is_active = true AND is_approved = true
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_current_user_approved()
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public
+AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM public.user_profiles
+        WHERE id = auth.uid() AND is_active = true AND is_approved = true
     );
 $$;
 
@@ -160,7 +181,7 @@ DROP POLICY IF EXISTS "devices_upsert_own" ON public.authorized_ble_devices;
 CREATE POLICY "devices_upsert_own"
 ON public.authorized_ble_devices FOR INSERT
 TO authenticated
-WITH CHECK (user_id = auth.uid() OR public.is_current_user_admin());
+WITH CHECK ((user_id = auth.uid() AND public.is_current_user_approved()) OR public.is_current_user_admin());
 
 DROP POLICY IF EXISTS "devices_update_own_or_admin" ON public.authorized_ble_devices;
 CREATE POLICY "devices_update_own_or_admin"
@@ -181,9 +202,7 @@ ON public.ble_keyring_meta FOR SELECT
 TO anon, authenticated
 USING (true);
 
--- 6. RPC a SIM7000G Szerver számára (a szokásos jelentéseknél hívja):
--- KIZÁRÓLAG az aktív 'admin' (Főni) és 'helper' (Segítő) felhasználók engedélyezett
--- telefonjainak BLE-kulcsait adja vissza, tömör JSON formátumban!
+-- 6. RPC a SIM7000G Szerver számára
 CREATE OR REPLACE FUNCTION public.get_active_ble_keys(client_ver bigint DEFAULT 0)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -197,7 +216,6 @@ BEGIN
     SELECT version INTO curr_ver FROM public.ble_keyring_meta WHERE id = 1;
     curr_ver := COALESCE(curr_ver, 1);
 
-    -- Ha a szervernek már megvan pontosan ez a verzió, nem küldjük feleslegesen újra a tömböt (2G adatspórolás!)
     IF client_ver = curr_ver THEN
         RETURN jsonb_build_object(
             'ver', curr_ver,
@@ -222,6 +240,7 @@ BEGIN
     JOIN public.user_profiles p ON p.id = d.user_id
     WHERE d.is_enabled = true
       AND p.is_active = true
+      AND p.is_approved = true
       AND p.role IN ('admin', 'helper');
 
     RETURN jsonb_build_object(
@@ -233,3 +252,139 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.get_active_ble_keys(bigint) TO anon, authenticated, service_role;
+
+-- 7. Központi RLS szigorúsági kapcsoló ÉS az ÖSSZES public tábla RLS védelme
+CREATE TABLE IF NOT EXISTS public.app_security_config (
+    id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    strict_auth_only boolean NOT NULL DEFAULT false,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+INSERT INTO public.app_security_config (id, strict_auth_only)
+VALUES (1, false)
+ON CONFLICT (id) DO NOTHING;
+
+ALTER TABLE public.app_security_config ENABLE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION public.is_strict_auth_enabled()
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public
+AS $$
+    SELECT COALESCE(
+        (SELECT strict_auth_only FROM public.app_security_config WHERE id = 1),
+        false
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_read_apiary_data()
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+STABLE
+SET search_path = public
+AS $$
+BEGIN
+    IF NOT public.is_strict_auth_enabled() THEN
+        RETURN true;
+    END IF;
+    RETURN public.is_current_user_approved();
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_write_apiary_data()
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+STABLE
+SET search_path = public
+AS $$
+BEGIN
+    IF NOT public.is_strict_auth_enabled() THEN
+        RETURN true;
+    END IF;
+    RETURN EXISTS (
+        SELECT 1 FROM public.user_profiles
+        WHERE id = auth.uid()
+          AND is_active = true
+          AND is_approved = true
+          AND role IN ('admin', 'helper')
+    );
+END;
+$$;
+
+DROP POLICY IF EXISTS "security_cfg_select" ON public.app_security_config;
+CREATE POLICY "security_cfg_select"
+ON public.app_security_config FOR SELECT
+TO anon, authenticated
+USING (true);
+
+DROP POLICY IF EXISTS "security_cfg_update" ON public.app_security_config;
+CREATE POLICY "security_cfg_update"
+ON public.app_security_config FOR UPDATE
+TO anon, authenticated
+USING (NOT public.is_strict_auth_enabled() OR public.is_current_user_admin())
+WITH CHECK (NOT public.is_strict_auth_enabled() OR public.is_current_user_admin());
+
+DO $$
+DECLARE
+    tbl record;
+BEGIN
+    FOR tbl IN
+        SELECT t.tablename
+        FROM pg_tables t
+        JOIN pg_class c ON c.relname = t.tablename
+        JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = t.schemaname
+        WHERE t.schemaname = 'public'
+          AND t.tablename NOT IN (
+              'user_profiles',
+              'authorized_ble_devices',
+              'ble_keyring_meta',
+              'app_security_config',
+              'spatial_ref_sys'
+          )
+          AND NOT EXISTS (
+              SELECT 1
+              FROM pg_depend d
+              WHERE d.classid = 'pg_class'::regclass
+                AND d.objid = c.oid
+                AND d.deptype = 'e'
+          )
+    LOOP
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl.tablename);
+
+        EXECUTE format('DROP POLICY IF EXISTS "apiary_read_policy" ON public.%I;', tbl.tablename);
+        EXECUTE format('DROP POLICY IF EXISTS "apiary_insert_policy" ON public.%I;', tbl.tablename);
+        EXECUTE format('DROP POLICY IF EXISTS "apiary_update_policy" ON public.%I;', tbl.tablename);
+        EXECUTE format('DROP POLICY IF EXISTS "apiary_delete_policy" ON public.%I;', tbl.tablename);
+
+        EXECUTE format(
+            'CREATE POLICY "apiary_read_policy" ON public.%I FOR SELECT TO anon, authenticated USING (public.can_read_apiary_data());',
+            tbl.tablename
+        );
+
+        IF tbl.tablename IN ('hive_meters', 'weather_logs') THEN
+            EXECUTE format(
+                'CREATE POLICY "apiary_insert_policy" ON public.%I FOR INSERT TO anon, authenticated WITH CHECK (true);',
+                tbl.tablename
+            );
+        ELSE
+            EXECUTE format(
+                'CREATE POLICY "apiary_insert_policy" ON public.%I FOR INSERT TO anon, authenticated WITH CHECK (public.can_write_apiary_data());',
+                tbl.tablename
+            );
+        END IF;
+
+        EXECUTE format(
+            'CREATE POLICY "apiary_update_policy" ON public.%I FOR UPDATE TO anon, authenticated USING (public.can_write_apiary_data()) WITH CHECK (public.can_write_apiary_data());',
+            tbl.tablename
+        );
+        EXECUTE format(
+            'CREATE POLICY "apiary_delete_policy" ON public.%I FOR DELETE TO anon, authenticated USING (public.can_write_apiary_data());',
+            tbl.tablename
+        );
+    END LOOP;
+END;
+$$;

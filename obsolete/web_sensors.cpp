@@ -29,11 +29,7 @@ extern bool isSecretKnockUnlocked();
 extern void clearSecretKnock();
 extern void startKnockLearning();
 
-#if CURRENT_DEVICE_ROLE == ROLE_SERVER
-  extern bool checkPinGuard(AsyncWebServerRequest *request);
-#else
-  bool checkPinGuard(AsyncWebServerRequest *request) { return true; }
-#endif
+extern bool checkPinGuard(AsyncWebServerRequest *request);
 
 extern void sensSetEnabled(uint8_t bit, bool on);
 extern void sensorsApplyEnabled();

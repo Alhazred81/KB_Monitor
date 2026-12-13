@@ -8,7 +8,7 @@
 #include <driver/i2s.h>
 #include <arduinoFFT.h>
 
-extern double currentBands[8];
+double currentBands[8] = {0};
 double currentZCR = 0;
 
 double vReal[FFT_SAMPLES];
@@ -34,10 +34,17 @@ void initSpecAna() {
     };
 
     const i2s_pin_config_t pin_config = {
+    #ifdef PIN_INMP_SCK
+        .bck_io_num = PIN_INMP_SCK,
+        .ws_io_num = PIN_INMP_WS,
+        .data_out_num = I2S_PIN_NO_CHANGE,
+        .data_in_num = PIN_INMP_SD
+    #else
         .bck_io_num = I2S_SCK_PIN,
         .ws_io_num = I2S_WS_PIN,
         .data_out_num = I2S_PIN_NO_CHANGE,
         .data_in_num = I2S_SD_PIN
+    #endif
     };
 
     i2s_driver_install(I2S_PORT, &i2s_config, 0, NULL);
@@ -113,7 +120,10 @@ void updateSpecAna() {
     static double leftChannel[FFT_SAMPLES];
     static double rightChannel[FFT_SAMPLES];
     
-    i2s_read(I2S_PORT, &sampleBuffer, sizeof(sampleBuffer), &bytesIn, portMAX_DELAY);
+    esp_err_t readErr = i2s_read(I2S_PORT, &sampleBuffer, sizeof(sampleBuffer), &bytesIn, pdMS_TO_TICKS(350));
+    if (readErr != ESP_OK || bytesIn == 0) {
+        return;
+    }
     
     for (uint16_t i = 0; i < FFT_SAMPLES; i++) {
         leftChannel[i] = (double)(sampleBuffer[i * 2] >> 8);

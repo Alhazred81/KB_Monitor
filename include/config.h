@@ -12,6 +12,21 @@
 #define CURRENT_DEVICE_ROLE ROLE_SERVER
 #endif
 
+// Monitor MCU célplatform automatikus felismerése (ESP32 / ESP32-S3 / ESP32-C3)
+#define TARGET_ESP32_CLASSIC 1
+#define TARGET_ESP32_S3      2
+#define TARGET_ESP32_C3      3
+
+#ifndef CURRENT_MONITOR_TARGET
+  #if defined(CONFIG_IDF_TARGET_ESP32S3)
+    #define CURRENT_MONITOR_TARGET TARGET_ESP32_S3
+  #elif defined(CONFIG_IDF_TARGET_ESP32C3)
+    #define CURRENT_MONITOR_TARGET TARGET_ESP32_C3
+  #else
+    #define CURRENT_MONITOR_TARGET TARGET_ESP32_CLASSIC
+  #endif
+#endif
+
 // ─── 2. KOMMUNIKÁCIÓS MÓD (VEZETÉKES VS. RÁDIÓS) ────────────
 #define COMM_WIRELESS        0  // ESP-NOW vagy LoRa (SX1262 / SX1272)
 #define COMM_WIRED_CAN       1  // Konténeres CAN busz (TJA1043T/1)
@@ -264,14 +279,43 @@
 #endif
 
 // ─── 11. SZENZOROK & SPEKTRUM ALAPÉRTELMEZÉSEK ──────────────
-#define SENS_RS485_RX_DEFAULT    16
-#define SENS_RS485_TX_DEFAULT    17
-#define SENS_RS485_DE_DEFAULT    15
+#if CURRENT_DEVICE_ROLE == ROLE_WEATHER_STATION
+    // Különálló ESP32 + MAX3485 időjárás-állomás (kipróbált bekötés: RX=3, TX=4, EN=7)
+    #ifndef SENS_RS485_RX_DEFAULT
+    #define SENS_RS485_RX_DEFAULT    3
+    #endif
+    #ifndef SENS_RS485_TX_DEFAULT
+    #define SENS_RS485_TX_DEFAULT    4
+    #endif
+    #ifndef SENS_RS485_DE_DEFAULT
+    #define SENS_RS485_DE_DEFAULT    7
+    #endif
+#else
+    #ifndef SENS_RS485_RX_DEFAULT
+    #define SENS_RS485_RX_DEFAULT    16
+    #endif
+    #ifndef SENS_RS485_TX_DEFAULT
+    #define SENS_RS485_TX_DEFAULT    17
+    #endif
+    #ifndef SENS_RS485_DE_DEFAULT
+    #define SENS_RS485_DE_DEFAULT    15
+    #endif
+#endif
 #define SENS_SHT_PIN_DEFAULT     18
 #define SENS_RAIN_PIN_DEFAULT    34
 
 #define SENS_RS485_BAUD_DEFAULT  9600UL
-#define SENS_POLL_INTERVAL_MS    3000UL
+#define SENS_POLL_INTERVAL_MS    2500UL
+
+// SJ57 kombinált RS485 időjárás-szenzor (Slave ID 3, 0x0000..0x0005 blokkolvasás)
+#define SJ57_SLAVE_ID_DEFAULT    3
+#define SJ57_REG_START           0x0000
+#define SJ57_REG_COUNT           6
+#define SJ57_IDX_WIND_SPEED      0   // 0-30 m/s (0.1 m/s/LSB)
+#define SJ57_IDX_WIND_DIR        1   // szélirány (1.0 fok vagy iránykód)
+#define SJ57_IDX_RAIN            2   // csapadék (0.1 mm/LSB)
+#define SJ57_IDX_HUMIDITY        3   // relatív páratartalom (0.1 %RH/LSB)
+#define SJ57_IDX_TEMP            4   // hőmérséklet (előjeles int16_t, 0.1 °C/LSB)
 
 // Szenzor bitmask pozíciók
 #define SENS_BIT_WINDSPEED   0

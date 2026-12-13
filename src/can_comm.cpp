@@ -1,5 +1,6 @@
 #include "can_comm.h"
-#include "web_common.h"
+#include "connections.h"
+#include "diag_log.h"
 
 // ─── TJA1043T/1 Üzemmód Vezérlés ────────────────────────────
 
@@ -127,7 +128,6 @@ void canBusLoop() {
                 diagAdd("[CAN RX] Node #" + String(nodeId) + " | Hő: " + String(temp, 1) + "°C, Súly: " + String(weight, 1) + "kg");
                 
                 // Integrálás a szerver RAM gyorstárába (Supabase szinkronhoz)
-                extern void updateNodeRamCache(const String& mac, float temp, float hum, float vbat);
                 updateNodeRamCache(virtualMac, temp, hum, vbat);
             }
         #else

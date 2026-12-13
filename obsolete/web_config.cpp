@@ -14,7 +14,7 @@ extern String gStaSSID;
 extern String gStaPass; 
 extern int gRadioMode;  
 extern DataConnState gData; 
-extern int gApChannel; 
+extern uint8_t gApChannel; 
 
 extern String htmlHead(const String& title, const String& activeTab);
 extern String htmlFoot();

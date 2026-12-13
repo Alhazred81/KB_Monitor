@@ -7,6 +7,24 @@ import 'help_bubble.dart';
 /// Segédfüggvény: Anyajelölő szín meghatározása évjárat alapján
 Color getQueenVintageColor(String vintage) {
   final v = vintage.toLowerCase();
+  // Nemzetközi anyajelölő színkód évszám végződés alapján:
+  // 1/6 fehér, 2/7 sárga, 3/8 piros, 4/9 zöld, 5/0 kék
+  final yearMatch = RegExp(r'(19|20)\d{2}').firstMatch(v);
+  if (yearMatch != null) {
+    final int lastDigit = int.parse(yearMatch.group(0)!) % 10;
+    switch (lastDigit % 5) {
+      case 1:
+        return Colors.white;
+      case 2:
+        return Colors.amberAccent;
+      case 3:
+        return Colors.redAccent;
+      case 4:
+        return Colors.greenAccent;
+      default:
+        return Colors.lightBlueAccent;
+    }
+  }
   if (v.contains('fehér') || v.contains('feher') || v.contains('white') || v.contains('2026') || v.contains('2021')) {
     return Colors.white;
   }

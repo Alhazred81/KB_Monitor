@@ -103,75 +103,172 @@ uint16_t modbusCrc16(const uint8_t* data, size_t len) {
 }
 
 void rs485Init() {
-  rs485Serial.begin(gSensRs485Baud, SERIAL_8N1, SENS_RS485_RX_DEFAULT, SENS_RS485_TX_DEFAULT);
   pinMode(SENS_RS485_DE_DEFAULT, OUTPUT);
-  digitalWrite(SENS_RS485_DE_DEFAULT, LOW); 
+  digitalWrite(SENS_RS485_DE_DEFAULT, LOW);
+  rs485Serial.begin(gSensRs485Baud, SERIAL_8N1, SENS_RS485_RX_DEFAULT, SENS_RS485_TX_DEFAULT);
   gRs485Initialized = true;
 }
 
 void rs485SetDirection(bool transmit) {
-  digitalWrite(SENS_RS485_DE_DEFAULT, transmit ? HIGH : LOW);
-  delayMicroseconds(50); 
+  if (transmit) {
+    digitalWrite(SENS_RS485_DE_DEFAULT, HIGH);
+    delayMicroseconds(50);
+  } else {
+    delayMicroseconds(50);
+    digitalWrite(SENS_RS485_DE_DEFAULT, LOW);
+  }
 }
 
 bool modbusReadHoldingRegisters(uint8_t slaveAddr, uint16_t startReg, uint8_t count,
                                    uint16_t* outValues, String& rawHexOut, String& errOut) {
   if(!gRs485Initialized) rs485Init();
+  if(count == 0 || count > 28) {
+    errOut = "Ervenytelen regiszterszam: " + String(count);
+    return false;
+  }
 
-  uint8_t req[8];
-  req[0] = slaveAddr;
-  req[1] = 0x03;
-  req[2] = (startReg >> 8) & 0xFF;
-  req[3] = startReg & 0xFF;
-  req[4] = (count >> 8) & 0xFF;
-  req[5] = count & 0xFF;
-  uint16_t crc = modbusCrc16(req, 6);
-  req[6] = crc & 0xFF;
-  req[7] = (crc >> 8) & 0xFF;
+  uint8_t req[8] = {
+    slaveAddr,
+    0x03, // Read Holding Registers
+    static_cast<uint8_t>((startReg >> 8) & 0xFF),
+    static_cast<uint8_t>(startReg & 0xFF),
+    static_cast<uint8_t>((count >> 8) & 0xFF),
+    static_cast<uint8_t>(count & 0xFF),
+    0x00,
+    0x00
+  };
+  uint16_t reqCrc = modbusCrc16(req, 6);
+  req[6] = static_cast<uint8_t>(reqCrc & 0xFF);
+  req[7] = static_cast<uint8_t>((reqCrc >> 8) & 0xFF);
 
-  while(rs485Serial.available()) rs485Serial.read();
-  rs485SetDirection(true);
-  rs485Serial.write(req, 8);
+  // RX puffer ürítése adás előtt
+  while(rs485Serial.available() > 0) {
+    rs485Serial.read();
+  }
+
+  // MAX3485 pontos irányváltás: HIGH + 50us -> write + flush -> 50us + LOW
+  digitalWrite(SENS_RS485_DE_DEFAULT, HIGH);
+  delayMicroseconds(50);
+
+  rs485Serial.write(req, sizeof(req));
   rs485Serial.flush();
-  rs485SetDirection(false);
 
-  unsigned long start = millis();
-  uint8_t resp[64]; int respLen = 0;
-  while(millis() - start < 500 && respLen < 64) {
-    if(rs485Serial.available()) {
-      resp[respLen++] = rs485Serial.read();
+  delayMicroseconds(50);
+  digitalWrite(SENS_RS485_DE_DEFAULT, LOW);
+
+  const size_t expectedLen = 5 + static_cast<size_t>(count) * 2;
+  uint8_t resp[64] = {0};
+  size_t respLen = 0;
+  uint32_t startMs = millis();
+
+  while((millis() - startMs) < 250 && respLen < expectedLen && respLen < sizeof(resp)) {
+    while(rs485Serial.available() > 0 && respLen < expectedLen && respLen < sizeof(resp)) {
+      resp[respLen++] = static_cast<uint8_t>(rs485Serial.read());
     }
-    yield();
+    if(respLen < expectedLen) {
+      delay(1);
+    }
   }
 
   rawHexOut = "";
-  for(int i = 0; i < respLen; i++) {
+  for(size_t i = 0; i < respLen; i++) {
     if(resp[i] < 16) rawHexOut += "0";
     rawHexOut += String(resp[i], HEX);
     rawHexOut += " ";
   }
 
-  if(respLen < 5) {
-    errOut = "Nincs/hianyos valasz (" + String(respLen) + " byte erkezett). "
-             "Ellenorizd a bekotest (A/B vezetek, DE/RE), a baudrate-et es a Modbus-cimet.";
+  if(respLen < expectedLen) {
+    errOut = "Rovid/hianyos RS485 valasz (" + String(respLen) + " / " + String(expectedLen) + " bajt). "
+             "Ellenorizd az A/B, DE/RE bekotest, a 9600 8N1 baudrate-et es a Slave ID-t (" + String(slaveAddr) + ").";
     return false;
   }
-  if(resp[0] != slaveAddr) {
-    errOut = "Valasz mas cimrol erkezett (vart: " + String(slaveAddr) + ", kapott: " + String(resp[0]) + ").";
+  if(resp[0] != slaveAddr || resp[1] != 0x03 || resp[2] != count * 2) {
+    errOut = "Nem vart Modbus fejlec: " + rawHexOut;
     return false;
   }
-  if(resp[1] != 0x03) {
-    errOut = "A modem hibat jelzett (function code " + String(resp[1], HEX) + " - Modbus exception).";
+
+  uint16_t calcCrc = modbusCrc16(resp, respLen - 2);
+  uint16_t recvCrc = static_cast<uint16_t>(resp[respLen - 2]) |
+                     (static_cast<uint16_t>(resp[respLen - 1]) << 8);
+  if(calcCrc != recvCrc) {
+    char crcBuf[64];
+    snprintf(crcBuf, sizeof(crcBuf), "CRC hiba (kapott: %04X, szamolt: %04X)", recvCrc, calcCrc);
+    errOut = String(crcBuf);
     return false;
   }
-  uint8_t byteCount = resp[2];
-  if(respLen < 3 + byteCount + 2) {
-    errOut = "Csonka valasz (vart " + String(3 + byteCount + 2) + " byte, kapott " + String(respLen) + ").";
+
+  for(uint8_t i = 0; i < count; i++) {
+    size_t pos = 3 + static_cast<size_t>(i) * 2;
+    outValues[i] = (static_cast<uint16_t>(resp[pos]) << 8) | static_cast<uint16_t>(resp[pos + 1]);
+  }
+  return true;
+}
+
+// SJ57 + Szélmérő egységes 6-regiszteres blokkolvasása (MAX3485, Slave ID 3, 9600 8N1)
+bool pollSj57SensorBlock(uint8_t slaveId) {
+  uint16_t regs[SJ57_REG_COUNT] = {0};
+  String rawHex, err;
+  unsigned long nowMs = millis();
+
+  bool ok = modbusReadHoldingRegisters(slaveId, SJ57_REG_START, SJ57_REG_COUNT, regs, rawHex, err);
+  if(!ok) {
+    if(gWindSpeed.enabled) { gWindSpeed.lastPoll = nowMs; gWindSpeed.lastReadOk = false; gWindSpeed.lastError = err; gWindSpeed.rawHex = rawHex; }
+    if(gWindDir.enabled)   { gWindDir.lastPoll   = nowMs; gWindDir.lastReadOk   = false; gWindDir.lastError   = err; gWindDir.rawHex   = rawHex; }
+    if(gSht.enabled)       { gSht.lastPoll       = nowMs; gSht.lastReadOk       = false; gSht.lastError       = err; gSht.rawHex       = rawHex; }
+    if(gRain.enabled && gRain.isModbus) { gRain.lastPoll = nowMs; gRain.lastError = err; gRain.rawHex = rawHex; }
     return false;
   }
-  for(int i = 0; i < count && i < byteCount / 2; i++) {
-    outValues[i] = (resp[3 + i*2] << 8) | resp[4 + i*2];
+
+  uint16_t rawWindSpeed = regs[SJ57_IDX_WIND_SPEED];
+  uint16_t rawWindDir   = regs[SJ57_IDX_WIND_DIR];
+  uint16_t rawRain      = regs[SJ57_IDX_RAIN];
+  uint16_t rawHumidity  = regs[SJ57_IDX_HUMIDITY];
+  int16_t  rawTemp      = static_cast<int16_t>(regs[SJ57_IDX_TEMP]);
+
+  float windSpeedMs = static_cast<float>(rawWindSpeed) * 0.1f;
+  if(windSpeedMs < 0.0f)  windSpeedMs = 0.0f;
+  if(windSpeedMs > 30.0f) windSpeedMs = 30.0f;
+
+  float windDirDeg  = static_cast<float>(rawWindDir) * 1.0f;
+  float rainMm      = static_cast<float>(rawRain) * 0.1f;
+  float humidityPct = static_cast<float>(rawHumidity) * 0.1f;
+  float tempC       = static_cast<float>(rawTemp) * 0.1f;
+
+  if(gWindSpeed.enabled) {
+    gWindSpeed.speedMs = windSpeedMs;
+    gWindSpeed.rawHex = rawHex;
+    gWindSpeed.lastPoll = nowMs;
+    gWindSpeed.lastGoodRead = nowMs;
+    gWindSpeed.lastReadOk = true;
+    gWindSpeed.lastError = "";
   }
+  if(gWindDir.enabled) {
+    gWindDir.directionDeg = windDirDeg;
+    gWindDir.rawHex = rawHex;
+    gWindDir.lastPoll = nowMs;
+    gWindDir.lastGoodRead = nowMs;
+    gWindDir.lastReadOk = true;
+    gWindDir.lastError = "";
+  }
+  if(gRain.enabled && gRain.isModbus) {
+    gRain.rawValue = rawRain;
+    gRain.rainMm = rainMm;
+    gRain.percentWet = constrain(static_cast<int>(rawRain), 0, 100);
+    gRain.isRaining = (rawRain > 0);
+    gRain.rawHex = rawHex;
+    gRain.lastPoll = nowMs;
+    gRain.lastError = "";
+  }
+  if(gSht.enabled) {
+    gSht.humidityPct = humidityPct;
+    gSht.tempC = tempC;
+    gSht.rawHex = rawHex;
+    gSht.lastPoll = nowMs;
+    gSht.lastGoodRead = nowMs;
+    gSht.lastReadOk = true;
+    gSht.lastError = "";
+  }
+
   return true;
 }
 
@@ -200,14 +297,18 @@ void windDirPoll() {
 
   uint16_t vals[1];
   String err;
-  bool ok = modbusReadHoldingRegisters(gWindDir.modbusAddr, 0x0000, 1, vals, gWindDir.rawHex, err);
+  bool ok = modbusReadHoldingRegisters(gWindDir.modbusAddr,
+                                       gWindDir.modbusAddr == gWindSpeed.modbusAddr ? SJ57_IDX_WIND_DIR : 0x0000,
+                                       1, vals, gWindDir.rawHex, err);
 
   if(!ok) {
     gWindDir.lastReadOk = false;
     gWindDir.lastError = err;
     return;
   }
-  gWindDir.directionDeg = vals[0] / 10.0f;
+  gWindDir.directionDeg = (gWindDir.modbusAddr == gWindSpeed.modbusAddr)
+                            ? static_cast<float>(vals[0])
+                            : (vals[0] / 10.0f);
   gWindDir.lastReadOk = true;
   gWindDir.lastGoodRead = millis();
   gWindDir.lastError = "";
@@ -219,7 +320,9 @@ void shtSensorPoll() {
 
   uint16_t vals[2];
   String err;
-  bool ok = modbusReadHoldingRegisters(gSht.modbusAddr, 0x0000, 2, vals, gSht.rawHex, err);
+  bool ok = modbusReadHoldingRegisters(gSht.modbusAddr,
+                                       gSht.modbusAddr == gWindSpeed.modbusAddr ? SJ57_IDX_HUMIDITY : 0x0000,
+                                       2, vals, gSht.rawHex, err);
 
   if(!ok) {
     gSht.lastReadOk = false;
@@ -227,7 +330,7 @@ void shtSensorPoll() {
     return;
   }
   gSht.humidityPct = vals[0] / 10.0f;
-  gSht.tempC = vals[1] / 10.0f;
+  gSht.tempC = static_cast<int16_t>(vals[1]) / 10.0f;
   gSht.lastReadOk = true;
   gSht.lastGoodRead = millis();
   gSht.lastError = "";
@@ -240,14 +343,19 @@ void rainSensorPoll() {
   if(gRain.isModbus) {
     uint16_t vals[1];
     String err;
-    bool ok = modbusReadHoldingRegisters(gRain.modbusAddr, 0x0000, 1, vals, gRain.rawHex, err);
+    bool ok = modbusReadHoldingRegisters(gRain.modbusAddr,
+                                         gRain.modbusAddr == gWindSpeed.modbusAddr ? SJ57_IDX_RAIN : 0x0000,
+                                         1, vals, gRain.rawHex, err);
     if(!ok) {
       gRain.lastError = err;
       return;
     }
     gRain.rawValue = vals[0];
+    gRain.rainMm = vals[0] * 0.1f;
     gRain.percentWet = constrain(vals[0], 0, 100);
     gRain.lastError = "";
+    gRain.isRaining = vals[0] > 0;
+    return;
   } else {
     gRain.rawValue = analogRead(SENS_RAIN_PIN_DEFAULT);
     gRain.percentWet = map(gRain.rawValue, 4095, 0, 0, 100);
@@ -273,14 +381,37 @@ void mpu6050Init() {
   // --- Játéküzem / Ébresztés kalibráció (Kopogás-érzékelés) ---
   // High pass filter (5Hz) az egyenáramú gravitáció szűrésére
   mpu6050WriteReg(0x1C, 0x01); 
-  // Ütés/mozgás küszöbérték (1-255). 20 = közepes érzékenység. Finomhangold!
+  // Ütés/mozgás küszöbérték (1-255). 20 = közepes érzékenység (~40 mg).
   mpu6050WriteReg(0x1F, 20);
   // Mozgás időtartama (ms) - rövid impulzus elég a riasztáshoz
   mpu6050WriteReg(0x20, 2); 
-  // INT láb konfigurálása: Active HIGH, push-pull, 50us pulzus
-  mpu6050WriteReg(0x37, 0x00);
+  // Gyorsulásmérő bekapcsolási késleltetés + számláló csökkentés (adatlap 8.2 szekció)
+  mpu6050WriteReg(0x69, 0x15);
+  // INT láb: Active HIGH, push-pull, LATCHED (0x20) -> addig tartja HIGH-on, amíg a 0x3A regisztert ki nem olvassuk,
+  // így az ESP32 deep-sleep EXT1 ébresztés egyetlen rövid rántást sem mulaszt el!
+  mpu6050WriteReg(0x37, 0x20);
   // Motion Interrupt (MOT_EN) bekapcsolása
   mpu6050WriteReg(0x38, 0x40);
+}
+
+// Ultra-alacsony fogyasztású (~20 uA, a 3800 uA helyett!) hardveres mozgásőr mélyalvás idejére:
+// lekapcsolja mindhárom giroszkópot és a hőmérőt, és 5 Hz-es Cycle Mode-ban figyeli az elmozdulást.
+void mpu6050EnterLowPowerMotionWatch() {
+  // Először aktív állapotban beállítjuk a mozgásküszöböt és töröljük az esetleg bent ragadt INT latch-et
+  mpu6050WriteReg(0x6B, 0x00);
+  mpu6050WriteReg(0x6C, 0x07); // X/Y/Z giroszkóp azonnal standby-ba
+  mpu6050WriteReg(0x1C, 0x01); // 5 Hz HPF
+  mpu6050WriteReg(0x1F, 20);   // MOT_THR
+  mpu6050WriteReg(0x20, 2);    // MOT_DUR
+  mpu6050WriteReg(0x69, 0x15); // MOT_DETECT_CTRL
+  mpu6050WriteReg(0x37, 0x20); // LATCH_INT_EN = 1 (Active HIGH)
+  mpu6050WriteReg(0x38, 0x40); // MOT_EN = 1
+  (void)isKnockDetected();     // 0x3A olvasása -> INT láb garantáltan LOW szintre áll elalvás előtt!
+
+  // LP_WAKE_CTRL = 01 (5 Hz mintavétel ~20 uA) + mindhárom giroszkóp kikapcsolva (0x47)
+  mpu6050WriteReg(0x6C, 0x47);
+  // CYCLE = 1 (bit 5) + TEMP_DIS = 1 (bit 3) -> ~20 uA fogyasztás!
+  mpu6050WriteReg(0x6B, 0x28);
 }
 
 // Játszóüzem: Kopogás detektálása a regiszterből
@@ -299,6 +430,13 @@ bool isKnockDetected() {
 void mpu6050Poll() {
   if(!gMpu.enabled) return;
   gMpu.lastPoll = millis();
+
+#if CURRENT_DEVICE_ROLE == ROLE_MONITOR
+  // Ha Cycle Mode-ban aludt a szenzor, 2 ms-ra felébresztjük a friss 3D gravitációs vektor + hőmérséklet olvasásához
+  mpu6050WriteReg(0x6B, 0x00);
+  mpu6050WriteReg(0x6C, 0x07);
+  delay(2);
+#endif
 
   Wire.beginTransmission(MPU6050_ADDR);
   Wire.write(0x3B); 
@@ -588,7 +726,26 @@ void sensTestRun(const String& which) {
 
   if(!gRs485Initialized) rs485Init();
 
-  if(which == "windspeed") {
+  if(which == "sj57") {
+    uint8_t addr = gWindSpeed.modbusAddr > 0 ? gWindSpeed.modbusAddr : SJ57_SLAVE_ID_DEFAULT;
+    uint16_t regs[SJ57_REG_COUNT] = {0}; String err, raw;
+    bool ok = modbusReadHoldingRegisters(addr, SJ57_REG_START, SJ57_REG_COUNT, regs, raw, err);
+    gLastSensTestRaw = raw;
+    if(ok) {
+      gLastSensTestOk = true;
+      float ws = constrain(regs[SJ57_IDX_WIND_SPEED] * 0.1f, 0.0f, 30.0f);
+      float wd = regs[SJ57_IDX_WIND_DIR] * 1.0f;
+      float rn = regs[SJ57_IDX_RAIN] * 0.1f;
+      float hm = regs[SJ57_IDX_HUMIDITY] * 0.1f;
+      float tp = static_cast<int16_t>(regs[SJ57_IDX_TEMP]) * 0.1f;
+      gLastSensTestResult = "OK (SJ57 ID " + String(addr) + "): Szel " + String(ws, 1) + " m/s, Irany " +
+                            String(wd, 0) + ", Eso " + String(rn, 1) + " mm, Hom " + String(tp, 1) +
+                            " °C, Para " + String(hm, 1) + " %";
+    } else {
+      gLastSensTestResult = err;
+    }
+  }
+  else if(which == "windspeed") {
     uint16_t vals[1]; String err, raw;
     bool ok = modbusReadHoldingRegisters(gWindSpeed.modbusAddr, 0x0000, 1, vals, raw, err);
     gLastSensTestRaw = raw;
@@ -596,25 +753,29 @@ void sensTestRun(const String& which) {
     else   { gLastSensTestResult = err; }
   }
   else if(which == "winddir") {
+    uint16_t reg = (gWindDir.modbusAddr == gWindSpeed.modbusAddr) ? SJ57_IDX_WIND_DIR : 0x0000;
     uint16_t vals[1]; String err, raw;
-    bool ok = modbusReadHoldingRegisters(gWindDir.modbusAddr, 0x0000, 1, vals, raw, err);
+    bool ok = modbusReadHoldingRegisters(gWindDir.modbusAddr, reg, 1, vals, raw, err);
     gLastSensTestRaw = raw;
-    if(ok) { gLastSensTestOk = true; gLastSensTestResult = "OK: " + String(vals[0]/10.0f,0) + " fok (cim " + String(gWindDir.modbusAddr) + ")"; }
+    float deg = (reg == SJ57_IDX_WIND_DIR) ? static_cast<float>(vals[0]) : (vals[0] / 10.0f);
+    if(ok) { gLastSensTestOk = true; gLastSensTestResult = "OK: " + String(deg, 0) + " fok (cim " + String(gWindDir.modbusAddr) + ")"; }
     else   { gLastSensTestResult = err; }
   }
   else if(which == "sht") {
+    uint16_t reg = (gSht.modbusAddr == gWindSpeed.modbusAddr) ? SJ57_IDX_HUMIDITY : 0x0000;
     uint16_t vals[2]; String err, raw;
-    bool ok = modbusReadHoldingRegisters(gSht.modbusAddr, 0x0000, 2, vals, raw, err);
+    bool ok = modbusReadHoldingRegisters(gSht.modbusAddr, reg, 2, vals, raw, err);
     gLastSensTestRaw = raw;
-    if(ok) { gLastSensTestOk = true; gLastSensTestResult = "OK: " + String(vals[1]/10.0f,1) + " °C, " + String(vals[0]/10.0f,0) + "% RH (cím " + String(gSht.modbusAddr) + ")"; }
+    if(ok) { gLastSensTestOk = true; gLastSensTestResult = "OK: " + String(static_cast<int16_t>(vals[1])/10.0f,1) + " °C, " + String(vals[0]/10.0f,1) + "% RH (cím " + String(gSht.modbusAddr) + ")"; }
     else   { gLastSensTestResult = err; }
   }
   else if(which == "rain") {
     if(gRain.isModbus) {
+      uint16_t reg = (gRain.modbusAddr == gWindSpeed.modbusAddr) ? SJ57_IDX_RAIN : 0x0000;
       uint16_t vals[1]; String err, raw;
-      bool ok = modbusReadHoldingRegisters(gRain.modbusAddr, 0x0000, 1, vals, raw, err);
+      bool ok = modbusReadHoldingRegisters(gRain.modbusAddr, reg, 1, vals, raw, err);
       gLastSensTestRaw = raw;
-      if(ok) { gLastSensTestOk = true; gLastSensTestResult = "OK: nyers ertek " + String(vals[0]) + " (cim " + String(gRain.modbusAddr) + ")"; }
+      if(ok) { gLastSensTestOk = true; gLastSensTestResult = "OK: " + String(vals[0] * 0.1f, 1) + " mm [nyers: " + String(vals[0]) + "] (cim " + String(gRain.modbusAddr) + ")"; }
       else   { gLastSensTestResult = err; }
     } else {
       int raw = analogRead(SENS_RAIN_PIN_DEFAULT);
@@ -668,9 +829,23 @@ void sensorsLoop() {
   if(millis() - gLastSensorPoll < SENS_POLL_INTERVAL_MS) return;
   gLastSensorPoll = millis();
 
+  // Ha az RS485 szenzorok közös SJ57 egységen vannak (alapértelmezetten Slave ID 3),
+  // egyetlen atomi 6-regiszteres blokkolvasással kérdezzük le az összeset (2500 ms ciklussal)!
+  const bool anyRs485Enabled = gWindSpeed.enabled || gWindDir.enabled || gSht.enabled || (gRain.enabled && gRain.isModbus);
+  const bool unifiedSj57 = anyRs485Enabled &&
+      (gWindSpeed.modbusAddr == gWindDir.modbusAddr) &&
+      (gWindSpeed.modbusAddr == gSht.modbusAddr);
+
   for(uint8_t tries = 0; tries < 8; tries++) {
     uint8_t step = gSensorPollStep;
     gSensorPollStep = (gSensorPollStep + 1) % 8;
+
+    if(unifiedSj57 && step <= 3) {
+      gSensorPollStep = 4;
+      pollSj57SensorBlock(gWindSpeed.modbusAddr);
+      if(gRain.enabled && !gRain.isModbus) rainSensorPoll();
+      return;
+    }
 
     if(step == 0 && gWindSpeed.enabled) { windSpeedPoll(); return; }
     if(step == 1 && gWindDir.enabled)   { windDirPoll(); return; }

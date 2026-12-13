@@ -1,6 +1,6 @@
 #include "syrup_manager.h"
 #include "NtfyClient.h"
-#include "web_common.h"
+#include "diag_log.h"
 
 extern NtfyClient ntfy;
 

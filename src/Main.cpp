@@ -1,19 +1,16 @@
 /*
- * KB SIM7000G vezérlő
- * ===================
- * Board    : ESP32 Dev Module (Arduino IDE)
- *            vagy platform=espressif32 / board=esp32dev (PlatformIO)
- * Könyvtár : TinyGSM (vshymanskyy/TinyGSM) >= 0.11.7
+ * KB SIM7000G / ESP32-S3 vezérlő (Headless – BLE / ESP-NOW / CAN / GSM)
  */
 
 #include <Arduino.h>
 #include <Wire.h>
 #include <WiFi.h>
-#include <DNSServer.h>
+#include <esp_wifi.h>
 #include <EEPROM.h>
 #include <LittleFS.h>
 #include "config.h"
 #include "crypto.h"
+#include "diag_log.h"
 #include "gnss_mgr.h"
 #include "modem_mgr.h"
 #include "NtfyClient.h"
@@ -21,114 +18,76 @@
 #include "supabase_sync.h"
 #include "connections.h"
 #include "time_mgr.h"
-#include "web_ui.h"
 #include "wifi_sta.h"
-#include "web_diag.h"
-#include "web_config.h"
 #include "syrup_manager.h"
+#include "ble_comm.h"
 
-// Ha be van kapcsolva a vezetékes CAN mód, beemeljük a CAN kommunikációs modult is
 #if IS_WIRED_CAN
 #include "can_comm.h"
 #endif
 
-#include "ble_comm.h"
+#if CURRENT_DEVICE_ROLE == ROLE_MONITOR
+#include "server_comm.h"
+#endif
 
-// ─── Globálisok ─────────────────────────────────────────────
-
-extern String gReportTimes;
-extern void initIotRoutes();
-
-// Külső függvény hivatkozások
-extern String loadReportConfig();
+// ─── Külső hivatkozások ─────────────────────────────────────
 extern void monitorCall();
 extern void updateModemStats();
-extern void checkAndSendScheduledReport();
 extern int gSmsInboxLimit;
 extern bool gNtfyStartupMsg;
 
+// ─── Globális állapotok ─────────────────────────────────────
 HardwareSerial modemSerial(1);
 TinyGsm        modem(modemSerial);
-bool gStartupNtfySent = false;
-bool gDelayedWifiStarted = false;
+bool           gStartupNtfySent = false;
+bool           gDelayedWifiStarted = false;
 
 NtfyClient     ntfy(modemSerial, "kb_sim7000g_balazs", "ntfy.sh");
 
-DNSServer      dnsServer;
-
-ModemState     gModem;
-LedConfig      gLed;
-GnssState      gGnss;
-DataConnState  gData;
-WindSpeedState gWindSpeed;
-WindDirState   gWindDir;
-ShtSensorState gSht;
+ModemState      gModem;
+LedConfig       gLed;
+GnssState       gGnss;
+DataConnState   gData;
+WindSpeedState  gWindSpeed;
+WindDirState    gWindDir;
+ShtSensorState  gSht;
 RainSensorState gRain;
 Mpu6050State    gMpu;
-Ltr390State      gLtr;
+Ltr390State     gLtr;
 
-String         gApSSID    = "";
-String         gStaSSID = "";
-String         gStaPass = "";
 int            gRadioMode = 0; // 0: ESP-NOW, 1: LoRa
-String         gApPass    = DEFAULT_AP_PASS;
 uint8_t        gApChannel = DEFAULT_CHANNEL;
 unsigned long  gLastSms   = 0;
-bool           gDiagEnabled = true;
 
 bool           gModemInitRequested = false;
 
-bool           gSmsSendRequested = false;
-String         gSmsPendingNum    = "";
-String         gSmsPendingText   = "";
+bool           gSmsSendRequested  = false;
+String         gSmsPendingNum     = "";
+String         gSmsPendingText    = "";
 bool           gSmsSendInProgress = false;
 bool           gSmsSendDone       = false;
-String         gSmsSendResult     = ""; 
+String         gSmsSendResult     = "";
 
 // ─── IP5306 Tápvezérlés (T-SIM7000G specifikus) ─────────────
-#define IP5306_ADDR 0x75
+#define IP5306_ADDR         0x75
 #define IP5306_REG_SYS_CTL0 0x00
 
 bool setPowerBoostKeepOn(bool en) {
   Wire.beginTransmission(IP5306_ADDR);
   Wire.write(IP5306_REG_SYS_CTL0);
-  Wire.write(en ? 0x37 : 0x35); // Bit1: 1 engedélyezi a boost fenntartását
+  Wire.write(en ? 0x37 : 0x35);
   return Wire.endTransmission() == 0;
 }
 
 // ─── Segédfüggvények ────────────────────────────────────────
-
 void loadSmsInboxLimit() {
   gSmsInboxLimit = EEPROM.read(ADDR_SMS_INBOX_LIMIT);
-  if(gSmsInboxLimit == 0 || gSmsInboxLimit == 255) {
-      gSmsInboxLimit = SMS_INBOX_DEFAULT_LIMIT;
+  if (gSmsInboxLimit == 0 || gSmsInboxLimit == 255) {
+    gSmsInboxLimit = SMS_INBOX_DEFAULT_LIMIT;
   }
-}
-
-String macSuffix() {
-  uint8_t mac[6]; WiFi.macAddress(mac);
-  char s[7]; snprintf(s, sizeof(s), "%02X%02X%02X", mac[3], mac[4], mac[5]);
-  return String(s);
-}
-
-void startAP() {
-  if (WiFi.status() == WL_CONNECTED) {
-    WiFi.mode(WIFI_AP_STA);
-  } else {
-    WiFi.mode(WIFI_AP);
-  }
-  
-  bool hideAp = EEPROM.read(ADDR_AP_HIDE) == 1; 
-  
-  WiFi.softAP(gApSSID.c_str(), gApPass.c_str(), gApChannel, hideAp);
-  
-  Serial.println("[AP] SSID: " + gApSSID + (hideAp ? " (Rejtett)" : ""));
-  Serial.println("[AP] IP:   " + WiFi.softAPIP().toString());
-  Serial.println("[AP] CH:   " + String(gApChannel));
 }
 
 // ─── LED Kezelés ────────────────────────────────────────────
-
 enum class LedPhase {
   NET_ON, NET_GAP1, NET_GAP2, NET_OFF_PAUSE,
   GNSS_ON, GNSS_GAP1, GNSS_GAP2, GNSS_OFF_PAUSE,
@@ -136,24 +95,23 @@ enum class LedPhase {
 };
 static LedPhase ledPhase = LedPhase::NET_ON;
 static unsigned long ledPhaseStart = 0;
-static uint8_t ledBlinkStep = 0; 
 
 void updateLED() {
-  if(gLed.mode == LED_MODE_AT_NETLIGHT) return;
+  if (gLed.mode == LED_MODE_AT_NETLIGHT) return;
 
   int pin = currentLedGpio();
-  if(pin < 0) return;
+  if (pin < 0) return;
 
-  if(gLed.manualOverride) {
+  if (gLed.manualOverride) {
     digitalWrite(pin, gLed.triggerOn ? HIGH : LOW);
     return;
   }
 
-  if(!gModem.powered || (gModem.initAttempts > 0 && !gModem.uartResponding)) {
+  if (!gModem.powered || (gModem.initAttempts > 0 && !gModem.uartResponding)) {
     unsigned long now = millis();
     static unsigned long fallbackT = 0;
     static bool fallbackS = false;
-    if(now - fallbackT >= 150) {
+    if (now - fallbackT >= 150) {
       fallbackS = !fallbackS;
       digitalWrite(pin, fallbackS);
       fallbackT = now;
@@ -166,76 +124,67 @@ void updateLED() {
 
   unsigned long now = millis();
   unsigned long elapsed = now - ledPhaseStart;
+  auto nextPhase = [&](LedPhase p) { ledPhase = p; ledPhaseStart = now; };
 
-  auto nextPhase = [&](LedPhase p){ ledPhase = p; ledPhaseStart = now; ledBlinkStep = 0; };
-
-  switch(ledPhase) {
+  switch (ledPhase) {
     case LedPhase::NET_ON:
       digitalWrite(pin, HIGH);
-      if(elapsed >= 150) {
+      if (elapsed >= 150) {
         digitalWrite(pin, LOW);
-        if(netOk) {
-          nextPhase(LedPhase::NET_OFF_PAUSE);
-        } else {
-          nextPhase(LedPhase::NET_GAP1);
-        }
+        nextPhase(netOk ? LedPhase::NET_OFF_PAUSE : LedPhase::NET_GAP1);
       }
       break;
     case LedPhase::NET_GAP1:
-      if(elapsed >= 120) nextPhase(LedPhase::NET_GAP2);
+      if (elapsed >= 120) nextPhase(LedPhase::NET_GAP2);
       break;
     case LedPhase::NET_GAP2:
       digitalWrite(pin, HIGH);
-      if(elapsed >= 120 + 150) {
+      if (elapsed >= 270) {
         digitalWrite(pin, LOW);
         nextPhase(LedPhase::NET_OFF_PAUSE);
       }
       break;
     case LedPhase::NET_OFF_PAUSE:
-      if(elapsed >= 300) nextPhase(LedPhase::GNSS_ON);
+      if (elapsed >= 300) nextPhase(LedPhase::GNSS_ON);
       break;
 
     case LedPhase::GNSS_ON:
       digitalWrite(pin, HIGH);
-      if(elapsed >= 150) {
+      if (elapsed >= 150) {
         digitalWrite(pin, LOW);
-        if(gnssOk) {
-          nextPhase(LedPhase::GNSS_OFF_PAUSE);
-        } else {
-          nextPhase(LedPhase::GNSS_GAP1);
-        }
+        nextPhase(gnssOk ? LedPhase::GNSS_OFF_PAUSE : LedPhase::GNSS_GAP1);
       }
       break;
     case LedPhase::GNSS_GAP1:
-      if(elapsed >= 120) nextPhase(LedPhase::GNSS_GAP2);
+      if (elapsed >= 120) nextPhase(LedPhase::GNSS_GAP2);
       break;
     case LedPhase::GNSS_GAP2:
       digitalWrite(pin, HIGH);
-      if(elapsed >= 120 + 150) {
+      if (elapsed >= 270) {
         digitalWrite(pin, LOW);
         nextPhase(LedPhase::GNSS_OFF_PAUSE);
       }
       break;
     case LedPhase::GNSS_OFF_PAUSE:
-      if(elapsed >= 300) nextPhase(LedPhase::LONG_PAUSE);
+      if (elapsed >= 300) nextPhase(LedPhase::LONG_PAUSE);
       break;
 
     case LedPhase::LONG_PAUSE:
-      if(elapsed >= 1000) nextPhase(LedPhase::NET_ON);
+      if (elapsed >= 1000) nextPhase(LedPhase::NET_ON);
       break;
   }
 }
 
 // ─── Soros Port Parancsok ───────────────────────────────────
-
 void handleSerial() {
-  if(!Serial.available()) return;
-  Serial.setTimeout(50); 
-  String cmd = Serial.readStringUntil('\n'); cmd.trim();
-  if(cmd.length()==0) return;
+  if (!Serial.available()) return;
+  Serial.setTimeout(50);
+  String cmd = Serial.readStringUntil('\n');
+  cmd.trim();
+  if (cmd.length() == 0) return;
   Serial.println(">> " + cmd);
 
-  if(cmd == "status") {
+  if (cmd == "status") {
     Serial.println("Modem ready:   " + String(gModem.ready));
     Serial.println("Registered:    " + String(gModem.registered));
     Serial.println("Operator:      " + gModem.operatorName);
@@ -244,39 +193,41 @@ void handleSerial() {
     Serial.println("CCID:          " + gModem.simCCID);
     Serial.println("IMEI:          " + gModem.simIMEI);
     Serial.println("Ido/NTP:       " + String(gTime.synced ? "OK " : "nincs ") + gTime.localTime);
-    Serial.println("AP SSID:       " + gApSSID);
-    Serial.println("AP IP:         " + WiFi.softAPIP().toString());
-    if(gSta.mode == NetMode::STA_CONNECTED) {
+    Serial.println("MAC:           " + WiFi.macAddress());
+    Serial.println("ESP-NOW CH:    " + String(WiFi.channel()));
+    if (gSta.mode == NetMode::STA_CONNECTED) {
       Serial.println("STA SSID:      " + gSta.targetSSID);
       Serial.println("STA IP:        " + WiFi.localIP().toString());
-      Serial.println("Web URL:       http://" + WiFi.localIP().toString() + "/");
-    } else {
-      Serial.println("Web URL:       http://" + WiFi.softAPIP().toString() + "/");
     }
     Serial.println("Free heap:     " + String(ESP.getFreeHeap()));
-    Serial.println("Uptime:        " + String(millis()/1000) + "s");
+    Serial.println("Uptime:        " + String(millis() / 1000) + "s");
   }
-  else if(cmd == "reinit") {
+  else if (cmd == "reinit") {
     Serial.println("Modem ujraindit...");
     gModemInitRequested = true;
   }
-  else if(cmd == "diag") {
+  else if (cmd == "diag") {
     Serial.println("=== DIAG LOG ===");
     Serial.print(diagDump());
     Serial.println("================");
   }
-  else if(cmd.startsWith("at ")) {
+  else if (cmd == "ble") {
+    startBlePairingMode(180);
+    Serial.println("BLE ablak megnyitva (180 mp).");
+  }
+  else if (cmd.startsWith("at ")) {
     String atcmd = cmd.substring(3);
     modemSerial.println("AT" + atcmd);
     delay(500);
-    while(modemSerial.available()) Serial.write(modemSerial.read());
+    while (modemSerial.available()) Serial.write(modemSerial.read());
     Serial.println();
   }
-  else if(cmd == "help") {
+  else if (cmd == "help") {
     Serial.println("Parancsok:");
     Serial.println("  status   - modem/halozat allapot");
     Serial.println("  reinit   - modem ujraindit");
     Serial.println("  diag     - esemenynaplo");
+    Serial.println("  ble      - BLE ablak nyitasa (180s)");
     Serial.println("  at <cmd> - AT parancs kuldese (pl: at +CSQ)");
     Serial.println("  help     - ez a lista");
   }
@@ -286,20 +237,29 @@ void handleSerial() {
 }
 
 // ─── Fő Ciklusok ────────────────────────────────────────────
-
 void setup() {
   Serial.begin(115200);
+
+#if CURRENT_DEVICE_ROLE == ROLE_MONITOR && !IS_WIRED_CAN
+  delay(40);
+  Serial.println(F("\n=== KB Kaptarmonitor (ROLE_MONITOR) ebredes ==="));
+  Wire.begin(SENS_I2C1_SDA_DEFAULT, SENS_I2C1_SCL_DEFAULT);
+  EEPROM.begin(EEPROM_SIZE);
+  runMonitorWakeCycle();
+  return;
+#endif
+
   delay(500);
-  Serial.println(F("\n=== KB SIM7000G indul ==="));
-  
+  Serial.println(F("\n=== KB Szerver indul (Headless) ==="));
+
   Wire.begin(SENS_I2C1_SDA_DEFAULT, SENS_I2C1_SCL_DEFAULT);
   delay(50);
   if (setPowerBoostKeepOn(true)) {
-      Serial.println("IP5306 Boost engedélyezve.");
+    Serial.println("IP5306 Boost engedelyezve.");
   }
-  
-  modemSerial.setRxBufferSize(1024); 
-  
+
+  modemSerial.setRxBufferSize(1024);
+
   if (!LittleFS.begin(true)) Serial.println("LittleFS MOUNT HIBA");
   else Serial.println("LittleFS OK");
 
@@ -312,162 +272,117 @@ void setup() {
   loadSensorConfig();
   sensorsApplyEnabled();
   loadNtfyConfig();
-  initDiagRoutes();
-  initConfigRoutes();
-  initIotRoutes();
 
-  gReportTimes = loadReportConfig();
-  gApPass    = loadApPass();
   gApChannel = EEPROM.read(ADDR_CHANNEL);
-  if(gApChannel < 1 || gApChannel > 13) gApChannel = DEFAULT_CHANNEL;
+  if (gApChannel < 1 || gApChannel > 13) gApChannel = DEFAULT_CHANNEL;
 
-  gApSSID = loadApSSID();
-  if (gApSSID.length() == 0) {
-    gApSSID = "KB-teszt-" + macSuffix();
-  }
-
-  diagAdd("Wi-Fi tisztítása...");
   WiFi.disconnect(true, true);
-  
-  startAP();
-  dnsServer.start(53, "*", WiFi.softAPIP());
-  webBegin();
+  WiFi.mode(WIFI_STA);
+  esp_wifi_set_channel(gApChannel, WIFI_SECOND_CHAN_NONE);
 
-  server.begin();
-  dnsServer.start(DNS_PORT_NUM, "*", WiFi.softAPIP()); 
-  Serial.println("[WEB] Aszinkron Webszerver és Captive Portal elindítva.");
-
-  // Szerepkör és kommunikációs mód szerinti inicializálás
-  #if IS_WIRED_CAN
-    initCanBus();
-    Serial.println("[COMM] Vezetékes CAN busz (TJA1043) inicializálva.");
-  #else
-    initServerEspNow();
-  #endif
+#if IS_WIRED_CAN
+  initCanBus();
+  Serial.println("[COMM] Vezetekes CAN busz (TJA1043) inicializalva.");
+#else
+  initServerEspNow();
+#endif
 
   ntfy.setDebugStream(&Serial);
   ntpStart();
 
   gModem.bootTime = millis();
-  
-  #if CURRENT_DEVICE_ROLE == ROLE_SERVER
-    modemPowerOn(); 
-    initSupabaseSync();
-    initBleServer();
-    syrupManagerInit();
-  #elif CURRENT_DEVICE_ROLE == ROLE_WEATHER_STATION
-    // Ha különálló időjárás-állomás vezetékes módban
-    Serial.println("[ROLE] Különálló időjárás-állomás indítva.");
-  #elif CURRENT_DEVICE_ROLE == ROLE_SCALE
-    // Ha különálló mérleg
-    Serial.println("[ROLE] Mérleg szerepkör indítva.");
-  #endif
 
-  diagAdd("Rendszer UI elindult.");
-  Serial.println(F("=== Kész. Ird 'help' a serial parancsokhoz. ==="));
+#if CURRENT_DEVICE_ROLE == ROLE_SERVER
+  modemPowerOn();
+  initSupabaseSync();
+  initBleServer();
+  syrupManagerInit();
+#elif CURRENT_DEVICE_ROLE == ROLE_WEATHER_STATION
+  Serial.println("[ROLE] Kulonallo idojaras-allomas inditva.");
+#elif CURRENT_DEVICE_ROLE == ROLE_SCALE
+  Serial.println("[ROLE] Merleg szerepkor inditva.");
+#endif
+
+  diagAdd("Rendszer elindult (Headless).");
+  Serial.println(F("=== Kesz. Ird 'help' a serial parancsokhoz. ==="));
 }
 
 void loop() {
+#if IS_WIRED_CAN
+  canBusLoop();
+#endif
 
-  dnsServer.processNextRequest();
-  if(gSta.mode == NetMode::AP || gSta.mode == NetMode::STA_CONNECTING) {
-    dnsServer.processNextRequest();
+#if CURRENT_DEVICE_ROLE == ROLE_SERVER
+  if (!gDelayedWifiStarted && gModem.ready) {
+    static unsigned long modemStableTime = 0;
+    if (modemStableTime == 0) modemStableTime = millis();
+
+    if (millis() - modemStableTime > 5000) {
+      gDelayedWifiStarted = true;
+      diagAdd("Hardver stabilizalodott. Mentett Wi-Fi (STA) keresese a hatterben...");
+      esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+      wifiStaTryAutoConnect();
+    }
   }
-  loopWeb();
 
-  // Vezetékes CAN busz hurok futtatása minden vezetékes egységen
-  #if IS_WIRED_CAN
-    canBusLoop();
-  #endif
+  static bool startupPhaseDone = false;
+  if (!startupPhaseDone && millis() - gModem.bootTime > 2500) {
+    startupPhaseDone = true;
+    diagAdd("SIM7000G halozatkereses inditasa...");
+    gModemInitRequested = true;
+  }
 
-  #if CURRENT_DEVICE_ROLE == ROLE_SERVER
-    if (!gDelayedWifiStarted && gModem.ready) {
-      static unsigned long modemStableTime = 0;
-      if (modemStableTime == 0) modemStableTime = millis();
-
-      if (millis() - modemStableTime > 5000) {
-        gDelayedWifiStarted = true;
-        diagAdd("Hardver stabilizálódott. Otthoni Wi-Fi keresése a háttérben...");
-        WiFi.setSleep(false);
-        wifiStaTryAutoConnect();
-      }
+  if (gModemInitRequested) {
+    gModemInitRequested = false;
+    bool ok = modemInit();
+    diagAdd(ok ? "Modem init OK" : "Modem init HIBA: " + gModem.lastError);
+    if (ok) {
+      gnssStart();
+      dataConnEnable();
     }
+  }
 
-    static bool startupPhaseDone = false;
-    if (!startupPhaseDone && millis() - gModem.bootTime > 2500) {
-      startupPhaseDone = true;
-      diagAdd("SIM7000G hálózatkeresés indítása a háttérben...");
-      gModemInitRequested = true; 
+  monitorCall();
+  updateModemStats();
+  gnssLoop();
+  ntpLoop();
+  smsInboxLoop();
+
+  if (!gStartupNtfySent && gTime.synced && gData.active) {
+    gStartupNtfySent = true;
+    if (gNtfyStartupMsg) {
+      diagAdd("NTP szinkronizalva. Boot teszt uzenet kuldese...");
+      bool sent = ntfy.send("A szerver elindult es az ido szinkronizalva van!", "Rendszer Start", NtfyPriority::Default);
+      diagAdd(sent ? "Ntfy boot uzenet elkuldve." : "Ntfy kuldesi hiba.");
     }
+  }
 
-    if(gModemInitRequested) {
-      gModemInitRequested = false;
-      bool ok = modemInit();
-      diagAdd(ok ? "Modem init OK" : "Modem init HIBA: " + gModem.lastError);
-      if(ok) {
-        gnssStart(); 
-        dataConnEnable();
-      }
+  if (gSmsSendRequested) {
+    gSmsSendRequested = false;
+    gSmsSendInProgress = true;
+    gSmsSendDone = false;
+    String err = sendSMS(gSmsPendingNum, gSmsPendingText);
+    gSmsSendResult = err;
+    gSmsSendDone = true;
+    gSmsSendInProgress = false;
+    if (err.length() == 0) {
+      gLastSms = millis();
+      diagAdd("SMS OK -> " + gSmsPendingNum + " (" + String(gSmsPendingText.length()) + " kar)");
+    } else {
+      diagAdd("SMS HIBA -> " + gSmsPendingNum + ": " + err);
     }
+  }
 
-    monitorCall();
-    updateModemStats();
-    gnssLoop();
-    ntpLoop();
-    smsInboxLoop();
-
-    static unsigned long lastReportCheck = 0;
-    if (millis() - lastReportCheck > 15000) { 
-      lastReportCheck = millis();
-      checkAndSendScheduledReport();
-    }
-    
-    if (!gStartupNtfySent && gTime.synced && gData.active) {
-      gStartupNtfySent = true; 
-      if (gNtfyStartupMsg) {
-        diagAdd("NTP szinkronizálva. Ntfy boot teszt küldés indítása...");
-        bool sent = ntfy.send("A szerver elindult és az idő szinkronizálva van!", "Rendszer Start", NtfyPriority::Default);
-        diagAdd(sent ? "Ntfy boot üzenet sikeresen elküldve!" : "Ntfy küldési hiba!");
-      } else {
-        diagAdd("Indulási ntfy üzenet letiltva a beállításokban.");
-      }
-    }
-
-    if(gSmsSendRequested) {
-      gSmsSendRequested = false;
-      gSmsSendInProgress = true;
-      gSmsSendDone = false;
-      String err = sendSMS(gSmsPendingNum, gSmsPendingText);
-      gSmsSendResult = err;
-      gSmsSendDone = true;
-      gSmsSendInProgress = false;
-      if(err.length() == 0) {
-        gLastSms = millis();
-        diagAdd("SMS OK -> " + gSmsPendingNum + " (" + String(gSmsPendingText.length()) + " kar)");
-      } else {
-        diagAdd("SMS HIBA -> " + gSmsPendingNum + ": " + err);
-      }
-    }
-
-    supabaseSyncLoop();
-  #endif
+  supabaseSyncLoop();
+#endif
 
   updateLED();
   handleSerial();
   wifiStaLoop();
   wifiStaWatchdog();
   sensorsLoop();
-  knockLoop();
   bleLoop();
   syrupManagerLoop();
 
-  if (isSecretKnockUnlocked()) {
-    clearSecretKnock();
-    diagAdd("Titkos kód (3 kopp) megadva! AP elindítása...");
-    Serial.println("KOPOGÁS ÉRZÉKELVE! AP indul.");
-    startAP();
-  }
-
-  // CPU tehermentesítés & FreeRTOS IDLE hook engedélyezése (alacsonyabb fogyasztás, melegedésgátlás)
   delay(2);
 }

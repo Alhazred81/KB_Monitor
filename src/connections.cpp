@@ -1,26 +1,30 @@
 #include "connections.h"
 #include "config.h"
+#include "diag_log.h"
+#include "syrup_manager.h"
+#include "ble_comm.h"
 #include <WiFi.h>
 #include <ArduinoJson.h>
 #include <LittleFS.h>
 #include <RadioLib.h>
 #include <SPI.h>
 #include <Preferences.h>
-#include "web_common.h"
 #include <esp_wifi.h>
-#include "syrup_manager.h"
-#include "ble_comm.h"
+#include <time.h>
 
-unsigned long currentServerTimestamp = 1787680000; 
+static uint32_t getCurrentSyncedUnixTimestamp() {
+    time_t nowUtc = time(nullptr);
+    return (nowUtc > 1704067200L) ? static_cast<uint32_t>(nowUtc) : 0U;
+}
+
 extern uint8_t gApChannel;
 
 // --- PÁROSÍTÁSHOZ SZÜKSÉGES GLOBÁLIS VÁLTOZÓK ---
 volatile bool gPairingMode = false;
 volatile uint8_t gNewlyPairedMonitorId = 0;
 String gRegMacAddress = "";
-// ------------------------------------------------
 
-// ─── WEBES DIAGNOSZTIKA NAPLÓ ÉS RAM GYORSTÁR ───
+// ─── DIAGNOSZTIKA NAPLÓ ÉS RAM GYORSTÁR ───
 static String gRadioLog = "";
 RadioNodeState gRadioNodes[MAX_RADIO_NODES];
 int gRadioNodeCount = 0;
@@ -28,7 +32,7 @@ int gRadioNodeCount = 0;
 String getRadioLog() { return gRadioLog; }
 void clearRadioLog() { gRadioLog = ""; }
 
-// ─── ESP-NOW DEDIKÁLT PUFFER A DIAG Csempéhez ───
+// ─── ESP-NOW DEDIKÁLT PUFFER ───
 #define MAX_ESP_NOW_LOGS 15
 static String espNowLogs[MAX_ESP_NOW_LOGS];
 static int espNowLogHead = 0;
@@ -37,7 +41,7 @@ static int espNowLogCount = 0;
 uint8_t loadSavedEspNowChannel() {
     Preferences prefs;
     prefs.begin("wifi_cfg", true);
-    uint8_t ch = prefs.getUChar("esp_channel", 1); 
+    uint8_t ch = prefs.getUChar("esp_channel", 1);
     prefs.end();
     return ch;
 }
@@ -58,14 +62,15 @@ void addEspNowLog(const String& mac, const String& info) {
 }
 
 String getEspNowLogsJson() {
-    String json = "[";
+    JsonDocument doc;
+    JsonArray arr = doc.to<JsonArray>();
     int start = (espNowLogCount < MAX_ESP_NOW_LOGS) ? 0 : espNowLogHead;
     for (int i = 0; i < espNowLogCount; i++) {
-        if (i > 0) json += ",";
         int idx = (start + i) % MAX_ESP_NOW_LOGS;
-        json += "\"" + jsEscape(espNowLogs[idx]) + "\"";
+        arr.add(espNowLogs[idx]);
     }
-    json += "]";
+    String json;
+    serializeJson(doc, json);
     return json;
 }
 
@@ -78,13 +83,16 @@ void addLogEntry(const String& proto, const String& mac, const String& info) {
 }
 
 // Gyorstár frissítő függvény
-void updateNodeRamCache(const String& mac, float temp, float hum, float vbat) {
+void updateNodeRamCache(const String& mac, float temp, float hum, float vbat, uint32_t reportedKeyVer) {
     for (int i = 0; i < gRadioNodeCount; i++) {
         if (gRadioNodes[i].macAddress == mac) {
             gRadioNodes[i].tempInt = temp;
             gRadioNodes[i].humidity = hum;
             gRadioNodes[i].vbat = vbat;
             gRadioNodes[i].lastSeen = millis();
+            if (reportedKeyVer > 0) {
+                gRadioNodes[i].knownBleKeyVer = reportedKeyVer;
+            }
             return;
         }
     }
@@ -94,11 +102,20 @@ void updateNodeRamCache(const String& mac, float temp, float hum, float vbat) {
         gRadioNodes[gRadioNodeCount].humidity = hum;
         gRadioNodes[gRadioNodeCount].vbat = vbat;
         gRadioNodes[gRadioNodeCount].lastSeen = millis();
+        gRadioNodes[gRadioNodeCount].knownBleKeyVer = reportedKeyVer;
+        gRadioNodes[gRadioNodeCount].nextKeyChunkPage = 0;
         gRadioNodeCount++;
     }
 }
 
-SPIClass spiLoRa(FSPI); 
+static RadioNodeState* findNodeInRamCache(const String& mac) {
+    for (int i = 0; i < gRadioNodeCount; i++) {
+        if (gRadioNodes[i].macAddress == mac) return &gRadioNodes[i];
+    }
+    return nullptr;
+}
+
+SPIClass spiLoRa(FSPI);
 SX1262 radio = new Module(LORA_NSS, LORA_DIO1, LORA_RST, LORA_BUSY);
 volatile bool loraReceivedFlag = false;
 
@@ -122,6 +139,29 @@ void processIncomingJson(const String& payload, const String& protocol, const St
     if (commType == "tel") commType = "comm_tel";
 
     String deviceMac = doc["device_mac"] | doc["m"] | fallbackMac;
+    uint32_t reportedKv = doc["kv"] | 0;
+    if (reportedKv > 0) {
+        RadioNodeState* st = findNodeInRamCache(deviceMac);
+        if (st) st->knownBleKeyVer = reportedKv;
+    }
+
+    // Ha egy kaptármonitor piszkáláskor helyben meghallotta a Főni / Segítő BLE-jelét (0xBEE5)
+    if (doc["boss_tag"].is<const char*>()) {
+        String who = doc["boss_tag"].as<String>();
+        if (who.length() > 0) {
+            activateBossMaintenanceMode(1800, "monitor_ble:" + who);
+            addLogEntry(protocol, deviceMac, "Főni/Segítő helyi BLE azonosítva a kaptárnál: " + who);
+        }
+    }
+
+    // Ha egy korábban ellopott / AirTag módba kapcsolt monitor visszatért
+    if (doc["stolen_recovered"] == true) {
+        addLogEntry(protocol, deviceMac, "VISSZAKERÜLT KAPTÁR! Lopott AirTag jeladó mód leállítva.");
+    }
+
+    if (commType == "server_ping") {
+        return;
+    }
 
     if (commType == "refill_req" || commType == "szirup_req") {
         String targetTank = doc["tank_id"] | "ABC";
@@ -142,7 +182,6 @@ void processIncomingJson(const String& payload, const String& protocol, const St
         return;
     }
 
-    // Ha telemetriában érkezik dőlés / nyitás jelzés, szintén átfuttatjuk a Főni-ellenőrzőn!
     bool isTilted = doc["is_tilted"] | false;
     float tiltDeg = doc["tilt_deg"] | doc["tilt"] | 0.0f;
     if (isTilted || fabs(tiltDeg) >= 25.0f) {
@@ -154,15 +193,14 @@ void processIncomingJson(const String& payload, const String& protocol, const St
         float vbat = doc["sensors"]["power"]["battery_v"] | doc["v"] | 0.0;
         float temp = doc["sensors"]["sht40"]["temp_c"] | doc["tp"] | 0.0;
         float hum = doc["sensors"]["sht40"]["humidity_pct"] | doc["hm"] | 0.0;
-        
+
         info = "Akku: " + String(vbat, 2) + "V, Belső Hő: " + String(temp, 1) + "°C";
         updateNodeRamCache(deviceMac, temp, hum, vbat);
 
-        // Szirup szint (ultrahang) jelentés a syrup_managernek
-        if (doc["sensors"].containsKey("feeder_distance_mm")) {
+        if (doc["sensors"]["feeder_distance_mm"].is<uint16_t>()) {
             uint16_t distMm = doc["sensors"]["feeder_distance_mm"];
             syrupReportFeederLevel(deviceMac.c_str(), distMm);
-        } else if (doc.containsKey("feed_mm")) {
+        } else if (doc["feed_mm"].is<uint16_t>()) {
             uint16_t distMm = doc["feed_mm"];
             syrupReportFeederLevel(deviceMac.c_str(), distMm);
         }
@@ -194,19 +232,38 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
 
     JsonDocument ackDoc;
     ackDoc["comm_type"] = "comm_ack";
-    ackDoc["sleep_sec"] = random(5, 21);
-    ackDoc["timestamp"] = currentServerTimestamp; 
+    ackDoc["sleep_sec"] = 300;
+    ackDoc["timestamp"] = getCurrentSyncedUnixTimestamp();
     ackDoc["server_rssi"] = rssi;
     ackDoc["boss_present"] = isBossMaintenanceActive();
+    ackDoc["kv"] = getAuthorizedBleKeysVersion();
+
+    RadioNodeState* nodeSt = findNodeInRamCache(String(macStr));
+    uint32_t nodeKv = nodeSt ? nodeSt->knownBleKeyVer : 0;
+    if (getAuthorizedBleKeysVersion() > 0 && nodeKv != getAuthorizedBleKeysVersion()) {
+        uint8_t page = nodeSt ? nodeSt->nextKeyChunkPage : 0;
+        uint8_t totalPages = 0;
+        String chunkStr = exportCompactBleKeyChunkJson(nodeKv, page, &totalPages);
+        if (chunkStr.length() > 0) {
+            JsonDocument chunkDoc;
+            if (!deserializeJson(chunkDoc, chunkStr)) {
+                ackDoc["kp"] = chunkDoc["kp"];
+                ackDoc["kt"] = chunkDoc["kt"];
+                ackDoc["k"] = chunkDoc["k"];
+                if (nodeSt && totalPages > 0) {
+                    nodeSt->nextKeyChunkPage = (page + 1) % totalPages;
+                }
+            }
+        }
+    }
 
     bool cfgLocked = false;
     uint16_t cfgAcousticMin = 60;
     if (getMuleHiveConfig(String(macStr), &cfgLocked, &cfgAcousticMin)) {
         ackDoc["locked"] = cfgLocked;
         ackDoc["acoustic_min"] = cfgAcousticMin;
-    } 
+    }
 
-    // Ha a monitor SZTOJ üzemmódban van (ütközés miatt várakoztatva)
     uint32_t remSec = 0;
     if (syrupIsMonitorInSztoj(macStr, &remSec)) {
         ackDoc["cmd"] = "sztoj";
@@ -219,6 +276,13 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
     serializeJson(ackDoc, ackPayload);
 
     if (!esp_now_is_peer_exist(mac_addr)) {
+        esp_now_peer_num_t pn = {};
+        if (esp_now_get_peer_num(&pn) == ESP_OK && pn.total_num >= 18) {
+            esp_now_peer_info_t oldPeer = {};
+            if (esp_now_fetch_peer(true, &oldPeer) == ESP_OK) {
+                esp_now_del_peer(oldPeer.peer_addr);
+            }
+        }
         esp_now_peer_info_t peerInfo = {};
         memcpy(peerInfo.peer_addr, mac_addr, 6);
         peerInfo.channel = 0;
@@ -233,7 +297,6 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
     }
 }
 
-// Kompatibilis ESP-NOW fogadó callback
 void onEspNowReceive(const uint8_t *mac_addr, const uint8_t *incomingData, int len) {
     if (!mac_addr) return;
 
@@ -241,16 +304,30 @@ void onEspNowReceive(const uint8_t *mac_addr, const uint8_t *incomingData, int l
     snprintf(macStr, sizeof(macStr), "%02X:%02X:%02X:%02X:%02X:%02X",
              mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5]);
 
-    int rssi = -65; 
-    String payload = String((char*)incomingData, len);
+    int rssi = -65;
 
-    // --- DIAGNOSZTIKA: Nyers bejövő csomag naplózása ---
+    if (len == sizeof(HiveDataMsg) && incomingData[0] != '{') {
+        const HiveDataMsg* bin = reinterpret_cast<const HiveDataMsg*>(incomingData);
+        float vbat = bin->battery_mv / 1000.0f;
+        updateNodeRamCache(String(macStr), bin->temp_c, bin->humidity_pct, vbat);
+        if (bin->feed_distance_mm > 0) {
+            syrupReportFeederLevel(macStr, bin->feed_distance_mm);
+        }
+        if (bin->reason == WAKE_ALARM_TILT) {
+            triggerMonitorMovementAlert(String(macStr), "Bináris dőlés/mozgás riasztás", 30.0f);
+        }
+        addLogEntry("ESP-NOW", String(macStr),
+                    "Bináris telemetria (ID #" + String(bin->monitor_id) +
+                    ", Hő: " + String(bin->temp_c, 1) + "°C, Akku: " + String(vbat, 2) + "V)");
+        sendEspNowAck(mac_addr, rssi);
+        return;
+    }
+
+    String payload = String((char*)incomingData, len);
     Serial.printf("[ESP-NOW DIAG] Bejövő tőle: %s | Tartalom: %s\n", macStr, payload.c_str());
-    // ----------------------------------------------------
 
     addEspNowLog(String(macStr), "Méret: " + String(len) + "b");
 
-    // --- PÁROSÍTÁS (KNOCK) ELKAPÁSA ---
     JsonDocument tempDoc;
     DeserializationError jsonErr = deserializeJson(tempDoc, payload);
     if (!jsonErr) {
@@ -258,12 +335,12 @@ void onEspNowReceive(const uint8_t *mac_addr, const uint8_t *incomingData, int l
         if (commType == "knock") {
             if (gPairingMode) {
                 Serial.printf("[ESP-NOW] Párosítási kérés érkezett: %s\n", macStr);
-                
+
                 JsonDocument ackDoc;
                 ackDoc["t"] = "knock_ack";
                 String ackPayload;
                 serializeJson(ackDoc, ackPayload);
-                
+
                 if (!esp_now_is_peer_exist(mac_addr)) {
                     esp_now_peer_info_t peerInfo = {};
                     memcpy(peerInfo.peer_addr, mac_addr, 6);
@@ -271,22 +348,20 @@ void onEspNowReceive(const uint8_t *mac_addr, const uint8_t *incomingData, int l
                     peerInfo.encrypt = false;
                     esp_now_add_peer(&peerInfo);
                 }
-                
+
                 esp_now_send(mac_addr, (uint8_t*)ackPayload.c_str(), ackPayload.length());
-                
+
                 gRegMacAddress = String(macStr);
-                gNewlyPairedMonitorId = 99; 
-                gPairingMode = false;      
-                
+                gNewlyPairedMonitorId = 99;
+                gPairingMode = false;
+
                 Serial.println("[ESP-NOW] Párosítás sikeres, knock_ack elküldve!");
             } else {
-                // Szigorú megvezetés, ha a szerver nincs haverkodó üzemben
-                Serial.printf("[ESP-NOW] na na na, so geht es aber nicht, du kleiner Drecksack (MAC: %s)\n", macStr);
+                Serial.printf("[ESP-NOW] Párosítás elutasítva, nincs aktív párosítási mód (MAC: %s)\n", macStr);
             }
-            return; 
+            return;
         }
     }
-    // ----------------------------------
 
     String logMsg = "ESP-NOW csomag érkezett (" + String(len) + " bájt) | Nyers: " + payload;
     addLogEntry("ESP-NOW", String(macStr), logMsg);
@@ -297,16 +372,16 @@ void onEspNowReceive(const uint8_t *mac_addr, const uint8_t *incomingData, int l
 
 void initServerEspNow() {
     Serial.printf("[WIFI/ESP-NOW] Indítás a szinkronizált %d. csatornán...\n", gApChannel);
-    
+
     esp_wifi_set_channel(gApChannel, WIFI_SECOND_CHAN_NONE);
 
     if (esp_now_init() != ESP_OK) {
         Serial.println("ESP-NOW inicializálás HIBA a szerveren!");
         return;
     }
-    
+
     esp_now_register_recv_cb((esp_now_recv_cb_t)onEspNowReceive);
-    
+
     Serial.println("[ESP-NOW] Készen áll a rögzített csatornán.");
 }
 
@@ -315,10 +390,30 @@ bool sendLoraAck(const String& targetMac, int rssi) {
     JsonDocument ackDoc;
     ackDoc["comm_type"] = "comm_ack";
     ackDoc["target_mac"] = targetMac;
-    ackDoc["sleep_sec"] = random(5, 21);
-    ackDoc["timestamp"] = currentServerTimestamp;
+    ackDoc["sleep_sec"] = 300;
+    ackDoc["timestamp"] = getCurrentSyncedUnixTimestamp();
     ackDoc["server_rssi"] = rssi;
     ackDoc["boss_present"] = isBossMaintenanceActive();
+    ackDoc["kv"] = getAuthorizedBleKeysVersion();
+
+    RadioNodeState* loraNodeSt = findNodeInRamCache(targetMac);
+    uint32_t loraNodeKv = loraNodeSt ? loraNodeSt->knownBleKeyVer : 0;
+    if (getAuthorizedBleKeysVersion() > 0 && loraNodeKv != getAuthorizedBleKeysVersion()) {
+        uint8_t page = loraNodeSt ? loraNodeSt->nextKeyChunkPage : 0;
+        uint8_t totalPages = 0;
+        String chunkStr = exportCompactBleKeyChunkJson(loraNodeKv, page, &totalPages);
+        if (chunkStr.length() > 0) {
+            JsonDocument chunkDoc;
+            if (!deserializeJson(chunkDoc, chunkStr)) {
+                ackDoc["kp"] = chunkDoc["kp"];
+                ackDoc["kt"] = chunkDoc["kt"];
+                ackDoc["k"] = chunkDoc["k"];
+                if (loraNodeSt && totalPages > 0) {
+                    loraNodeSt->nextKeyChunkPage = (page + 1) % totalPages;
+                }
+            }
+        }
+    }
 
     String ackPayload;
     serializeJson(ackDoc, ackPayload);
@@ -335,7 +430,7 @@ bool sendLoraAck(const String& targetMac, int rssi) {
 }
 
 bool initServerLoRa() {
-    if(!LittleFS.begin(true)){
+    if (!LittleFS.begin(true)) {
         Serial.println("[FS] LittleFS hiba!");
     }
 

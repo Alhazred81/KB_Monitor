@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -17,6 +18,7 @@ class ManagedUserProfile {
   final String email;
   final String displayName;
   final String role; // 'admin' | 'helper' | 'viewer'
+  final bool isApproved;
   final bool isActive;
   final DateTime? createdAt;
 
@@ -25,16 +27,25 @@ class ManagedUserProfile {
     required this.email,
     required this.displayName,
     required this.role,
+    required this.isApproved,
     required this.isActive,
     this.createdAt,
   });
 
+  String get username => AuthService.extractUsernameFromStoredEmail(
+    email,
+    fallback: displayName,
+  );
+
   factory ManagedUserProfile.fromJson(Map<String, dynamic> json) {
+    final String parsedRole = (json['role'] ?? 'viewer').toString();
     return ManagedUserProfile(
       id: (json['id'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
       displayName: (json['display_name'] ?? 'Méhész').toString(),
-      role: (json['role'] ?? 'viewer').toString(),
+      role: parsedRole,
+      isApproved:
+          json['is_approved'] as bool? ?? (parsedRole == 'admin'),
       isActive: json['is_active'] as bool? ?? true,
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'].toString())?.toLocal()
@@ -92,6 +103,7 @@ class AuthService extends ChangeNotifier {
   AuthService._internal();
 
   static const int kBleManufacturerId = 0xBEE5;
+  static const String kSyntheticEmailDomain = 'kaptar.local';
   static const Duration kDefaultFieldShiftDuration = Duration(hours: 3);
   static const Duration kBackgroundRelockGrace = Duration(minutes: 2);
 
@@ -99,10 +111,77 @@ class AuthService extends ChangeNotifier {
     'hive_monitor/ble_beacon',
   );
 
+  /// Sima felhasználónév normalizálása (ékezetek/szóközök kezelésével) és belső
+  /// Supabase Auth szintetikus azonosítóvá alakítása (`<username>@kaptar.local`),
+  /// hogy a felhasználónak soha ne kelljen e-mail címet megadnia!
+  static String normalizeUsernameSlug(String raw) {
+    String s = raw.trim().toLowerCase();
+    const Map<String, String> accents = {
+      'á': 'a',
+      'é': 'e',
+      'í': 'i',
+      'ó': 'o',
+      'ö': 'o',
+      'ő': 'o',
+      'ú': 'u',
+      'ü': 'u',
+      'ű': 'u',
+    };
+    accents.forEach((k, v) => s = s.replaceAll(k, v));
+    s = s.replaceAll(RegExp(r'\s+'), '_');
+    s = s.replaceAll(RegExp(r'[^a-z0-9._-]'), '');
+    return s;
+  }
+
+  static String usernameToSupabaseEmail(String rawUsernameOrEmail) {
+    final trimmed = rawUsernameOrEmail.trim();
+    if (trimmed.isEmpty) return '';
+    // Visszafelé kompatibilitás: ha valaki korábbi valós e-mailt írna be, azt is elfogadja
+    if (trimmed.contains('@') && trimmed.contains('.')) {
+      return trimmed.toLowerCase();
+    }
+    final slug = normalizeUsernameSlug(trimmed);
+    if (slug.isEmpty) return '';
+    return '$slug@$kSyntheticEmailDomain';
+  }
+
+  static String extractUsernameFromStoredEmail(
+    String? storedEmail, {
+    String fallback = '',
+  }) {
+    final raw = (storedEmail ?? '').trim();
+    if (raw.isEmpty) return fallback;
+    if (raw.toLowerCase().endsWith('@$kSyntheticEmailDomain')) {
+      return raw.substring(0, raw.length - (kSyntheticEmailDomain.length + 1));
+    }
+    if (raw.contains('@')) {
+      return raw.split('@').first;
+    }
+    return raw;
+  }
+
   final LocalAuthentication _localAuth = LocalAuthentication();
-  final http.Client _http = http.Client();
+  http.Client? _httpClientInstance;
+  http.Client get _http {
+    if (_httpClientInstance != null) return _httpClientInstance!;
+    final raw = HttpClient()
+      ..maxConnectionsPerHost = 3
+      ..idleTimeout = const Duration(seconds: 4);
+    _httpClientInstance = IOClient(raw);
+    return _httpClientInstance!;
+  }
+
+  /// Azonnali TCP/TLS socket bontás az app bezárásakor vagy háttérbe küldésekor.
+  void closeNetworkConnections() {
+    final client = _httpClientInstance;
+    _httpClientInstance = null;
+    try {
+      client?.close();
+    } catch (_) {}
+  }
 
   bool _initialized = false;
+  bool _userManagementEnabled = false; // Alapértelmezetten KIKAPCSOLVA!
   bool _busy = false;
   String? _lastError;
   bool _migrationMissingWarning = false;
@@ -112,6 +191,7 @@ class AuthService extends ChangeNotifier {
   String? _userEmail;
   String _displayName = 'Méhész';
   String _role = 'viewer'; // 'admin' | 'helper' | 'viewer'
+  bool _isApproved = true;
   bool _isAccountActive = true;
   String? _accessToken;
   String? _refreshToken;
@@ -143,6 +223,7 @@ class AuthService extends ChangeNotifier {
   List<ManagedBleDevice> _allDevices = [];
 
   bool get isInitialized => _initialized;
+  bool get isUserManagementEnabled => _userManagementEnabled;
   bool get isBusy => _busy;
   String? get lastError => _lastError;
   bool get migrationMissingWarning => _migrationMissingWarning;
@@ -150,22 +231,40 @@ class AuthService extends ChangeNotifier {
   bool get isAuthenticated => _userId != null && _userId!.isNotEmpty;
   String? get userId => _userId;
   String get userEmail => _userEmail ?? '';
-  String get displayName => _displayName;
-  String get role => _role;
-  bool get isAccountActive => _isAccountActive;
+  String get username => extractUsernameFromStoredEmail(
+    _userEmail,
+    fallback: _displayName,
+  );
+  String get displayName =>
+      !_userManagementEnabled ? 'Főni (Belépés nélkül)' : _displayName;
+  String get role => !_userManagementEnabled ? 'admin' : _role;
+  bool get isApproved => !_userManagementEnabled || _isApproved;
+  bool get isAccountActive => !_userManagementEnabled || _isAccountActive;
   String? get accessToken => _accessToken;
 
-  bool get isAdmin => isAuthenticated && _isAccountActive && _role == 'admin';
+  bool get isAdmin =>
+      !_userManagementEnabled ||
+      (isAuthenticated && _isAccountActive && _isApproved && _role == 'admin');
   bool get canEditHives =>
-      isAuthenticated &&
-      _isAccountActive &&
-      (_role == 'admin' || _role == 'helper');
+      !_userManagementEnabled ||
+      (isAuthenticated &&
+          _isAccountActive &&
+          _isApproved &&
+          (_role == 'admin' || _role == 'helper'));
   bool get canDisarmHiveAlarms =>
-      isAuthenticated &&
-      _isAccountActive &&
-      (_role == 'admin' || _role == 'helper');
+      !_userManagementEnabled ||
+      (isAuthenticated &&
+          _isAccountActive &&
+          _isApproved &&
+          (_role == 'admin' || _role == 'helper'));
   bool get isViewerOnly =>
-      !isAuthenticated || !_isAccountActive || _role == 'viewer';
+      _userManagementEnabled &&
+      (!isAuthenticated ||
+          !_isAccountActive ||
+          !_isApproved ||
+          _role == 'viewer');
+  int get pendingApprovalCount =>
+      _allProfiles.where((u) => !u.isApproved && u.isActive).length;
 
   String get roleDisplayLabel {
     switch (_role) {
@@ -179,7 +278,8 @@ class AuthService extends ChangeNotifier {
   }
 
   bool get hasPinConfigured => _pinHash != null && _pinHash!.isNotEmpty;
-  bool get needsInitialPinSetup => isAuthenticated && !hasPinConfigured;
+  bool get needsInitialPinSetup =>
+      _userManagementEnabled && isAuthenticated && !hasPinConfigured;
   bool get biometricEnabled => _biometricEnabled;
   bool get deviceSupportsBiometrics => _deviceSupportsBiometrics;
 
@@ -191,7 +291,11 @@ class AuthService extends ChangeNotifier {
       : Duration.zero;
 
   bool get isSessionLocked =>
-      isAuthenticated && !needsInitialPinSetup && _isSessionLocked && !isFieldShiftActive;
+      _userManagementEnabled &&
+      isAuthenticated &&
+      !needsInitialPinSetup &&
+      _isSessionLocked &&
+      !isFieldShiftActive;
 
   String get deviceId => _deviceId;
   String get deviceLabel => _deviceLabel;
@@ -226,6 +330,10 @@ class AuthService extends ChangeNotifier {
     if (_initialized) return;
     final prefs = await SharedPreferences.getInstance();
 
+    // 0. Felhasználókezelés főkapcsoló (alapértelmezetten: false = KIKAPCSOLVA!)
+    _userManagementEnabled =
+        prefs.getBool('user_management_enabled') ?? false;
+
     // 1. Eszköz kriptográfiai BLE-azonosítójának betöltése vagy egyszeri generálása
     _deviceId = prefs.getString('auth_ble_device_id') ?? '';
     _bleTagId = prefs.getString('auth_ble_tag_id') ?? '';
@@ -254,6 +362,7 @@ class AuthService extends ChangeNotifier {
     _userEmail = prefs.getString('auth_user_email');
     _displayName = prefs.getString('auth_display_name') ?? 'Méhész';
     _role = prefs.getString('auth_user_role') ?? 'viewer';
+    _isApproved = prefs.getBool('auth_account_approved') ?? (_role == 'admin');
     _isAccountActive = prefs.getBool('auth_account_active') ?? true;
     _accessToken = prefs.getString('auth_access_token');
     _refreshToken = prefs.getString('auth_refresh_token');
@@ -278,8 +387,11 @@ class AuthService extends ChangeNotifier {
       _deviceSupportsBiometrics = false;
     }
 
-    // Ha be van jelentkezve és nincs aktív 3 órás Terepi műszak, hidegindításkor kérjük a biometriát/PIN-t!
-    if (isAuthenticated && hasPinConfigured && !isFieldShiftActive) {
+    // Ha be van kapcsolva a felhasználókezelés, be van jelentkezve és nincs aktív 3 órás Terepi műszak, hidegindításkor kérjük a biometriát/PIN-t!
+    if (_userManagementEnabled &&
+        isAuthenticated &&
+        hasPinConfigured &&
+        !isFieldShiftActive) {
       _isSessionLocked = true;
     }
 
@@ -287,10 +399,48 @@ class AuthService extends ChangeNotifier {
     _startPeriodicTimers();
     notifyListeners();
 
-    if (isAuthenticated) {
+    if (_userManagementEnabled && isAuthenticated) {
       unawaited(_refreshSessionAndProfileSilently());
       unawaited(_syncBleBeaconAdvertising());
     }
+  }
+
+  Future<void> setUserManagementEnabled(bool enabled) async {
+    if (_userManagementEnabled == enabled) return;
+    _userManagementEnabled = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('user_management_enabled', enabled);
+
+    if (!enabled) {
+      _isSessionLocked = false;
+      _lastError = null;
+      await _stopBleAdvertisingNative();
+      unawaited(_syncStrictRlsModeToSupabase(false));
+    } else if (isAuthenticated) {
+      unawaited(_refreshSessionAndProfileSilently());
+      unawaited(_syncBleBeaconAdvertising());
+      if (isAdmin) {
+        unawaited(_syncStrictRlsModeToSupabase(true));
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> _syncStrictRlsModeToSupabase(bool strictEnabled) async {
+    if (!isSupabaseConfigured) return;
+    final base = _cleanSupabaseBaseUrl();
+    try {
+      await _http
+          .patch(
+            Uri.parse('$base/rest/v1/app_security_config?id=eq.1'),
+            headers: _authedRestHeaders(),
+            body: jsonEncode({
+              'strict_auth_only': strictEnabled,
+              'updated_at': DateTime.now().toUtc().toIso8601String(),
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
   }
 
   void _startPeriodicTimers() {
@@ -312,9 +462,12 @@ class AuthService extends ChangeNotifier {
     });
   }
 
-  /// App életciklus kezelése: ha 2 percnél tovább volt háttérben ÉS nincs Terepi műszak, visszazár!
+  /// App életciklus kezelése: háttérbe küldéskor / bezáráskor azonnal bontjuk a nyitott
+  /// HTTP/TLS kapcsolatokat, és ha 2 percnél tovább volt háttérben (Terepi műszak nélkül), visszazár!
   void onAppLifecycleChanged(bool inForeground) {
     if (!inForeground) {
+      closeNetworkConnections();
+      if (!_userManagementEnabled) return;
       _backgroundedAt = DateTime.now();
       // Ha aktív a Terepi műszak, a BLE sugárzás a háttérben is tovább fut!
       if (!isFieldShiftActive) {
@@ -322,6 +475,8 @@ class AuthService extends ChangeNotifier {
       }
       return;
     }
+
+    if (!_userManagementEnabled) return;
 
     if (isAuthenticated && hasPinConfigured && !isFieldShiftActive) {
       if (_backgroundedAt != null &&
@@ -340,7 +495,7 @@ class AuthService extends ChangeNotifier {
   // ==========================================================================
 
   Future<bool> signInWithPassword({
-    required String email,
+    required String username,
     required String password,
   }) async {
     final base = _cleanSupabaseBaseUrl();
@@ -348,6 +503,13 @@ class AuthService extends ChangeNotifier {
     if (base.isEmpty || key.isEmpty) {
       _lastError =
           'Előbb állítsd be a Supabase URL-t és Anon kulcsot a jobb felső fogaskerék ikonnal!';
+      notifyListeners();
+      return false;
+    }
+
+    final resolvedEmail = usernameToSupabaseEmail(username);
+    if (resolvedEmail.isEmpty) {
+      _lastError = 'Adj meg érvényes felhasználónevet (betűk, számok)!';
       notifyListeners();
       return false;
     }
@@ -365,7 +527,7 @@ class AuthService extends ChangeNotifier {
               'Content-Type': 'application/json',
             },
             body: jsonEncode({
-              'email': email.trim(),
+              'email': resolvedEmail,
               'password': password,
             }),
           )
@@ -401,9 +563,9 @@ class AuthService extends ChangeNotifier {
   }
 
   Future<String?> signUpWithPassword({
-    required String email,
+    required String username,
     required String password,
-    required String displayName,
+    String? displayName,
   }) async {
     final base = _cleanSupabaseBaseUrl();
     final key = _anonKey();
@@ -413,6 +575,20 @@ class AuthService extends ChangeNotifier {
       notifyListeners();
       return _lastError;
     }
+
+    final cleanUsername = username.trim();
+    final resolvedEmail = usernameToSupabaseEmail(cleanUsername);
+    if (resolvedEmail.isEmpty || normalizeUsernameSlug(cleanUsername).length < 2) {
+      _lastError =
+          'A felhasználónév legalább 2 karakter legyen (betűk, számok)!';
+      notifyListeners();
+      return _lastError;
+    }
+
+    final chosenDisplayName =
+        (displayName != null && displayName.trim().isNotEmpty)
+        ? displayName.trim()
+        : cleanUsername;
 
     _busy = true;
     _lastError = null;
@@ -427,12 +603,11 @@ class AuthService extends ChangeNotifier {
               'Content-Type': 'application/json',
             },
             body: jsonEncode({
-              'email': email.trim(),
+              'email': resolvedEmail,
               'password': password,
               'data': {
-                'display_name': displayName.trim().isEmpty
-                    ? email.trim().split('@').first
-                    : displayName.trim(),
+                'username': normalizeUsernameSlug(cleanUsername),
+                'display_name': chosenDisplayName,
               },
             }),
           )
@@ -454,7 +629,10 @@ class AuthService extends ChangeNotifier {
 
       // Ha a Supabase-ben ki van kapcsolva a Confirm Email, azonnal kapunk access_token-t!
       if (body['access_token'] != null) {
-        await _applyAuthSessionPayload(body, fallbackDisplayName: displayName);
+        await _applyAuthSessionPayload(
+          body,
+          fallbackDisplayName: chosenDisplayName,
+        );
         await fetchOwnProfileAndSyncDevice();
         _isSessionLocked = false;
         _busy = false;
@@ -463,10 +641,13 @@ class AuthService extends ChangeNotifier {
         return null;
       }
 
-      // Ha be van kapcsolva az e-mail visszaigazolás a Supabase projektben:
+      // Ha be van kapcsolva a Confirm Email a Supabase Auth beállításokban:
       _busy = false;
+      _lastError =
+          'A Supabase projektben még be van kapcsolva az e-mail visszaigazolás! '
+          'Kapcsold ki a Supabase Dashboard → Authentication → Providers → Email → "Confirm email" kapcsolót, hogy sima felhasználónévvel azonnal működjön!';
       notifyListeners();
-      return 'CONFIRM_EMAIL_REQUIRED';
+      return _lastError;
     } catch (e) {
       _lastError = 'Hálózati hiba regisztrációkor: $e';
       _busy = false;
@@ -478,13 +659,13 @@ class AuthService extends ChangeNotifier {
   String _translateAuthError(String raw, int status) {
     final lower = raw.toLowerCase();
     if (lower.contains('invalid login credentials')) {
-      return 'Hibás e-mail cím vagy jelszó!';
+      return 'Hibás felhasználónév vagy jelszó!';
     }
     if (lower.contains('email not confirmed')) {
-      return 'Az e-mail cím még nincs visszaigazolva! Kattints a kapott megerősítő linkre (vagy kapcsold ki a Confirm Email opciót a Supabase Auth beállításokban).';
+      return 'A Supabase-ben kapcsold ki a "Confirm email" opciót (Authentication → Providers → Email), hogy e-mail nélkül lehessen belépni!';
     }
     if (lower.contains('user already registered')) {
-      return 'Ezzel az e-mail címmel már létezik regisztráció!';
+      return 'Ez a felhasználónév már foglalt!';
     }
     if (lower.contains('password should be at least')) {
       return 'A jelszónak legalább 6 karakter hosszúnak kell lennie!';
@@ -535,6 +716,7 @@ class AuthService extends ChangeNotifier {
     }
     await prefs.setString('auth_display_name', _displayName);
     await prefs.setString('auth_user_role', _role);
+    await prefs.setBool('auth_account_approved', _isApproved);
     await prefs.setBool('auth_account_active', _isAccountActive);
     if (_accessToken != null) {
       await prefs.setString('auth_access_token', _accessToken!);
@@ -624,6 +806,7 @@ class AuthService extends ChangeNotifier {
         // A migráció még nem futott le: az első belépőt Főniként kezeljük helyben, és jelezzük az SQL futtatását!
         _migrationMissingWarning = true;
         _role = 'admin';
+        _isApproved = true;
         _isAccountActive = true;
         await _persistAuthState();
         notifyListeners();
@@ -638,6 +821,7 @@ class AuthService extends ChangeNotifier {
             Map<String, dynamic>.from(rows.first as Map),
           );
           _role = prof.role;
+          _isApproved = prof.isApproved;
           _isAccountActive = prof.isActive;
           if (prof.displayName.isNotEmpty) {
             _displayName = prof.displayName;
@@ -646,7 +830,15 @@ class AuthService extends ChangeNotifier {
         }
       }
 
-      await syncThisPhoneBleDeviceToSupabase();
+      if (_userManagementEnabled && isAdmin) {
+        unawaited(_syncStrictRlsModeToSupabase(true));
+      }
+
+      if (_isApproved && _isAccountActive) {
+        await syncThisPhoneBleDeviceToSupabase();
+      } else {
+        await _stopBleAdvertisingNative();
+      }
       if (isAdmin) {
         await loadAllUsersAndDevicesForAdmin();
       }
@@ -745,6 +937,7 @@ class AuthService extends ChangeNotifier {
     _refreshToken = null;
     _tokenExpiresAt = null;
     _role = 'viewer';
+    _isApproved = false;
     _isAccountActive = true;
     _isSessionLocked = false;
     _fieldShiftUntil = null;
@@ -907,6 +1100,8 @@ class AuthService extends ChangeNotifier {
     if (!Platform.isAndroid) return;
 
     final bool shouldAdvertise =
+        _userManagementEnabled &&
+        isAuthenticated &&
         canDisarmHiveAlarms &&
         _deviceBleEnabled &&
         (!isSessionLocked || isFieldShiftActive);
@@ -1006,6 +1201,7 @@ class AuthService extends ChangeNotifier {
   Future<bool> adminUpdateUserRoleOrStatus({
     required String targetUserId,
     String? newRole,
+    bool? newIsApproved,
     bool? newIsActive,
   }) async {
     if (!isAdmin || !isSupabaseConfigured) return false;
@@ -1016,6 +1212,7 @@ class AuthService extends ChangeNotifier {
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       };
       if (newRole != null) patch['role'] = newRole;
+      if (newIsApproved != null) patch['is_approved'] = newIsApproved;
       if (newIsActive != null) patch['is_active'] = newIsActive;
 
       final res = await _http

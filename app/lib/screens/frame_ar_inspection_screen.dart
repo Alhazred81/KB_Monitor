@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -81,34 +80,26 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
   }
 
   void _generateFrameData() {
-    final rand = math.Random();
-    final bool hasQueen = rand.nextDouble() > 0.45;
-    final bool hasSwarmCells = rand.nextDouble() > 0.65;
-    final int swarmCount = hasSwarmCells ? (rand.nextInt(3) + 1) : 0;
-
-    final int cappedBrood = 45 + rand.nextInt(25);
-    final int openBrood = 10 + rand.nextInt(15);
-    final int honey = 12 + rand.nextInt(16);
-    final int pollen = 8 + rand.nextInt(10);
-    final int droneBrood = rand.nextInt(5);
-    final int beeCount = 1100 + rand.nextInt(600);
-
+    // Nincs random anyabölcső / rajzásveszély / betegséggenerálás:
+    // tiszta, semleges kiindulási értékek, hogy ne kerüljenek véletlenszerű
+    // mű-bölcsők vagy ál-feladatok az adatbázisba!
+    final String queenYearLabel = widget.hive.queen?.vintage ?? 'Ismeretlen';
     _currentData = _FrameArData(
       frameNumber: _frameSequenceNumber,
-      queenDetected: hasQueen,
-      queenX: 0.48 + (rand.nextDouble() * 0.16 - 0.08),
-      queenY: 0.58 + (rand.nextDouble() * 0.14 - 0.07),
-      queenColor: 'Fehér (2026)',
-      cappedBroodPct: cappedBrood,
-      openBroodPct: openBrood,
-      honeyPct: honey,
-      estimatedHoneyKg: (honey * 0.055).toDouble(),
-      pollenPct: pollen,
-      droneBroodPct: droneBrood,
-      queenCellsCount: swarmCount,
-      estimatedBeesCount: beeCount,
-      coveragePct: (75 + rand.nextInt(20)),
-      broodPattern: cappedBrood >= 55 ? 'Kompakt táblás fiasítás' : 'Jó fiasítás, elszórt mézzel',
+      queenDetected: false,
+      queenX: 0.50,
+      queenY: 0.55,
+      queenColor: queenYearLabel,
+      cappedBroodPct: 0,
+      openBroodPct: 0,
+      honeyPct: 0,
+      estimatedHoneyKg: 0.0,
+      pollenPct: 0,
+      droneBroodPct: 0,
+      queenCellsCount: 0,
+      estimatedBeesCount: 0,
+      coveragePct: 0,
+      broodPattern: 'Szemrevételezés rögzítve',
     );
   }
 

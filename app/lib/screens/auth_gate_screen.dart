@@ -15,11 +15,10 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     with WidgetsBindingObserver {
   final AuthService _auth = AuthService.instance;
 
-  // Login / Regisztráció mezők
+  // Login / Regisztráció mezők (sima felhasználónév + jelszó, e-mail nélkül!)
   bool _isRegisterMode = false;
-  final TextEditingController _emailCtrl = TextEditingController();
+  final TextEditingController _usernameCtrl = TextEditingController();
   final TextEditingController _passwordCtrl = TextEditingController();
-  final TextEditingController _nameCtrl = TextEditingController();
   bool _obscurePass = true;
 
   // Kesztyűbarát PIN beállító és feloldó mezők
@@ -43,21 +42,26 @@ class _AuthGateScreenState extends State<AuthGateScreen>
 
   @override
   void dispose() {
+    _auth.closeNetworkConnections();
     WidgetsBinding.instance.removeObserver(this);
     _auth.removeListener(_onAuthChanged);
-    _emailCtrl.dispose();
+    _usernameCtrl.dispose();
     _passwordCtrl.dispose();
-    _nameCtrl.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (_auth.isUserManagementEnabled && _auth.isSessionLocked) {
+        HiveRepository.instance.setAppLifecycleActive(true);
+      }
       _auth.onAppLifecycleChanged(true);
       if (_auth.isSessionLocked && !_didAutoPromptBio) {
         _triggerAutoBiometricOnce();
       }
+    } else if (state == AppLifecycleState.inactive) {
+      HiveRepository.instance.flushPendingLocalStateImmediately();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
@@ -159,12 +163,12 @@ class _AuthGateScreenState extends State<AuthGateScreen>
   }
 
   Future<void> _submitAuthForm() async {
-    final email = _emailCtrl.text.trim();
+    final username = _usernameCtrl.text.trim();
     final pass = _passwordCtrl.text;
-    if (email.isEmpty || pass.isEmpty) {
+    if (username.isEmpty || pass.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Add meg az e-mail címet és a jelszót!'),
+          content: Text('Add meg a felhasználónevet és a jelszót!'),
           backgroundColor: Colors.orange,
         ),
       );
@@ -173,27 +177,19 @@ class _AuthGateScreenState extends State<AuthGateScreen>
 
     if (_isRegisterMode) {
       final err = await _auth.signUpWithPassword(
-        email: email,
+        username: username,
         password: pass,
-        displayName: _nameCtrl.text.trim(),
+        displayName: username,
       );
       if (!mounted) return;
-      if (err == 'CONFIRM_EMAIL_REQUIRED') {
-        setState(() => _isRegisterMode = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Fiók létrehozva! Erősítsd meg az e-mail címed a kapott levélben, majd lépj be.',
-            ),
-            backgroundColor: Colors.teal,
-            duration: Duration(seconds: 5),
-          ),
-        );
-      } else if (err == null) {
+      if (err == null) {
         _passwordCtrl.clear();
       }
     } else {
-      final ok = await _auth.signInWithPassword(email: email, password: pass);
+      final ok = await _auth.signInWithPassword(
+        username: username,
+        password: pass,
+      );
       if (ok && mounted) {
         _passwordCtrl.clear();
       }
@@ -263,12 +259,21 @@ class _AuthGateScreenState extends State<AuthGateScreen>
       );
     }
 
+    // Ha a felhasználókezelés ki van kapcsolva (alapértelmezett), azonnal a főképernyőt mutatjuk!
+    if (!_auth.isUserManagementEnabled) {
+      return widget.child;
+    }
+
     if (!_auth.isAuthenticated) {
       return _buildLoginRegisterScreen();
     }
 
     if (!_auth.isAccountActive) {
       return _buildDisabledAccountScreen();
+    }
+
+    if (!_auth.isApproved) {
+      return _buildPendingApprovalScreen();
     }
 
     if (_auth.needsInitialPinSetup) {
@@ -354,7 +359,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
                     Text(
                       _isRegisterMode
                           ? 'Új felhasználó regisztrálása'
-                          : 'Bejelentkezés (Supabase Auth)',
+                          : 'Bejelentkezés felhasználónévvel',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Colors.white,
@@ -365,8 +370,8 @@ class _AuthGateScreenState extends State<AuthGateScreen>
                     const SizedBox(height: 6),
                     Text(
                       _isRegisterMode
-                          ? 'Az első regisztrált fiók automatikusan Főni (Admin) jogot kap; a további fiókokat a Főni hagyja jóvá.'
-                          : 'Belépés után ez a telefon megkapja a saját BLE-kulcsát (Tag: ${_auth.bleTagId}).',
+                          ? 'Nem kell e-mail cím! Az 1. regisztrált felhasználó automatikusan Főni (Admin) lesz; minden további regisztráció csak a Főni jóváhagyása után léphet be.'
+                          : 'Belépés sima felhasználónévvel és jelszóval (Telefon BLE Tag: ${_auth.bleTagId}).',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Colors.white60,
@@ -408,35 +413,16 @@ class _AuthGateScreenState extends State<AuthGateScreen>
                       ),
                     ],
                     const SizedBox(height: 18),
-                    if (_isRegisterMode) ...[
-                      TextField(
-                        controller: _nameCtrl,
-                        style: const TextStyle(color: Colors.white),
-                        decoration: InputDecoration(
-                          labelText: 'Megjelenő név (pl. Főni / Segítő neve)',
-                          labelStyle: const TextStyle(color: Colors.white70),
-                          prefixIcon: const Icon(
-                            Icons.person,
-                            color: Colors.amberAccent,
-                          ),
-                          filled: true,
-                          fillColor: const Color(0xFF0F172A),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                    ],
                     TextField(
-                      controller: _emailCtrl,
-                      keyboardType: TextInputType.emailAddress,
+                      controller: _usernameCtrl,
+                      keyboardType: TextInputType.text,
+                      autocorrect: false,
                       style: const TextStyle(color: Colors.white),
                       decoration: InputDecoration(
-                        labelText: 'E-mail cím',
+                        labelText: 'Felhasználónév (pl. foni, balazs)',
                         labelStyle: const TextStyle(color: Colors.white70),
                         prefixIcon: const Icon(
-                          Icons.email_outlined,
+                          Icons.person_outline,
                           color: Colors.amberAccent,
                         ),
                         filled: true,
@@ -543,6 +529,19 @@ class _AuthGateScreenState extends State<AuthGateScreen>
                           color: Colors.tealAccent,
                           fontWeight: FontWeight.bold,
                         ),
+                      ),
+                    ),
+                    const Divider(color: Colors.white12, height: 18),
+                    TextButton.icon(
+                      onPressed: () => _auth.setUserManagementEnabled(false),
+                      icon: const Icon(
+                        Icons.lock_open_rounded,
+                        color: Colors.white60,
+                        size: 17,
+                      ),
+                      label: const Text(
+                        'Felhasználókezelés kikapcsolása (belépés nélkül)',
+                        style: TextStyle(color: Colors.white60, fontSize: 12.5),
                       ),
                     ),
                   ],
@@ -824,6 +823,82 @@ class _AuthGateScreenState extends State<AuthGateScreen>
                 color: isAction ? Colors.white70 : Colors.white,
               ),
             ),
+    );
+  }
+
+  Widget _buildPendingApprovalScreen() {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0F172A),
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E293B),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: Colors.amberAccent, width: 1.6),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.hourglass_top_rounded,
+                    color: Colors.amberAccent,
+                    size: 60,
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Főni jóváhagyására vár',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.amberAccent,
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'A fiókod (@${_auth.username}) létrejött, de a kaptárak adataihoz és a BLE-kulcshoz csak azután férsz hozzá, ha a Főni (Admin) jóváhagyta a regisztrációdat.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white70, fontSize: 13.5),
+                  ),
+                  const SizedBox(height: 22),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 50,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.teal,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: () => _auth.fetchOwnProfileAndSyncDevice(),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text(
+                        'Jóváhagyás ellenőrzése most',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextButton.icon(
+                    onPressed: () => _auth.signOut(),
+                    icon: const Icon(Icons.logout, color: Colors.redAccent),
+                    label: const Text(
+                      'Kijelentkezés',
+                      style: TextStyle(color: Colors.redAccent),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 

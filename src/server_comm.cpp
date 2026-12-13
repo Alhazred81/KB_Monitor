@@ -3,31 +3,61 @@
 #if CURRENT_DEVICE_ROLE == ROLE_MONITOR
 
 #include "server_comm.h"
-#include "hive_msg.h" // A közös struktúra beemelése
+#include "hive_msg.h"
+#include "ble_comm.h"
+#include "stolen_beacon.h"
+#include "sensors.h"
+#include "spectrum_analysis.h"
 #include "ultrasonic_feeder.h"
-#include <WiFi.h>
-#include <esp_now.h>
-#include <esp_wifi.h>
-#include <esp_sleep.h>
+#include <ArduinoJson.h>
 #include <Preferences.h>
+#include <WiFi.h>
+#include <Wire.h>
+#include <esp_now.h>
+#include <esp_sleep.h>
+#include <esp_wifi.h>
+#include <math.h>
 #include <sys/time.h>
 
-extern unsigned long wakeStartTime;
+static unsigned long sWakeStartTimeMs = 0;
 
 bool serverFound = false;
 uint8_t serverMac[6] = {0};
 uint8_t serverChannel = 1;
-String currentRadioMode = "espnow"; 
+String currentRadioMode = "espnow";
 volatile unsigned long lastSyncTimeMillis = 0;
 volatile bool timeSynchronized = false;
 Preferences serverPrefs;
 volatile bool gPairingSuccess = false;
-uint8_t gMonitorId = 1; // Ezt a Preferences-ből is be lehet majd tölteni
+uint8_t gMonitorId = 1;
+
+// ─── ESP-NOW comm_ack Vételi Szinkron Állapot ──────────────────────────────
+static volatile bool     sAckReceived = false;
+static volatile bool     sAckBossPresent = false;
+static volatile uint32_t sAckSleepSec = 300;
+static volatile uint8_t  sDiscoveredServerMac[6] = {0};
+static volatile bool     sDiscoveredMacValid = false;
+
+// ─── Deep-Sleep Ciklusokon Átívelő Lopás / AirTag Állapotgép (RTC + NVS) ────
+RTC_DATA_ATTR static bool     sRtcStolenAirtagActive   = false;
+RTC_DATA_ATTR static bool     sRtcPendingTiltWatchdog  = false;
+RTC_DATA_ATTR static uint8_t  sRtcWatchdogChecksCount  = 0;
+RTC_DATA_ATTR static uint32_t sRtcStolenCycleCount     = 0;
+RTC_DATA_ATTR static uint32_t sRtcStolenElapsedSec     = 0;
+RTC_DATA_ATTR static uint32_t sRtcStillSeconds         = 0;
+RTC_DATA_ATTR static uint32_t sRtcLastServerPingSec    = 0;
+RTC_DATA_ATTR static uint32_t sRtcLastBleDisarmScanSec = 0;
+RTC_DATA_ATTR static uint16_t sRtcLastBattMv           = 3900;
+RTC_DATA_ATTR static bool     sRtcRecoveredNeedReport  = false;
+RTC_DATA_ATTR static bool     sRtcHasBaselineAccel     = false;
+RTC_DATA_ATTR static float    sRtcBaseAx = 0.0f;
+RTC_DATA_ATTR static float    sRtcBaseAy = 0.0f;
+RTC_DATA_ATTR static float    sRtcBaseAz = 1.0f;
 
 #pragma pack(push, 1)
 struct PairingData {
-    uint32_t magic;         
-    uint8_t  msgType;       
+    uint32_t magic;
+    uint8_t  msgType;
     uint8_t  serverMac[6];
     char     ssid[32];
     char     password[32];
@@ -35,164 +65,690 @@ struct PairingData {
 };
 #pragma pack(pop)
 
+static void saveStolenLatchToNvs(bool active) {
+    Preferences p;
+    if (p.begin("theft_cfg", false)) {
+        bool prev = p.getBool("stolen", false);
+        if (prev != active) {
+            p.putBool("stolen", active);
+        }
+        p.end();
+    }
+}
+
+static bool loadStolenLatchFromNvs() {
+    Preferences p;
+    bool active = false;
+    if (p.begin("theft_cfg", true)) {
+        active = p.getBool("stolen", false);
+        p.end();
+    }
+    return active;
+}
+
+bool isStolenAirtagModeActive() {
+    return sRtcStolenAirtagActive;
+}
+
+static uint16_t readMonitorBatteryMv() {
+#ifdef PIN_BAT_ADC
+    pinMode(PIN_BAT_ADC, INPUT);
+    uint32_t sum = 0;
+    for (int i = 0; i < 8; i++) {
+        sum += analogRead(PIN_BAT_ADC);
+        delayMicroseconds(60);
+    }
+    uint32_t avgRaw = sum / 8;
+    // Tipikus 1:2 feszültségosztó 3.3V ADC-vel (~2 * 3300 mV / 4095)
+    uint32_t mv = (avgRaw * 6600UL) / 4095UL;
+    if (mv >= 2800UL && mv <= 4450UL) {
+        return static_cast<uint16_t>(mv);
+    }
+#endif
+    return 4100;
+}
+
 void onReceive(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
-    if (data_len == sizeof(PairingData)) {
-        PairingData* packet = (PairingData*)data;
+    if (!mac_addr || !data || data_len <= 0) return;
+
+    // 1. Hagyományos bináris PairingData csomag kezelése
+    if (data_len == static_cast<int>(sizeof(PairingData)) && data[0] != '{') {
+        const PairingData* packet = reinterpret_cast<const PairingData*>(data);
         if (packet->magic == 0x42454553 && packet->msgType == 0x01) {
             uint8_t primaryChan;
             wifi_second_chan_t secondChan;
             esp_wifi_get_channel(&primaryChan, &secondChan);
-            
+
             serverPrefs.begin("kaptar", false);
             serverPrefs.putBytes("srvMac", packet->serverMac, 6);
             serverPrefs.putUInt("channel", primaryChan);
             serverPrefs.putString("ssid", packet->ssid);
             serverPrefs.putString("pass", packet->password);
             serverPrefs.end();
-            
+
             memcpy(serverMac, packet->serverMac, 6);
             serverChannel = primaryChan;
             gPairingSuccess = true;
+            sAckReceived = true;
 
-            if (packet->unixTime > 1000000000) {
-                struct timeval tv;
-                tv.tv_sec = packet->unixTime;
-                tv.tv_usec = 0;
+            if (packet->unixTime > 1704067200UL) {
+                struct timeval tv = { .tv_sec = static_cast<time_t>(packet->unixTime), .tv_usec = 0 };
                 settimeofday(&tv, NULL);
                 lastSyncTimeMillis = millis();
                 timeSynchronized = true;
+            }
+        }
+        return;
+    }
+
+    // 2. JSON comm_ack / knock_ack feldolgozása a Szervertől
+    if (data[0] == '{') {
+        String ackStr(reinterpret_cast<const char*>(data), static_cast<unsigned int>(data_len));
+        JsonDocument ackDoc;
+        if (!deserializeJson(ackDoc, ackStr)) {
+            String cType = ackDoc["comm_type"] | ackDoc["t"] | "";
+            if (cType == "comm_ack" || cType == "knock_ack") {
+                for (int i = 0; i < 6; i++) {
+                    sDiscoveredServerMac[i] = mac_addr[i];
+                }
+                sDiscoveredMacValid = true;
+                sAckReceived = true;
+                gPairingSuccess = true;
+
+                if (ackDoc["boss_present"] == true) {
+                    sAckBossPresent = true;
+                }
+                uint32_t slp = ackDoc["sleep_sec"] | 0;
+                if (slp >= 5 && slp <= 7200) {
+                    sAckSleepSec = slp;
+                }
+
+                // Valós UTC óra szinkronizálása a 0xBEE5 30 mp-es TOTP ellenőrzéshez
+                uint32_t srvTs = ackDoc["timestamp"] | 0;
+                if (srvTs > 1704067200UL) {
+                    struct timeval tv = { .tv_sec = static_cast<time_t>(srvTs), .tv_usec = 0 };
+                    settimeofday(&tv, NULL);
+                    lastSyncTimeMillis = millis();
+                    timeSynchronized = true;
+                }
+
+                // Ha a nyugta tartalmaz új Főni/Segítő BLE-kulcsszeletet (kv/kp/kt/k), befogadjuk NVS-be
+                if (ackDoc["k"].is<JsonArray>()) {
+                    ingestMonitorBleKeyChunkJson(ackStr);
+                }
             }
         }
     }
 }
 
 void initServerComm() {
+    sWakeStartTimeMs = millis();
     serverPrefs.begin("kaptar", true);
     currentRadioMode = serverPrefs.getString("radio", "espnow");
     gMonitorId = serverPrefs.getUInt("mon_id", 1);
-    
+
     if (serverPrefs.getBytesLength("srvMac") == 6) {
         serverPrefs.getBytes("srvMac", serverMac, 6);
-        serverChannel = serverPrefs.getUInt("channel", 1);
+        serverChannel = serverPrefs.getUInt("channel", DEFAULT_CHANNEL);
         serverFound = true;
     } else {
         serverFound = false;
     }
     serverPrefs.end();
+
+    // Ha a tolvaj kivette és visszadugta az akkut (hidegindítás), az NVS-ből visszaállítjuk a lopott módot
+    if (!sRtcStolenAirtagActive && loadStolenLatchFromNvs()) {
+        sRtcStolenAirtagActive = true;
+    }
+    ensureBleKeyringLoaded();
 }
 
-void scanAndSyncServer() {
-    gPairingSuccess = false;
+// Gyors 13 csatornás élő-szerver keresés
+static bool probeServerAcrossAllChannels() {
+    static const uint8_t kBroadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
-    
+
     if (esp_now_init() != ESP_OK) {
-        Serial.println("ESP-NOW hiba!");
-        return;
+        return false;
     }
-    
     esp_now_register_recv_cb(onReceive);
-    const int HOPPING_DELAY_MS = 250;
-    
-    for (int ch = 1; ch <= 13; ch++) {
-        if (gPairingSuccess) break; 
-        
+
+    String myMac = WiFi.macAddress();
+    char pingPayload[96];
+    snprintf(pingPayload, sizeof(pingPayload),
+             "{\"t\":\"server_ping\",\"m\":\"%s\",\"kv\":%lu}",
+             myMac.c_str(), static_cast<unsigned long>(getAuthorizedBleKeysVersion()));
+
+    for (uint8_t ch = 1; ch <= 13; ch++) {
+        sAckReceived = false;
+        sDiscoveredMacValid = false;
+
         esp_wifi_set_promiscuous(true);
         esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
         esp_wifi_set_promiscuous(false);
-        
-        unsigned long startWait = millis();
-        while (millis() - startWait < HOPPING_DELAY_MS) {
-            if (gPairingSuccess) break;
-            delay(10);
-            yield(); 
+
+        const uint8_t* targetPeer = serverFound ? serverMac : kBroadcastMac;
+        if (!esp_now_is_peer_exist(targetPeer)) {
+            esp_now_peer_info_t p = {};
+            memcpy(p.peer_addr, targetPeer, 6);
+            p.channel = ch;
+            p.encrypt = false;
+            esp_now_add_peer(&p);
+        }
+
+        esp_now_send(targetPeer, reinterpret_cast<const uint8_t*>(pingPayload), strlen(pingPayload));
+
+        unsigned long t0 = millis();
+        while ((millis() - t0) < 55UL) {
+            if (sAckReceived) break;
+            delay(4);
+        }
+
+        esp_now_del_peer(targetPeer);
+
+        if (sAckReceived) {
+            if (sDiscoveredMacValid) {
+                for (int i = 0; i < 6; i++) {
+                    serverMac[i] = sDiscoveredServerMac[i];
+                }
+            }
+            serverChannel = ch;
+            serverFound = true;
+
+            serverPrefs.begin("kaptar", false);
+            serverPrefs.putBytes("srvMac", serverMac, 6);
+            serverPrefs.putUInt("channel", serverChannel);
+            serverPrefs.end();
+
+            esp_now_deinit();
+            Serial.printf("[SYNC] Szerver megtalálva a(z) %u. csatornán!\n", static_cast<unsigned>(ch));
+            return true;
         }
     }
-    
+
     esp_now_deinit();
-    if (gPairingSuccess) {
-        serverFound = true;
-        Serial.println("\n[SYNC] Szerver szinkronizálva.");
-    } else {
-        serverFound = false;
+    return false;
+}
+
+void scanAndSyncServer() {
+    if (probeServerAcrossAllChannels()) {
+        return;
+    }
+    gPairingSuccess = false;
+}
+
+// 1 csatornás (45 ms-os) gyors szerver-életjel ellenőrzés lopott módban
+static bool quickSingleChannelServerCheck() {
+    if (!serverFound) return false;
+
+    WiFi.mode(WIFI_STA);
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_channel(serverChannel, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_promiscuous(false);
+
+    if (esp_now_init() != ESP_OK) {
+        WiFi.mode(WIFI_OFF);
+        return false;
+    }
+    esp_now_register_recv_cb(onReceive);
+
+    esp_now_peer_info_t p = {};
+    memcpy(p.peer_addr, serverMac, 6);
+    p.channel = serverChannel;
+    p.encrypt = false;
+
+    sAckReceived = false;
+    if (esp_now_add_peer(&p) == ESP_OK) {
+        String myMac = WiFi.macAddress();
+        char pingPayload[96];
+        snprintf(pingPayload, sizeof(pingPayload),
+                 "{\"t\":\"server_ping\",\"m\":\"%s\",\"kv\":%lu}",
+                 myMac.c_str(), static_cast<unsigned long>(getAuthorizedBleKeysVersion()));
+        if (esp_now_send(serverMac, reinterpret_cast<const uint8_t*>(pingPayload), strlen(pingPayload)) == ESP_OK) {
+            unsigned long t0 = millis();
+            while ((millis() - t0) < 48UL) {
+                if (sAckReceived) break;
+                delay(3);
+            }
+        }
+    }
+
+    esp_now_deinit();
+    WiFi.mode(WIFI_OFF);
+    return sAckReceived;
+}
+
+// Telemetria és riasztás küldése comm_ack visszaigazolás megvárásával
+bool sendTelemetry(
+    WakeupReason reason,
+    float temp,
+    float hum,
+    float pres,
+    float zcr,
+    uint8_t state,
+    double bands[8],
+    bool isTilted,
+    float tiltDeg,
+    const String& disarmBossTag,
+    bool stolenRecovered
+) {
+    (void)pres;
+    (void)state;
+    (void)bands;
+
+    if (!serverFound) {
+        if (!probeServerAcrossAllChannels()) {
+            return false;
+        }
+    }
+
+    uint16_t feedDistMm = 0;
+#if HAS_ULTRASONIC
+    feedDistMm = ultrasonicReadDistanceMm();
+#endif
+    uint16_t battMv = readMonitorBatteryMv();
+
+    WiFi.mode(WIFI_STA);
+    String myMac = WiFi.macAddress();
+
+    JsonDocument doc;
+    doc["t"] = (isTilted && disarmBossTag.length() == 0) ? "tilt_alarm" : "comm_tel";
+    doc["m"] = myMac;
+    doc["id"] = gMonitorId;
+    doc["kv"] = getAuthorizedBleKeysVersion();
+    doc["tp"] = serialized(String(temp, 1));
+    doc["hm"] = serialized(String(hum, 1));
+    doc["v"] = serialized(String(battMv / 1000.0f, 2));
+    if (zcr > 0.0f) {
+        doc["z"] = serialized(String(zcr, 0));
+    }
+    if (feedDistMm > 0) {
+        doc["feed_mm"] = feedDistMm;
+    }
+    if (isTilted) {
+        doc["is_tilted"] = true;
+        doc["tilt_deg"] = serialized(String(tiltDeg, 1));
+        doc["reason"] = "Gyorsulasmero elmozdulas/doles";
+    }
+    if (disarmBossTag.length() > 0) {
+        doc["boss_tag"] = disarmBossTag;
+    }
+    if (stolenRecovered) {
+        doc["stolen_recovered"] = true;
+    }
+
+    String payload;
+    serializeJson(doc, payload);
+
+    if (currentRadioMode == "lora") {
+        return false;
+    }
+
+    sAckReceived = false;
+    sAckBossPresent = false;
+
+    esp_wifi_set_promiscuous(true);
+    esp_wifi_set_channel(serverChannel, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_promiscuous(false);
+
+    if (esp_now_init() != ESP_OK) {
+        return false;
+    }
+    esp_now_register_recv_cb(onReceive);
+
+    esp_now_peer_info_t peerInfo = {};
+    memcpy(peerInfo.peer_addr, serverMac, 6);
+    peerInfo.channel = serverChannel;
+    peerInfo.encrypt = false;
+
+    bool gotAck = false;
+    if (esp_now_add_peer(&peerInfo) == ESP_OK) {
+        for (int attempt = 0; attempt < 2 && !gotAck; attempt++) {
+            sAckReceived = false;
+            if (esp_now_send(serverMac, reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length()) == ESP_OK) {
+                unsigned long waitStart = millis();
+                while ((millis() - waitStart) < 180UL) {
+                    if (sAckReceived) {
+                        gotAck = true;
+                        break;
+                    }
+                    delay(4);
+                }
+            }
+        }
+    }
+
+    esp_now_deinit();
+    return gotAck;
+}
+
+// 1. LÉPÉS: Gyorsulásérzékelő (MPU6050) + hardveres mozgás-ébresztés ellenőrzése
+static bool checkAccelerometerMovementOrTilt(float* outTiltDeg, bool skipI2cIfTimerWake = false) {
+    if (outTiltDeg) *outTiltDeg = 0.0f;
+
+    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    bool hwMotionWake = (cause == ESP_SLEEP_WAKEUP_EXT0 ||
+                         cause == ESP_SLEEP_WAKEUP_EXT1 ||
+                         cause == ESP_SLEEP_WAKEUP_GPIO);
+
+    if (skipI2cIfTimerWake && !hwMotionWake && sRtcHasBaselineAccel) {
+        return false;
+    }
+
+    gMpu.enabled = true;
+    bool motIntBit = isKnockDetected();
+    mpu6050Poll();
+
+    bool vectorMoved = false;
+    float tiltDeg = 0.0f;
+
+    if (gMpu.lastReadOk) {
+        float ax = gMpu.accelX;
+        float ay = gMpu.accelY;
+        float az = gMpu.accelZ;
+        float mag = sqrtf(ax * ax + ay * ay + az * az);
+
+        if (!sRtcHasBaselineAccel && mag > 0.5f && mag < 1.5f) {
+            sRtcBaseAx = ax;
+            sRtcBaseAy = ay;
+            sRtcBaseAz = az;
+            sRtcHasBaselineAccel = true;
+        } else if (sRtcHasBaselineAccel && mag > 0.25f) {
+            float baseMag = sqrtf(sRtcBaseAx * sRtcBaseAx +
+                                  sRtcBaseAy * sRtcBaseAy +
+                                  sRtcBaseAz * sRtcBaseAz);
+            if (baseMag > 0.25f) {
+                float cosAngle = (ax * sRtcBaseAx + ay * sRtcBaseAy + az * sRtcBaseAz) / (mag * baseMag);
+                if (cosAngle > 1.0f) cosAngle = 1.0f;
+                if (cosAngle < -1.0f) cosAngle = -1.0f;
+                tiltDeg = acosf(cosAngle) * 57.2957795f;
+            }
+            if (tiltDeg >= 18.0f || fabsf(mag - 1.0f) >= 0.32f) {
+                vectorMoved = true;
+            }
+        }
+    }
+
+    if (hwMotionWake && tiltDeg < 20.0f) {
+        tiltDeg = 25.0f;
+    }
+    if (outTiltDeg) *outTiltDeg = tiltDeg;
+    return hwMotionWake || motIntBit || vectorMoved;
+}
+
+// 2. LÉPÉS: Riasztás kiütésének ellenőrzése (Hall mágnes VAGY 0xBEE5 Főni/Segítő BLE telefon)
+static bool checkLocalAlarmDisarm(uint32_t bleScanMs, String* outDisarmWho) {
+    if (outDisarmWho) *outDisarmWho = "";
+
+#ifdef PIN_HALL
+    pinMode(PIN_HALL, INPUT_PULLUP);
+    if (digitalRead(PIN_HALL) == LOW) {
+        unsigned long t0 = millis();
+        while (digitalRead(PIN_HALL) == LOW && (millis() - t0) < 1200UL) {
+            delay(20);
+        }
+        if ((millis() - t0) >= 1000UL) {
+            if (outDisarmWho) *outDisarmWho = "hall_magnet";
+            return true;
+        }
+    }
+#endif
+
+    String matchedPhone;
+    if (scanForAuthorizedBlePhone(bleScanMs, -78, &matchedPhone)) {
+        if (outDisarmWho) *outDisarmWho = matchedPhone;
+        return true;
+    }
+    return false;
+}
+
+static void reanchorAccelerometerBaseline() {
+    if (gMpu.lastReadOk) {
+        float mag = sqrtf(gMpu.accelX * gMpu.accelX +
+                          gMpu.accelY * gMpu.accelY +
+                          gMpu.accelZ * gMpu.accelZ);
+        if (mag > 0.5f && mag < 1.5f) {
+            sRtcBaseAx = gMpu.accelX;
+            sRtcBaseAy = gMpu.accelY;
+            sRtcBaseAz = gMpu.accelZ;
+            sRtcHasBaselineAccel = true;
+        }
     }
 }
 
-// Az új, optimalizált, JSON-mentes küldő függvény
-void sendTelemetry(WakeupReason reason, float temp, float hum, float pres, float zcr, uint8_t state, double bands[8]) {
-    if (!serverFound) return;
+void goToDeepSleepSeconds(uint64_t sleepTimeSeconds) {
+    if (sleepTimeSeconds < 1ULL) sleepTimeSeconds = 1ULL;
+    unsigned long activeTime = millis() - sWakeStartTimeMs;
+    Serial.printf("[SLEEP] Alvás %llu mp-re (Aktív ciklus: %lu ms, AirTag lopott mód: %s)\n",
+                  sleepTimeSeconds, activeTime, sRtcStolenAirtagActive ? "IGEN" : "NEM");
 
-    HiveDataMsg msg = {0}; // Inicializálás nullákkal
-    
-    msg.monitor_id = gMonitorId;
-    msg.reason = reason;
-    msg.temp_c = temp;
-    msg.humidity_pct = hum;
-    msg.pressure_hpa = pres;
-    
-    // Az egyéb szenzorokat itt lehet majd kitölteni (mérleg, VOC, UH)
-    msg.weight_kg = 0.0; 
-#if HAS_ULTRASONIC
-    msg.feed_distance_mm = ultrasonicReadDistanceMm();
+    WiFi.mode(WIFI_OFF);
+    mpu6050EnterLowPowerMotionWatch();
+    esp_sleep_enable_timer_wakeup(sleepTimeSeconds * 1000000ULL);
+
+#if CURRENT_MONITOR_TARGET == TARGET_ESP32_S3
+    uint64_t wakeMask = (1ULL << WAKE_PIN);
+    #ifdef PIN_MPU_INT
+    if (PIN_MPU_INT >= 0 && PIN_MPU_INT <= 21) {
+        wakeMask |= (1ULL << PIN_MPU_INT);
+    }
+    #endif
+    esp_sleep_enable_ext1_wakeup(wakeMask, ESP_EXT1_WAKEUP_ANY_HIGH);
+#elif CURRENT_MONITOR_TARGET == TARGET_ESP32_C3
+    uint64_t c3Mask = 0;
+    if (WAKE_PIN >= 0 && WAKE_PIN <= 5) c3Mask |= (1ULL << WAKE_PIN);
+    #ifdef PIN_MPU_INT
+    if (PIN_MPU_INT >= 0 && PIN_MPU_INT <= 5) c3Mask |= (1ULL << PIN_MPU_INT);
+    #endif
+    if (c3Mask != 0) {
+        esp_deep_sleep_enable_gpio_wakeup(c3Mask, ESP_GPIO_WAKEUP_GPIO_HIGH);
+    }
 #else
-    msg.feed_distance_mm = 0;
+    esp_sleep_enable_ext0_wakeup(static_cast<gpio_num_t>(WAKE_PIN), 1);
 #endif
-    msg.voc_index = 0;
-    msg.nox_index = 0;
-    
-    msg.audio_zcr = zcr;
-    msg.audio_state = state;
-    for (int i = 0; i < 8; i++) {
-        msg.audio_bands[i] = (float)bands[i];
-    }
-    
-    msg.battery_mv = 4100; // ADC implementáció helye
-    msg.active_time_ms = millis() - wakeStartTime;
 
-    Serial.printf("[COMM] Küldés előkészítve. Csomagméret: %d bájt\n", sizeof(HiveDataMsg));
-
-    if (currentRadioMode == "lora") {
-        // LORA küldés logic ide
-    } else {
-        // Gyors ESP-NOW inicializálás a mentett csatornán
-        WiFi.mode(WIFI_STA);
-        esp_wifi_set_promiscuous(true);
-        esp_wifi_set_channel(serverChannel, WIFI_SECOND_CHAN_NONE);
-        esp_wifi_set_promiscuous(false);
-        
-        if (esp_now_init() == ESP_OK) {
-            esp_now_peer_info_t peerInfo = {};
-            memcpy(peerInfo.peer_addr, serverMac, 6);
-            peerInfo.channel = serverChannel;
-            peerInfo.encrypt = false;
-            
-            if (esp_now_add_peer(&peerInfo) == ESP_OK) {
-                esp_err_t result = esp_now_send(serverMac, (uint8_t *) &msg, sizeof(HiveDataMsg));
-                if (result == ESP_OK) {
-                    Serial.println("[COMM] ESP-NOW Sikeres küldés!");
-                } else {
-                    Serial.println("[COMM] ESP-NOW Küldési hiba.");
-                }
-            }
-            esp_now_deinit();
-        }
-    }
+    esp_deep_sleep_start();
 }
 
 void goToDeepSleep(uint64_t sleepTimeMinutes) {
-    unsigned long activeTime = millis() - wakeStartTime;
-    Serial.printf("[SLEEP] Alvás %llu percre. Ciklus: %lu ms\n", sleepTimeMinutes, activeTime);
-    
-    WiFi.mode(WIFI_OFF);
-    esp_sleep_enable_timer_wakeup(sleepTimeMinutes * 60 * 1000000ULL);
+    goToDeepSleepSeconds(sleepTimeMinutes * 60ULL);
+}
 
-    #if CURRENT_MONITOR_TARGET == TARGET_ESP32_S3
-        esp_sleep_enable_ext0_wakeup((gpio_num_t)WAKE_PIN, 1);
-    #elif CURRENT_MONITOR_TARGET == TARGET_ESP32_C3
-        esp_deep_sleep_enable_gpio_wakeup(1ULL << WAKE_PIN, ESP_GPIO_WAKEUP_GPIO_HIGH);
-    #endif
+// ============================================================================
+// KAPTÁRMONITOR FŐ ÉBREDÉSI ÉS LOPÁSVÉDELMI CIKLUS
+// ============================================================================
+void runMonitorWakeCycle() {
+    initServerComm();
 
-    esp_deep_sleep_start();
+    float tiltDeg = 0.0f;
+    bool skipI2c = sRtcStolenAirtagActive && ((sRtcStolenCycleCount % 4UL) != 0UL);
+    bool accelTriggered = checkAccelerometerMovementOrTilt(&tiltDeg, skipI2c);
+    if (!sRtcStolenAirtagActive || (sRtcStolenCycleCount % 8UL == 0UL)) {
+        sRtcLastBattMv = readMonitorBatteryMv();
+    }
+    uint16_t battMv = sRtcLastBattMv;
+
+    // ─── A) MÁR AKTÍV LOPOTT BEACON MÓD (2 MP / 5 MP KÉTFOKOZATÚ ÜTEMEZÉS) ───
+    if (sRtcStolenAirtagActive) {
+        sRtcStolenCycleCount++;
+        if (accelTriggered) {
+            sRtcStillSeconds = 0;
+        }
+
+        // 1. Főni/Segítő 0xBEE5 BLE feloldás ellenőrzése
+        bool disarmedNow = false;
+        String disarmWho;
+        bool timeForBleDisarmCheck = (sRtcStolenElapsedSec - sRtcLastBleDisarmScanSec) >= 120UL;
+        if (accelTriggered || timeForBleDisarmCheck) {
+            sRtcLastBleDisarmScanSec = sRtcStolenElapsedSec;
+            disarmedNow = checkLocalAlarmDisarm(accelTriggered ? 1800 : 550, &disarmWho);
+        }
+
+        if (disarmedNow) {
+            Serial.println("[AIRTAG->FELOLDVA] Jogosult Főni/Segítő azonosítva: " + disarmWho);
+            sRtcStolenAirtagActive = false;
+            sRtcPendingTiltWatchdog = false;
+            sRtcWatchdogChecksCount = 0;
+            sRtcStolenCycleCount = 0;
+            sRtcStolenElapsedSec = 0;
+            sRtcStillSeconds = 0;
+            sRtcLastServerPingSec = 0;
+            sRtcLastBleDisarmScanSec = 0;
+            saveStolenLatchToNvs(false);
+            mpu6050Poll();
+            reanchorAccelerometerBaseline();
+
+            double zeroBands[8] = {0};
+            sendTelemetry(WAKE_TIMER, gMpu.tempC, 55.0f, 1013.0f, 0.0f, 0, zeroBands,
+                          false, 0.0f, disarmWho, true);
+            goToDeepSleepSeconds(sAckSleepSec);
+            return;
+        }
+
+        // 2. 30 percenként 1 db egycsatornás szerver-életjel ellenőrzés
+        if (battMv >= 3500 && (sRtcStolenElapsedSec - sRtcLastServerPingSec) >= 1800UL) {
+            sRtcLastServerPingSec = sRtcStolenElapsedSec;
+            if (quickSingleChannelServerCheck()) {
+                Serial.println("[AIRTAG->HELYREÁLLT] A szerver újra válaszolt, lopott mód kikapcsolva!");
+                sRtcStolenAirtagActive = false;
+                sRtcPendingTiltWatchdog = false;
+                sRtcWatchdogChecksCount = 0;
+                sRtcStolenCycleCount = 0;
+                sRtcStolenElapsedSec = 0;
+                sRtcStillSeconds = 0;
+                saveStolenLatchToNvs(false);
+                mpu6050Poll();
+                reanchorAccelerometerBaseline();
+                double zeroBands[8] = {0};
+                sendTelemetry(WAKE_STOLEN_BEACON, gMpu.tempC, 55.0f, 1013.0f, 0.0f, 0,
+                              zeroBands, false, 0.0f, "", true);
+                goToDeepSleepSeconds(sAckSleepSec);
+                return;
+            }
+        }
+
+        // 3. 80 MHz-es BLE mikro-impulzus (Apple Find My + Google Find Hub + 0xBEE6 SOS)
+        uint32_t elapsedMin = sRtcStolenElapsedSec / 60UL;
+        bool isMovingNow = (sRtcStillSeconds < 120UL);
+        bool includeHubAndSos = isMovingNow || ((sRtcStolenCycleCount % 2UL) == 0UL);
+        broadcastStolenAirtagBurst(
+            gMonitorId,
+            battMv,
+            elapsedMin,
+            isMovingNow,
+            260,
+            includeHubAndSos ? 180 : 0,
+            includeHubAndSos ? 100 : 0
+        );
+
+        // 4. Kétfokozatú (2 mp / 5 mp) ütemezés
+        uint64_t nextSleepSec = static_cast<uint64_t>(
+            getStolenBeaconIntervalSec(sRtcStolenElapsedSec, isMovingNow)
+        );
+        if (battMv > 0 && battMv < 3450 && nextSleepSec < 5ULL) {
+            nextSleepSec = 5ULL;
+        }
+
+        sRtcStolenElapsedSec += static_cast<uint32_t>(nextSleepSec + 1ULL);
+        sRtcStillSeconds += static_cast<uint32_t>(nextSleepSec + 1ULL);
+        goToDeepSleepSeconds(nextSleepSec);
+        return;
+    }
+
+    // ─── B) NORMÁL VAGY FRISS MOZGÁSRIASZTÁSI ÉBREDÉS ────────────────────────
+    bool movementPending = accelTriggered || sRtcPendingTiltWatchdog;
+    bool alarmDisarmed = false;
+    String disarmWho;
+
+    if (movementPending) {
+        Serial.printf("[RIASZTÁS-ELLENŐRZÉS] Mozgás/dőlés (%.1f fok) -> Főni/Segítő BLE keresése...\n", tiltDeg);
+        alarmDisarmed = checkLocalAlarmDisarm(2600, &disarmWho);
+        if (alarmDisarmed) {
+            Serial.println("[FELOLDVA] Főni/Segítő jelenléte igazolt: " + disarmWho);
+            sRtcPendingTiltWatchdog = false;
+            sRtcWatchdogChecksCount = 0;
+            reanchorAccelerometerBaseline();
+        }
+    }
+
+    double bands[8] = {0};
+    float zcr = 0.0f;
+    if (!movementPending) {
+        aht20Poll();
+        bmp280Poll();
+    }
+    float tempC = gAht20.lastReadOk ? gAht20.tempC : (gMpu.lastReadOk ? gMpu.tempC : 34.0f);
+    float humPct = gAht20.lastReadOk ? gAht20.humidityPct : 58.0f;
+    float presHpa = gBmp280.lastReadOk ? gBmp280.pressureHpa : 1013.0f;
+
+    WakeupReason wakeReason = movementPending ? WAKE_ALARM_TILT : WAKE_TIMER;
+    bool serverReachable = sendTelemetry(
+        wakeReason,
+        tempC,
+        humPct,
+        presHpa,
+        zcr,
+        0,
+        bands,
+        movementPending && !alarmDisarmed,
+        tiltDeg,
+        disarmWho,
+        sRtcRecoveredNeedReport
+    );
+
+    if (serverReachable) {
+        sRtcRecoveredNeedReport = false;
+        if (sAckBossPresent) {
+            alarmDisarmed = true;
+            sRtcPendingTiltWatchdog = false;
+            sRtcWatchdogChecksCount = 0;
+            reanchorAccelerometerBaseline();
+        }
+    } else if (movementPending && !alarmDisarmed) {
+        Serial.println("[ELLENŐRZÉS] Nincs comm_ack a mentett csatornán -> 1..13 csatorna ellenőrzése...");
+        serverReachable = probeServerAcrossAllChannels();
+        if (serverReachable && sAckBossPresent) {
+            alarmDisarmed = true;
+        }
+    }
+
+    // ─── C) A 3 FELTÉTEL KIÉRTÉKELÉSE ────────────────────────────────────────
+    if (movementPending && !alarmDisarmed && !serverReachable) {
+        Serial.println("[LOPÁSRIASZTÁS -> BEACON BE] Mozgás + nincs kiütés + nincs szerver -> Find My / Find Hub / 0xBEE6 sugárzás indul!");
+        sRtcStolenAirtagActive = true;
+        sRtcPendingTiltWatchdog = false;
+        sRtcWatchdogChecksCount = 0;
+        sRtcStolenCycleCount = 1;
+        sRtcStolenElapsedSec = 0;
+        sRtcStillSeconds = 0;
+        sRtcLastServerPingSec = 0;
+        sRtcLastBleDisarmScanSec = 0;
+        saveStolenLatchToNvs(true);
+
+        broadcastStolenAirtagBurst(gMonitorId, battMv, 0, true, 260, 180, 100);
+        uint64_t firstSleepSec = static_cast<uint64_t>(getStolenBeaconIntervalSec(0, true));
+        sRtcStolenElapsedSec = static_cast<uint32_t>(firstSleepSec + 1ULL);
+        goToDeepSleepSeconds(firstSleepSec);
+        return;
+    }
+
+    if (movementPending && !alarmDisarmed && serverReachable) {
+        sRtcPendingTiltWatchdog = true;
+        sRtcWatchdogChecksCount++;
+        if (!accelTriggered && sRtcWatchdogChecksCount >= 8) {
+            sRtcPendingTiltWatchdog = false;
+            sRtcWatchdogChecksCount = 0;
+            reanchorAccelerometerBaseline();
+            goToDeepSleepSeconds(sAckSleepSec);
+            return;
+        }
+        goToDeepSleepSeconds(15);
+        return;
+    }
+
+    goToDeepSleepSeconds(serverReachable ? sAckSleepSec : 300ULL);
 }
 
 #endif // ROLE_MONITOR

@@ -5,17 +5,398 @@
 #include "modem_mgr.h"
 #include "NtfyClient.h"
 #include "supabase_sync.h"
-#include "web_common.h"
+#include "diag_log.h"
 #include <NimBLEDevice.h>
 #include <ArduinoJson.h>
 #include <LittleFS.h>
+#include <Preferences.h>
 #include <WiFi.h>
+#include <esp_system.h>
+#include <time.h>
 #include <mbedtls/md.h>
 
 #if CURRENT_DEVICE_ROLE == ROLE_SERVER
 extern NtfyClient ntfy;
 extern DataConnState gData;
 #endif
+
+// ─── Jogosult Telefonok BLE Kulcskarikája (Supabase -> Szerver -> Monitor) ─
+static AuthBleKeyEntry gBleKeyring[MAX_AUTH_BLE_KEYS];
+static int gBleKeyCount = 0;
+static uint32_t gBleKeyringVersion = 0;
+static bool gBleKeyringLoadedOnce = false;
+
+// Deep-sleep ciklusokon átívelő replay-védelem (RTC gyorsmemóriában)
+RTC_DATA_ATTR static uint32_t gRtcReplayTags[MAX_AUTH_BLE_KEYS] = {0};
+RTC_DATA_ATTR static uint32_t gRtcReplayLastStep[MAX_AUTH_BLE_KEYS] = {0};
+
+static int hexNibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool parseHexBytes(const char* hexStr, size_t hexLen, uint8_t* outBytes, size_t expectedBytes) {
+    if (!hexStr || hexLen != expectedBytes * 2) return false;
+    for (size_t i = 0; i < expectedBytes; i++) {
+        int hi = hexNibble(hexStr[i * 2]);
+        int lo = hexNibble(hexStr[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        outBytes[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
+static void saveBleKeyringToNvs() {
+    JsonDocument doc;
+    doc["ver"] = gBleKeyringVersion;
+    JsonArray arr = doc["keys"].to<JsonArray>();
+    for (int i = 0; i < gBleKeyCount; i++) {
+        JsonObject o = arr.add<JsonObject>();
+        o["t"] = gBleKeyring[i].tagHex;
+        char secHex[33];
+        for (int b = 0; b < 16; b++) {
+            snprintf(&secHex[b * 2], 3, "%02X", gBleKeyring[i].secret[b]);
+        }
+        secHex[32] = '\0';
+        o["s"] = secHex;
+        o["r"] = String(gBleKeyring[i].role);
+        o["n"] = gBleKeyring[i].name;
+    }
+    String raw;
+    serializeJson(doc, raw);
+    xteaSavePref("boss_cfg", "ble_keys_enc", raw);
+}
+
+static void loadBleKeyringFromNvs() {
+    gBleKeyringLoadedOnce = true;
+    String raw = xteaLoadPref("boss_cfg", "ble_keys_enc");
+    raw.trim();
+    if (raw.length() < 10) return;
+    applyAuthorizedBleKeysJsonPayload(raw);
+}
+
+void ensureBleKeyringLoaded() {
+    if (!gBleKeyringLoadedOnce) {
+        loadBleKeyringFromNvs();
+    }
+}
+
+uint32_t getAuthorizedBleKeysVersion() {
+    return gBleKeyringVersion;
+}
+
+int getAuthorizedBleKeyCount() {
+    return gBleKeyCount;
+}
+
+bool applyAuthorizedBleKeysJsonPayload(const String& jsonBody) {
+    int braceIdx = jsonBody.indexOf('{');
+    if (braceIdx < 0) return false;
+    String cleanJson = jsonBody.substring(braceIdx);
+    int lastBrace = cleanJson.lastIndexOf('}');
+    if (lastBrace > 0) {
+        cleanJson = cleanJson.substring(0, lastBrace + 1);
+    }
+
+    JsonDocument doc;
+    if (deserializeJson(doc, cleanJson)) return false;
+
+    uint32_t newVer = doc["ver"] | 0;
+    bool unchanged = doc["unchanged"] | false;
+    if (unchanged && newVer == gBleKeyringVersion) {
+        return true;
+    }
+    if (!doc["keys"].is<JsonArray>()) {
+        return false;
+    }
+
+    JsonArray arr = doc["keys"].as<JsonArray>();
+    AuthBleKeyEntry tempRing[MAX_AUTH_BLE_KEYS];
+    int count = 0;
+
+    for (JsonObject item : arr) {
+        if (count >= MAX_AUTH_BLE_KEYS) break;
+        String tHex = item["t"] | "";
+        String sHex = item["s"] | "";
+        String roleStr = item["r"] | "S";
+        String nameStr = item["n"] | "Mehesz";
+        tHex.trim();
+        sHex.trim();
+        tHex.toUpperCase();
+        sHex.toUpperCase();
+
+        if (tHex.length() != 8 || sHex.length() != 32) continue;
+        AuthBleKeyEntry& e = tempRing[count];
+        memset(&e, 0, sizeof(AuthBleKeyEntry));
+        if (!parseHexBytes(tHex.c_str(), 8, e.tagBytes, 4)) continue;
+        if (!parseHexBytes(sHex.c_str(), 32, e.secret, 16)) continue;
+
+        strncpy(e.tagHex, tHex.c_str(), 8);
+        e.tagHex[8] = '\0';
+        e.role = roleStr.length() > 0 ? roleStr[0] : 'S';
+        strncpy(e.name, nameStr.c_str(), sizeof(e.name) - 1);
+        e.name[sizeof(e.name) - 1] = '\0';
+        e.lastAcceptedStep = 0;
+
+        for (int prev = 0; prev < gBleKeyCount; prev++) {
+            if (memcmp(gBleKeyring[prev].tagBytes, e.tagBytes, 4) == 0) {
+                e.lastAcceptedStep = gBleKeyring[prev].lastAcceptedStep;
+                break;
+            }
+        }
+        count++;
+    }
+
+    memcpy(gBleKeyring, tempRing, sizeof(tempRing));
+    gBleKeyCount = count;
+    if (newVer > 0) {
+        gBleKeyringVersion = newVer;
+    }
+    saveBleKeyringToNvs();
+    diagAdd("[BLE-KULCSOK] Frissítve: " + String(gBleKeyCount) + " jogosult telefon (ver=" + String(gBleKeyringVersion) + ")");
+    return true;
+}
+
+// Maximum 2 kulcs / oldal a 250 bájtos ESP-NOW keretméret biztonságos betartásához!
+String exportCompactBleKeyChunkJson(uint32_t clientKnownVer, uint8_t pageIndex, uint8_t* outTotalPages) {
+    if (gBleKeyringVersion == 0 || clientKnownVer == gBleKeyringVersion) {
+        if (outTotalPages) *outTotalPages = 0;
+        return "";
+    }
+    const uint8_t perPage = 2;
+    uint8_t totalPages = (gBleKeyCount == 0) ? 1 : static_cast<uint8_t>((gBleKeyCount + perPage - 1) / perPage);
+    if (outTotalPages) *outTotalPages = totalPages;
+    uint8_t page = pageIndex % totalPages;
+
+    JsonDocument doc;
+    doc["kv"] = gBleKeyringVersion;
+    doc["kp"] = page;
+    doc["kt"] = totalPages;
+    JsonArray arr = doc["k"].to<JsonArray>();
+
+    int startIdx = page * perPage;
+    for (int i = startIdx; i < gBleKeyCount && i < startIdx + perPage; i++) {
+        JsonObject o = arr.add<JsonObject>();
+        o["t"] = gBleKeyring[i].tagHex;
+        char secHex[33];
+        for (int b = 0; b < 16; b++) {
+            snprintf(&secHex[b * 2], 3, "%02X", gBleKeyring[i].secret[b]);
+        }
+        secHex[32] = '\0';
+        o["s"] = secHex;
+        o["r"] = String(gBleKeyring[i].role);
+    }
+
+    String out;
+    serializeJson(doc, out);
+    return out;
+}
+
+// Monitoroldali kulcsoldal-befogadás a szerver comm_ack nyugtájából
+bool ingestMonitorBleKeyChunkJson(const String& ackJson) {
+    static uint32_t stagingVer = 0;
+    static uint8_t stagingPagesMask = 0;
+    static AuthBleKeyEntry stagingRing[MAX_AUTH_BLE_KEYS];
+    static int stagingCount = 0;
+
+    JsonDocument doc;
+    if (deserializeJson(doc, ackJson)) return false;
+    if (!doc["k"].is<JsonArray>()) return false;
+
+    uint32_t kv = doc["kv"] | 0;
+    uint8_t kp = doc["kp"] | 0;
+    uint8_t kt = doc["kt"] | 1;
+    if (kv == 0 || kv == gBleKeyringVersion || kt == 0 || kt > 8) return false;
+
+    if (stagingVer != kv) {
+        stagingVer = kv;
+        stagingPagesMask = 0;
+        stagingCount = 0;
+        memset(stagingRing, 0, sizeof(stagingRing));
+    }
+
+    JsonArray arr = doc["k"].as<JsonArray>();
+    for (JsonObject item : arr) {
+        String tHex = item["t"] | "";
+        String sHex = item["s"] | "";
+        String rStr = item["r"] | "S";
+        if (tHex.length() != 8 || sHex.length() != 32) continue;
+
+        uint8_t tBytes[4];
+        uint8_t sBytes[16];
+        if (!parseHexBytes(tHex.c_str(), 8, tBytes, 4)) continue;
+        if (!parseHexBytes(sHex.c_str(), 32, sBytes, 16)) continue;
+
+        bool exists = false;
+        for (int i = 0; i < stagingCount; i++) {
+            if (memcmp(stagingRing[i].tagBytes, tBytes, 4) == 0) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists && stagingCount < MAX_AUTH_BLE_KEYS) {
+            AuthBleKeyEntry& e = stagingRing[stagingCount++];
+            strncpy(e.tagHex, tHex.c_str(), 8);
+            e.tagHex[8] = '\0';
+            memcpy(e.tagBytes, tBytes, 4);
+            memcpy(e.secret, sBytes, 16);
+            e.role = rStr.length() > 0 ? rStr[0] : 'S';
+            snprintf(e.name, sizeof(e.name), "%s_%s", e.role == 'F' ? "Foni" : "Segito", e.tagHex);
+            e.lastAcceptedStep = 0;
+        }
+    }
+
+    stagingPagesMask |= static_cast<uint8_t>(1U << kp);
+    uint8_t expectedMask = static_cast<uint8_t>((1U << kt) - 1U);
+    if ((stagingPagesMask & expectedMask) == expectedMask) {
+        memcpy(gBleKeyring, stagingRing, sizeof(stagingRing));
+        gBleKeyCount = stagingCount;
+        gBleKeyringVersion = kv;
+        saveBleKeyringToNvs();
+        return true;
+    }
+    return false;
+}
+
+static uint32_t tagBytesToU32(const uint8_t tag[4]) {
+    return (static_cast<uint32_t>(tag[0]) << 24) |
+           (static_cast<uint32_t>(tag[1]) << 16) |
+           (static_cast<uint32_t>(tag[2]) << 8)  |
+           static_cast<uint32_t>(tag[3]);
+}
+
+static uint32_t getRtcLastAcceptedStepForSlot(int idx, const uint8_t tag[4]) {
+    if (idx < 0 || idx >= MAX_AUTH_BLE_KEYS) return 0;
+    uint32_t t32 = tagBytesToU32(tag);
+    if (gRtcReplayTags[idx] == t32) {
+        return gRtcReplayLastStep[idx];
+    }
+    return 0;
+}
+
+static void setRtcLastAcceptedStepForSlot(int idx, const uint8_t tag[4], uint32_t step) {
+    if (idx < 0 || idx >= MAX_AUTH_BLE_KEYS) return;
+    gRtcReplayTags[idx] = tagBytesToU32(tag);
+    gRtcReplayLastStep[idx] = step;
+}
+
+static bool verifyBleManufacturerPacket(const std::string& mfgData, String* outWho) {
+    if (mfgData.size() < 14 || gBleKeyCount <= 0) return false;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(mfgData.data());
+    if (p[0] != 0xE5 || p[1] != 0xBE) return false;
+
+    const uint8_t* payload = p + 2;
+    uint32_t step30s = (static_cast<uint32_t>(payload[4]) << 24) |
+                       (static_cast<uint32_t>(payload[5]) << 16) |
+                       (static_cast<uint32_t>(payload[6]) << 8)  |
+                       static_cast<uint32_t>(payload[7]);
+
+    time_t nowUtc = time(nullptr);
+    bool hasSyncedClock = (nowUtc > 1704067200L);
+
+    for (int i = 0; i < gBleKeyCount; i++) {
+        AuthBleKeyEntry& key = gBleKeyring[i];
+        if (memcmp(key.tagBytes, payload, 4) != 0) continue;
+
+        uint32_t prevStep = key.lastAcceptedStep;
+        uint32_t rtcStep = getRtcLastAcceptedStepForSlot(i, key.tagBytes);
+        if (rtcStep > prevStep) prevStep = rtcStep;
+
+        if (hasSyncedClock) {
+            uint32_t expectedStep = static_cast<uint32_t>(static_cast<uint64_t>(nowUtc) / 30ULL);
+            int32_t diff = static_cast<int32_t>(step30s) - static_cast<int32_t>(expectedStep);
+            if (diff < -6 || diff > 6) {
+                return false;
+            }
+        } else if (prevStep > 0 && step30s < prevStep) {
+            return false;
+        }
+
+        uint8_t digest[32];
+        mbedtls_md_context_t ctx;
+        mbedtls_md_init(&ctx);
+        const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+        if (mbedtls_md_setup(&ctx, info, 1) == 0) {
+            mbedtls_md_hmac_starts(&ctx, key.secret, 16);
+            mbedtls_md_hmac_update(&ctx, payload, 8);
+            mbedtls_md_hmac_finish(&ctx, digest);
+        }
+        mbedtls_md_free(&ctx);
+
+        uint8_t diffBits = (digest[0] ^ payload[8]) |
+                           (digest[1] ^ payload[9]) |
+                           (digest[2] ^ payload[10]) |
+                           (digest[3] ^ payload[11]);
+        if (diffBits == 0) {
+            key.lastAcceptedStep = step30s;
+            setRtcLastAcceptedStepForSlot(i, key.tagBytes, step30s);
+            if (outWho) {
+                *outWho = String(key.name) + " (" + String(key.tagHex) + ")";
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static volatile bool gPassiveBlePhoneFound = false;
+static String gPassiveBleMatchedWho = "";
+static int8_t gPassiveBleMinRssi = -75;
+
+class PassiveBossPhoneScanCallbacks : public NimBLEAdvertisedDeviceCallbacks {
+    void onResult(NimBLEAdvertisedDevice* dev) override {
+        if (!dev || gPassiveBlePhoneFound) return;
+        if (dev->getRSSI() < gPassiveBleMinRssi) return;
+        if (!dev->haveManufacturerData()) return;
+
+        String who;
+        if (verifyBleManufacturerPacket(dev->getManufacturerData(), &who)) {
+            gPassiveBleMatchedWho = who;
+            gPassiveBlePhoneFound = true;
+        }
+    }
+};
+
+static PassiveBossPhoneScanCallbacks gPassiveScanCb;
+static void onPassiveBleScanDone(NimBLEScanResults) {}
+
+bool scanForAuthorizedBlePhone(uint32_t scanDurationMs, int8_t minRssi, String* outMatchedWho) {
+    ensureBleKeyringLoaded();
+    if (gBleKeyCount <= 0) return false;
+    if (!NimBLEDevice::getInitialized()) {
+        NimBLEDevice::init("");
+    }
+
+    gPassiveBlePhoneFound = false;
+    gPassiveBleMatchedWho = "";
+    gPassiveBleMinRssi = minRssi;
+
+    NimBLEScan* pScan = NimBLEDevice::getScan();
+    pScan->setAdvertisedDeviceCallbacks(&gPassiveScanCb, true);
+    pScan->setActiveScan(false);
+    pScan->setInterval(45);
+    pScan->setWindow(40);
+
+    uint32_t durSec = (scanDurationMs + 999UL) / 1000UL;
+    if (durSec < 1) durSec = 1;
+    pScan->start(durSec, onPassiveBleScanDone, false);
+
+    unsigned long t0 = millis();
+    while ((millis() - t0) < scanDurationMs && !gPassiveBlePhoneFound) {
+        delay(15);
+    }
+
+    pScan->stop();
+    pScan->clearResults();
+
+    if (gPassiveBlePhoneFound) {
+        if (outMatchedWho) *outMatchedWho = gPassiveBleMatchedWho;
+        return true;
+    }
+    return false;
+}
 
 // ─── BLE Állapotváltozók ────────────────────────────────────
 static NimBLEServer* pServer = nullptr;
@@ -35,7 +416,6 @@ static unsigned long gBossMaintenanceUntilMs = 0;
 static bool gBossMaintenanceActiveFlag = false;
 static String gBossAuthSourceTag = "none";
 
-// Riasztás előtti 5.5 mp-es néma BLE ellenőrző ablak állapota
 static bool gPendingAlarmActive = false;
 static unsigned long gPendingAlarmDeadlineMs = 0;
 static String gPendingAlarmMac = "";
@@ -132,7 +512,7 @@ String getBossAuthSource() {
 
 void activateBossMaintenanceMode(uint32_t durationSec, const String& sourceTag) {
     if (durationSec < 60) durationSec = 60;
-    if (durationSec > 14400) durationSec = 14400; // Max 4 óra
+    if (durationSec > 14400) durationSec = 14400;
     gBossMaintenanceActiveFlag = true;
     gBossMaintenanceUntilMs = millis() + (durationSec * 1000UL);
     gBossAuthSourceTag = sourceTag;
@@ -166,7 +546,6 @@ bool verifyAndActivateBossAuth(
     }
 
     String expectedHmac = computeHmacSha256Hex(gBossSecret, expectedNonce);
-    // Egyszer használatos nonce rotálása visszajátszás (replay) ellen
     gCurrentNonce = generateRandomNonce();
 
     if (!constantTimeHexEquals(clientHmacHex, expectedHmac)) {
@@ -197,7 +576,6 @@ String buildDataMuleJson() {
         n["vb"] = serialized(String(gRadioNodes[i].vbat, 2));
         n["age_s"] = (nowMs - gRadioNodes[i].lastSeen) / 1000UL;
 
-        // Ha van LittleFS-ben részletes utolsó JSON csomag (súly / ZCR), abból is kiolvassuk
         String cleanMac = gRadioNodes[i].macAddress;
         cleanMac.replace(":", "");
         String fn = "/comm_tel_" + cleanMac + ".json";
@@ -264,7 +642,6 @@ void triggerMonitorMovementAlert(
     const String& alertReason,
     float tiltDeg
 ) {
-    // 1. Ha a Főni már igazoltan a telephelyen van -> meghosszabbítjuk és elnyomjuk a riasztást!
     if (isBossMaintenanceActive()) {
         if (getBossMaintenanceRemainingSec() < 900) {
             activateBossMaintenanceMode(1800, gBossAuthSourceTag);
@@ -273,7 +650,13 @@ void triggerMonitorMovementAlert(
         return;
     }
 
-    // 2. Nincs még aktív Főni-mód -> 5.5 mp-es csendes BLE ellenőrző ablak indítása riasztás előtt!
+    String matchedPhone;
+    if (scanForAuthorizedBlePhone(1200, -78, &matchedPhone)) {
+        activateBossMaintenanceMode(1800, "ble_beacon:" + matchedPhone);
+        diagAdd("[FŐNI BLE-JEL] Jogosult telefon a közelben (" + matchedPhone + ") -> riasztás elnyomva (" + monitorMac + ").");
+        return;
+    }
+
     gPendingAlarmActive = true;
     gPendingAlarmDeadlineMs = millis() + 5500UL;
     gPendingAlarmMac = monitorMac;
@@ -292,7 +675,6 @@ class ServerCallbacks : public NimBLEServerCallbacks {
         gCurrentNonce = generateRandomNonce();
         diagAdd("[BLE] Telefon csatlakozott – HMAC kihívás (nonce) generálva.");
 
-        // Csatlakozáskor azonnal kiküldjük a kihívást, hogy az app késleltetés nélkül aláírhassa!
         JsonDocument chDoc;
         chDoc["type"] = "challenge";
         chDoc["nonce"] = gCurrentNonce;
@@ -397,6 +779,36 @@ class RxCallbacks : public NimBLECharacteristicCallbacks {
                 sendBleResponse("{\"status\":\"error\",\"msg\":\"Min 6 karakter\"}");
             }
         }
+        else if (strcmp(cmd, "set_airtag_key") == 0) {
+            if (!isBossMaintenanceActive()) {
+                sendBleResponse("{\"status\":\"denied\"}");
+                return;
+            }
+            String pubHex = doc["pub_hex"] | "";
+            uint8_t slot = doc["slot"] | 0;
+            bool ok = setAirtagPublicKeyHex(pubHex, slot);
+            sendBleResponse(ok ? "{\"status\":\"ok\",\"type\":\"airtag_key_saved\"}" : "{\"status\":\"error\",\"msg\":\"56 hex karakter (28 bajt P-224) szukseges\"}");
+        }
+        else if (strcmp(cmd, "get_airtag_key") == 0) {
+            if (!isBossMaintenanceActive()) {
+                sendBleResponse("{\"status\":\"denied\"}");
+                return;
+            }
+            uint8_t slot = doc["slot"] | 0;
+            String privHex;
+            String pubHex = getAirtagPublicKeyHex(slot, &privHex);
+            JsonDocument resp;
+            resp["status"] = "ok";
+            resp["type"] = "airtag_key";
+            resp["slot"] = slot;
+            resp["pub_hex"] = pubHex;
+            if (privHex.length() > 0) {
+                resp["auto_priv_hex"] = privHex;
+            }
+            String out;
+            serializeJson(resp, out);
+            sendBleResponse(out);
+        }
         else if (strcmp(cmd, "get_status") == 0) {
             JsonDocument resp;
             resp["status"] = "ok";
@@ -430,6 +842,7 @@ void initBleServer() {
         gBossSecret = DEFAULT_BOSS_HMAC_SECRET;
     }
     gCurrentNonce = generateRandomNonce();
+    loadBleKeyringFromNvs();
 
     String mac = WiFi.macAddress();
     mac.replace(":", "");
@@ -461,7 +874,6 @@ void initBleServer() {
 
     pService->start();
 
-    // Kezdetben a hirdetés ki van kapcsolva (ESP-NOW 100% szabad)
     NimBLEDevice::getAdvertising()->stop();
     gBleActive = false;
 
@@ -483,12 +895,13 @@ void startBlePairingMode(uint32_t durationSec) {
     gCurrentNonce = generateRandomNonce();
 
     NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
+    pAdvertising->reset();
+    NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC, false);
     pAdvertising->addServiceUUID(BLE_SERVICE_UUID);
     pAdvertising->setName(gBleDeviceName.c_str());
     pAdvertising->setScanResponse(true);
     pAdvertising->start();
 
-    // STEALTH MÓD: Nincs semmilyen LED felkapcsolás!
     diagAdd("[BLE] Ablak aktív (" + String(durationSec) + " mp, Stealth).");
 }
 
@@ -521,8 +934,6 @@ void sendBleResponse(const String& json) {
 }
 
 // ─── Rejtett Mágnes (Hall / Reed) Figyelése ─────────────────
-// • 1.5 mp érintés -> BLE párosítási / adat-öszvér ablak (180 mp)
-// • 4.0 mp folyamatos érintés VAGY 2 érintés 4 mp-en belül -> 30 perces Főni Karbantartási Mód (telefon nélkül is!)
 void checkMagnetTrigger() {
     static unsigned long magnetPressStart = 0;
     static bool bleTriggered = false;
@@ -532,7 +943,6 @@ void checkMagnetTrigger() {
     if (digitalRead(PIN_HALL) == LOW) {
         if (magnetPressStart == 0) {
             magnetPressStart = millis();
-            // Dupla mágnes-érintés detektálása (4 mp-en belüli második érintés)
             if (lastShortReleaseMs > 0 && (millis() - lastShortReleaseMs) <= 4000UL) {
                 lastShortReleaseMs = 0;
                 bossHoldTriggered = true;
@@ -566,10 +976,8 @@ void checkMagnetTrigger() {
 // ─── Fő Ciklus & Előriasztás Kiértékelése ───────────────────
 void bleLoop() {
     checkMagnetTrigger();
-    // Lejárat ellenőrzése
     isBossMaintenanceActive();
 
-    // Ha fut egy 5.5 mp-es előriasztási ablak, ellenőrizzük a határidőt
     if (gPendingAlarmActive) {
         if (isBossMaintenanceActive()) {
             gPendingAlarmActive = false;
@@ -578,10 +986,8 @@ void bleLoop() {
             bool suppressedByCloud = false;
 
 #if CURRENT_DEVICE_ROLE == ROLE_SERVER
-            // Másodlagos réteg: Ha helyi BLE-n nem válaszolt telefon, megkérdezzük a Supabase-t (ha van térerő)!
             bool cloudLocalVerified = false;
             if (gData.active && checkSupabaseBossPresence(&cloudLocalVerified)) {
-                // Ha a kaptár nem borult fel (> 40°), vagy a felhőben is igazolt a helyi jelenlét -> nyugi, a Főni az!
                 if (cloudLocalVerified || fabs(gPendingAlarmTiltDeg) < 40.0f) {
                     suppressedByCloud = true;
                     activateBossMaintenanceMode(1800, "supabase_presence");

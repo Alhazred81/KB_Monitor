@@ -7,6 +7,7 @@ import '../widgets/hive_config_dialog.dart';
 import '../widgets/safe_camera_controller.dart';
 import '../widgets/candy_icon.dart';
 import '../widgets/hive_tower_icon.dart';
+import '../widgets/honey_pot_icon.dart';
 import '../widgets/queen_replacement_dialog.dart';
 import '../widgets/weak_colony_warning_dialog.dart';
 import 'frame_ar_inspection_screen.dart';
@@ -143,6 +144,17 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
   }
 
   Future<void> _showConfigOptionsScreen(BuildContext context) async {
+    final liveHive = _repository.resolveLiveHive(widget.hive);
+    if (liveHive.isLocked) {
+      await showLockedHiveWarningDialog(
+        context: context,
+        hive: liveHive,
+        repository: _repository,
+      );
+      if (mounted) setState(() {});
+      if (liveHive.isLocked) return;
+    }
+    if (!context.mounted) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -1003,12 +1015,7 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
                           ),
                         );
                       },
-                      onDetect: (capture) {
-                        final barcodes = capture.barcodes;
-                        if (barcodes.isNotEmpty) {
-                          _saveVarroaResult(4, 3);
-                        }
-                      },
+                      onDetect: (_) {},
                     ),
                     SafeArea(
                       child: Padding(
@@ -3260,13 +3267,20 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(
-                            item['icon'],
-                            size: 42,
-                            color: isSelected
-                                ? Colors.black
-                                : Colors.amberAccent,
-                          ),
+                          item['id'] == 'méz'
+                              ? HoneyPotIcon(
+                                  size: 42,
+                                  color: isSelected
+                                      ? Colors.black
+                                      : Colors.amberAccent,
+                                )
+                              : Icon(
+                                  item['icon'],
+                                  size: 42,
+                                  color: isSelected
+                                      ? Colors.black
+                                      : Colors.amberAccent,
+                                ),
                           const SizedBox(height: 10),
                           Text(
                             item['label'],
@@ -3369,7 +3383,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     final int honeyCount = hive.boxes
         .where((b) => b.isFrameBox && hive.resolveBoxRole(b) == 'honey')
         .length;
-    final bool hasFeeder = hive.hasFeeder || hive.feedingMode != 'off';
+    final bool hasFeeder = hive.hasFeeder;
     final bool honeyConflict =
         honeyCount > 0 && (fnCat == 'propolis' || fnCat == 'pollen');
     final bool feederConflict =

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -30,7 +31,23 @@ class BossPresenceService extends ChangeNotifier {
   static const String kDefaultSecret = 'KB_FONI_2026_SECRET';
   static const double kPreArrivalRadiusMeters = 5000.0; // 5 km-es előjelzési kör
 
-  final http.Client _httpClient = http.Client();
+  http.Client? _httpClientInstance;
+  http.Client get _httpClient {
+    if (_httpClientInstance != null) return _httpClientInstance!;
+    final raw = HttpClient()
+      ..maxConnectionsPerHost = 1
+      ..idleTimeout = const Duration(seconds: 4);
+    _httpClientInstance = IOClient(raw);
+    return _httpClientInstance!;
+  }
+
+  void closeNetworkConnections() {
+    final client = _httpClientInstance;
+    _httpClientInstance = null;
+    try {
+      client?.close();
+    } catch (_) {}
+  }
 
   String _deviceId = 'BOSS_PHONE_MAIN';
   String _sharedSecret = kDefaultSecret;
@@ -152,6 +169,7 @@ class BossPresenceService extends ChangeNotifier {
     } else {
       _bleScanTimer?.cancel();
       _bleScanTimer = null;
+      closeNetworkConnections();
     }
   }
 

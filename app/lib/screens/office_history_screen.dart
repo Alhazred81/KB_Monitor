@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
+import '../widgets/honey_pot_icon.dart';
 
 class OfficeHistoryScreen extends StatefulWidget {
   final HiveRepository repository;
@@ -367,7 +368,9 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
                         shape: BoxShape.circle,
                         border: Border.all(color: color, width: 1.5),
                       ),
-                      child: Icon(_getEntryIcon(entry), color: color, size: 24),
+                      child: entry.actionKind == 'harvest'
+                          ? HoneyPotIcon(color: color, size: 24)
+                          : Icon(_getEntryIcon(entry), color: color, size: 24),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -1209,7 +1212,9 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
                         children: [
                           Row(
                             children: [
-                              Icon(icon, color: color, size: 17),
+                              entry.actionKind == 'harvest'
+                                  ? HoneyPotIcon(color: color, size: 17)
+                                  : Icon(icon, color: color, size: 17),
                               const SizedBox(width: 6),
                               Container(
                                 padding: const EdgeInsets.symmetric(

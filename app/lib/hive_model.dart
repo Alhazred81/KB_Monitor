@@ -994,6 +994,34 @@ class HiveData {
   sztojRemainingSeconds; // SZTOJ esetén hátralevő várakozási idő másodpercben
   String? feederStatusMessage; // Részletes állapot vagy hibaüzenet
 
+  // --- AUTOMATA ETETÉSI TERV (hot-reload biztos, nullable mezők) ---
+  // Mód: 'off', 'smart_sensor' / 'auto_stim' (serkentő), 'winter_feed' (őszi feletetés),
+  // 'emergency_feed' (ínségetetés), 'manual' (kézi)
+  DateTime? feedingFromDate; // Etetési időszak kezdete (null = azonnal)
+  DateTime? feedingUntilDate; // Etetési időszak vége (null = visszavonásig)
+  bool? _antiRobbing; // Rablásvédelem (alapból BE)
+  bool get antiRobbing => _antiRobbing ?? true;
+  set antiRobbing(bool v) => _antiRobbing = v;
+
+  bool get isBulkFeedingMode =>
+      feedingMode == 'winter_feed' || feedingMode == 'emergency_feed';
+
+  bool isWithinFeedingPeriod([DateTime? now]) {
+    final d = now ?? DateTime.now();
+    final day = DateTime(d.year, d.month, d.day);
+    if (feedingFromDate != null &&
+        day.isBefore(DateTime(feedingFromDate!.year, feedingFromDate!.month,
+            feedingFromDate!.day))) {
+      return false;
+    }
+    if (feedingUntilDate != null &&
+        day.isAfter(DateTime(feedingUntilDate!.year, feedingUntilDate!.month,
+            feedingUntilDate!.day))) {
+      return false;
+    }
+    return true;
+  }
+
   // --- ANYACSERE & LAKAT MEZŐK ---
   String? queenReplacementState; // null / 'none', 'needs_replacement', 'queen_removed', 'introduced_cage', 'introduced_chewout'
   DateTime?

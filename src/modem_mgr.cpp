@@ -26,6 +26,7 @@ void diagAddWithTimestamp(const String& msg) {
 }
 
 void modemPowerOn() {
+#if HAS_MODEM
   diagAddWithTimestamp(F("[MODEM] Bekapcsolas ellenorzese..."));
   pinMode(MODEM_PWRKEY, OUTPUT);
   digitalWrite(MODEM_PWRKEY, HIGH);
@@ -44,6 +45,7 @@ void modemPowerOn() {
   diagAddWithTimestamp(F("[MODEM] Varakozas az indulasra..."));
   delay(5000); yield();  
   gModem.powered = true;
+#endif
 }
 
 void modemPowerOff() {
@@ -128,6 +130,9 @@ void updateModemStats() {
 
 // ─── Fő inicializálás ───────────────────────────────────────
 bool modemInit() {
+#if !HAS_MODEM
+  return false;
+#else
   gModem.initAttempts++;
   gModem.initInProgress = true;
   gModem.uartResponding = false;
@@ -289,6 +294,7 @@ bool modemInit() {
   gModem.initInProgress = false;
   gModem.initPhase = "Kesz - csatlakozva";
   return true;
+#endif
 }
 
 // --- SIM PIN modositas a SIM-en (AT+CPWD) -----------------------

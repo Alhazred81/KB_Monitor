@@ -4,8 +4,10 @@
 
 #include "supabase_sync.h"
 #include "modem_mgr.h"
-#include "web_common.h"
+#include "diag_log.h"
 #include "crypto.h"
+#include "ble_comm.h"
+#include "connections.h"
 #include <Preferences.h>
 
 String gSupabaseUrl = "nlpfnnkinesxgxfxndnx.supabase.co";
@@ -245,12 +247,122 @@ bool checkSupabaseBossPresence(bool* outLocalVerified) {
     return present;
 }
 
+bool syncAuthorizedBleKeysFromSupabase() {
+    if (!gData.active || gSupabaseUrl.length() == 0 || gSupabaseKey.length() == 0) {
+        return false;
+    }
+
+    String baseUrl = "https://" + gSupabaseUrl;
+    String path = "/rest/v1/rpc/get_active_ble_keys";
+    String payload = "{\"client_ver\":" + String(getAuthorizedBleKeysVersion()) + "}";
+
+    modemDrain(20);
+    modemSerial.println("AT+SHDISC");
+    modemReadUntilFinal(800);
+
+    modemSerial.println("AT+CSSLCFG=\"sslversion\",1,4");
+    modemReadUntilFinal(600);
+    modemSerial.println("AT+CSSLCFG=\"authmode\",1,0");
+    modemReadUntilFinal(600);
+
+    modemSerial.println("AT+SHCONF=\"URL\",\"" + baseUrl + "\"");
+    modemReadUntilFinal(1000);
+    modemSerial.println("AT+SHCONF=\"BODYLEN\",1024");
+    modemReadUntilFinal(600);
+    modemSerial.println("AT+SHCONF=\"HEADERLEN\",500");
+    modemReadUntilFinal(600);
+    modemSerial.println("AT+SHCONF=\"SSLPAR\",1");
+    modemReadUntilFinal(600);
+
+    modemSerial.println("AT+SHCONN");
+    String rConn = modemReadUntilFinal(5000);
+    if (rConn.indexOf("OK") < 0) {
+        modemSerial.println("AT+SHDISC");
+        return false;
+    }
+
+    modemSerial.println("AT+SHCHEAD");
+    modemReadUntilFinal(400);
+    modemSerial.println("AT+SHAHEAD=\"apikey\",\"" + gSupabaseKey + "\"");
+    modemReadUntilFinal(400);
+    modemSerial.println("AT+SHAHEAD=\"Authorization\",\"Bearer " + gSupabaseKey + "\"");
+    modemReadUntilFinal(400);
+    modemSerial.println("AT+SHAHEAD=\"Content-Type\",\"application/json\"");
+    modemReadUntilFinal(400);
+
+    modemSerial.print("AT+SHDATA=");
+    modemSerial.print(payload.length());
+    modemSerial.println(",5000");
+
+    unsigned long start = millis();
+    bool promptFound = false;
+    while (millis() - start < 2500) {
+        if (modemSerial.available()) {
+            String line = modemSerial.readStringUntil('\n');
+            if (line.indexOf("DOWNLOAD") >= 0) {
+                promptFound = true;
+                break;
+            }
+        }
+        yield();
+    }
+    if (!promptFound) {
+        modemSerial.println("AT+SHDISC");
+        return false;
+    }
+
+    modemSerial.print(payload);
+    delay(150);
+    modemReadUntilFinal(1500);
+
+    modemSerial.println("AT+SHREQ=\"" + path + "\",3");
+    String actionResp = modemReadUntilFinal(6000);
+    if (actionResp.indexOf(",200,") < 0) {
+        modemSerial.println("AT+SHDISC");
+        return false;
+    }
+
+    modemSerial.println("AT+SHREAD=0,1024");
+    String bodyResp = modemReadUntilFinal(3000);
+    modemSerial.println("AT+SHDISC");
+    modemReadUntilFinal(800);
+
+    return applyAuthorizedBleKeysJsonPayload(bodyResp);
+}
+
 void supabaseSyncLoop() {
+    static bool sInitialKeysSynced = false;
+    static unsigned long sLastUploadedNodeSeen[MAX_RADIO_NODES] = {0};
     if (!gData.active) return;
+
+    if (!sInitialKeysSynced) {
+        sInitialKeysSynced = true;
+        syncAuthorizedBleKeysFromSupabase();
+    }
+
     if (millis() - gLastSupabaseSync < 300000UL) return; 
     gLastSupabaseSync = millis();
 
-    sendTelemetryToSupabase("AA:BB:CC:DD:EE:01", 34.5, 60.0, 1013.2, 3800.0, 35.0);
+    // Szokásos jelentéskor lerántjuk a friss jogosult telefonos BLE-kulcsokat is a Supabase-ből,
+    // hogy a következő monitor-jelentéseknél (comm_ack) minden kaptármonitor megkapja!
+    syncAuthorizedBleKeysFromSupabase();
+
+    // KIZÁRÓLAG a ténylegesen bejelentkezett, valós kaptármonitorok friss méréseit küldjük fel
+    // (nincs beégetett "AA:BB:CC:DD:EE:01" mű-telemetria feltöltés!).
+    for (int i = 0; i < gRadioNodeCount && i < MAX_RADIO_NODES; i++) {
+        const RadioNodeState& node = gRadioNodes[i];
+        if (node.macAddress.length() == 0 || node.lastSeen == 0) continue;
+        if (node.lastSeen == sLastUploadedNodeSeen[i]) continue;
+
+        if (sendTelemetryToSupabase(node.macAddress.c_str(),
+                                    node.tempInt,
+                                    node.humidity,
+                                    1013.2f,
+                                    0.0f,
+                                    0.0f)) {
+            sLastUploadedNodeSeen[i] = node.lastSeen;
+        }
+    }
 }
 
 #endif

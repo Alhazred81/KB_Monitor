@@ -3,9 +3,9 @@
 static uint16_t s_emptyMm = FEEDER_DEFAULT_EMPTY_MM;
 static uint16_t s_fullMm = FEEDER_DEFAULT_FULL_MM;
 
-#define ADDR_FEEDER_CALIB_FLAG 310
-#define ADDR_FEEDER_EMPTY_MM   311
-#define ADDR_FEEDER_FULL_MM    313
+#define ADDR_FEEDER_CALIB_FLAG 316
+#define ADDR_FEEDER_EMPTY_MM   317
+#define ADDR_FEEDER_FULL_MM    319
 
 void ultrasonicFeederInit() {
     pinMode(PIN_FEEDER_TRIG, OUTPUT);

@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
 import '../services/boss_presence_service.dart';
+import '../services/hive_notifications.dart';
 import '../services/hive_repository.dart';
-import 'server_config_screen.dart';
+import '../services/ntfy_service.dart';
 import 'ble_pairing_screen.dart';
+import 'server_config_screen.dart';
 import 'user_management_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -50,6 +52,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late bool _isAdvancedMode;
   bool _isTesting = false;
 
+  // Minden beállítási egység alapértelmezetten összecsukva
+  bool _isUserMgmtExpanded = false;
+  bool _isConnDiagExpanded = false;
+  bool _isBossPresenceExpanded = false;
+  bool _isPushNtfyExpanded = false;
+  bool _isServerConfigExpanded = false;
+  bool _isMainScreenExpanded = false;
+  bool _isOtaExpanded = false;
+  bool _isSupabaseConfigExpanded = false;
+
   // OTA / Firmware állapotok
   late bool _apEnabled;
   String? _serverFwPath;
@@ -65,6 +77,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _apEnabled = widget.initialApEnabled;
     _serverFwPath = widget.initialServerFwPath;
     _monitorFwPath = widget.initialMonitorFwPath;
+    NtfyService.instance.init();
   }
 
   @override
@@ -73,6 +86,65 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _keyController.dispose();
     _localOtaServer?.close(force: true);
     super.dispose();
+  }
+
+  Widget _buildCollapsibleHeader({
+    required String title,
+    String? subtitle,
+    required IconData icon,
+    required Color accentColor,
+    required bool isExpanded,
+    required VoidCallback onToggle,
+    Widget? trailing,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onToggle,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          children: [
+            Icon(icon, color: accentColor, size: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: accentColor,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
+                  if (subtitle != null && subtitle.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white60,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (trailing != null) ...[const SizedBox(width: 6), trailing],
+            Icon(
+              isExpanded
+                  ? Icons.expand_less_rounded
+                  : Icons.expand_more_rounded,
+              color: accentColor,
+              size: 24,
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _manageLocalOtaServer(bool enable) async {
@@ -323,9 +395,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      isOnline
-                          ? 'Online'
-                          : 'Hiba / Offline ($pendingOffline)',
+                      isOnline ? 'Online' : 'Hiba / Offline ($pendingOffline)',
                       style: TextStyle(
                         color: isOnline ? Colors.greenAccent : Colors.redAccent,
                         fontSize: 11,
@@ -341,87 +411,170 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                // --- PUSH ÜZENETEK (NTFY TELEPHELYI CSATORNÁK POPUP) ---
+                ListenableBuilder(
+                  listenable: NtfyService.instance,
+                  builder: (context, _) {
+                    final ntfy = NtfyService.instance;
+                    final activeCount = ntfy.channels
+                        .where((c) => c.enabled)
+                        .length;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF141428),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: _isPushNtfyExpanded
+                              ? Colors.amberAccent
+                              : Colors.amberAccent.withAlpha(110),
+                          width: _isPushNtfyExpanded ? 1.8 : 1.2,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildCollapsibleHeader(
+                            title: 'Push üzenetek (ntfy)',
+                            subtitle:
+                                '$activeCount aktív telephely csatorna • Magas prioritás (4–5)',
+                            icon: Icons.notifications_active,
+                            accentColor: Colors.amberAccent,
+                            isExpanded: _isPushNtfyExpanded,
+                            onToggle: () => setState(
+                              () => _isPushNtfyExpanded = !_isPushNtfyExpanded,
+                            ),
+                          ),
+                          if (_isPushNtfyExpanded) ...[
+                            const SizedBox(height: 10),
+                            const Text(
+                              'Telephely–csatorna párosítások betöltése és kezelése a Supabase-ből. Csak a magas/kritikus prioritású üzenetek riasztanak azonnal (némításon is), a többi a naptárban marad.',
+                              style: TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                                height: 1.35,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.amber,
+                                  foregroundColor: Colors.black,
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 12,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                onPressed: () => showNtfyChannelsPopup(context),
+                                icon: const Icon(Icons.open_in_new, size: 19),
+                                label: const Text(
+                                  'Push üzenetek ablak megnyitása',
+                                  style: TextStyle(fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+
                 // --- FELHASZNÁLÓK, BIOMETRIA, TEREPI MŰSZAK & MONITOR BLE KULCSOK ---
                 ListenableBuilder(
                   listenable: AuthService.instance,
                   builder: (context, _) {
                     final auth = AuthService.instance;
+                    final bool enabled = auth.isUserManagementEnabled;
                     return Container(
-                      margin: const EdgeInsets.only(bottom: 16),
-                      padding: const EdgeInsets.all(16),
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
                         color: const Color(0xFF1E293B),
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(
-                          color: auth.isBleAdvertising
-                              ? Colors.tealAccent
-                              : Colors.amberAccent,
-                          width: 1.5,
+                          color: !enabled
+                              ? Colors.white24
+                              : (auth.isBleAdvertising
+                                    ? Colors.tealAccent
+                                    : Colors.amberAccent),
+                          width: _isUserMgmtExpanded ? 1.8 : 1.3,
                         ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              Icon(
-                                auth.isAdmin
-                                    ? Icons.manage_accounts
-                                    : Icons.verified_user,
-                                color: Colors.amberAccent,
-                                size: 24,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      '${auth.displayName} • ${auth.roleDisplayLabel}',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 15,
-                                      ),
+                          _buildCollapsibleHeader(
+                            title: 'Felhasználókezelés & Belépési védelem',
+                            subtitle: enabled
+                                ? '${auth.displayName} • ${auth.roleDisplayLabel}'
+                                : 'Kikapcsolva – belépés és PIN nélkül',
+                            icon: enabled
+                                ? (auth.isAdmin
+                                      ? Icons.manage_accounts
+                                      : Icons.verified_user)
+                                : Icons.no_accounts_outlined,
+                            accentColor: enabled
+                                ? Colors.amberAccent
+                                : Colors.white60,
+                            isExpanded: _isUserMgmtExpanded,
+                            onToggle: () => setState(
+                              () => _isUserMgmtExpanded = !_isUserMgmtExpanded,
+                            ),
+                            trailing: Switch(
+                              value: enabled,
+                              activeThumbColor: Colors.amberAccent,
+                              onChanged: (val) =>
+                                  auth.setUserManagementEnabled(val),
+                            ),
+                          ),
+                          if (_isUserMgmtExpanded && enabled) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    auth.isBleAdvertising
+                                        ? '📡 BLE azonosító aktív (${auth.bleTagId})${auth.isFieldShiftActive ? " • Terepi műszak" : ""}'
+                                        : 'BLE Tag: ${auth.bleTagId}',
+                                    style: TextStyle(
+                                      color: auth.isBleAdvertising
+                                          ? Colors.greenAccent
+                                          : Colors.white70,
+                                      fontSize: 12,
                                     ),
-                                    Text(
-                                      auth.isBleAdvertising
-                                          ? '📡 BLE azonosító aktív (${auth.bleTagId})${auth.isFieldShiftActive ? " • Terepi műszak" : ""}'
-                                          : 'BLE Tag: ${auth.bleTagId}',
-                                      style: TextStyle(
-                                        color: auth.isBleAdvertising
-                                            ? Colors.greenAccent
-                                            : Colors.white70,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.amber,
-                                  foregroundColor: Colors.black,
-                                ),
-                                onPressed: () {
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) =>
-                                          const UserManagementScreen(),
-                                    ),
-                                  );
-                                },
-                                icon: const Icon(Icons.people_alt, size: 17),
-                                label: Text(
-                                  auth.isAdmin ? 'Kezelés' : 'Profil & PIN',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
+                                ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.amber,
+                                    foregroundColor: Colors.black,
+                                  ),
+                                  onPressed: () {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            const UserManagementScreen(),
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(Icons.people_alt, size: 17),
+                                  label: Text(
+                                    auth.isAdmin ? 'Kezelés' : 'Profil & PIN',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     );
@@ -430,8 +583,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 // --- KAPCSOLATI DIAGNOSZTIKA & OFFLINE MENTÉS ÁLLAPOTKÁRTYA ---
                 Container(
-                  margin: const EdgeInsets.only(bottom: 16),
-                  padding: const EdgeInsets.all(16),
+                  margin: const EdgeInsets.only(bottom: 14),
+                  padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
                     color: hasIssue
                         ? const Color(0xFF2A0A10)
@@ -439,141 +592,132 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       color: hasIssue ? Colors.redAccent : Colors.greenAccent,
-                      width: hasIssue ? 2.0 : 1.3,
+                      width: _isConnDiagExpanded ? 2.0 : 1.3,
                     ),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Icon(
-                            hasIssue
-                                ? Icons.error_outline_rounded
-                                : Icons.check_circle_rounded,
-                            color: hasIssue
-                                ? Colors.redAccent
-                                : Colors.greenAccent,
-                            size: 24,
+                      _buildCollapsibleHeader(
+                        title: hasIssue
+                            ? widget.repository.connectionErrorTitle
+                            : 'Szerverkapcsolat aktív és szinkronizált',
+                        subtitle: pendingOffline > 0
+                            ? '$pendingOffline helyi változás vár szinkronra'
+                            : 'Supabase állapot és diagnosztika',
+                        icon: hasIssue
+                            ? Icons.error_outline_rounded
+                            : Icons.check_circle_rounded,
+                        accentColor: hasIssue
+                            ? Colors.redAccent
+                            : Colors.greenAccent,
+                        isExpanded: _isConnDiagExpanded,
+                        onToggle: () => setState(
+                          () => _isConnDiagExpanded = !_isConnDiagExpanded,
+                        ),
+                      ),
+                      if (_isConnDiagExpanded) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          hasIssue ? widget.repository.connectionErrorDetails : 'A telefon rendben eléri a Supabase szervert. Minden kaptárkonfiguráció, kezelés és naplóbejegyzés naprakész.',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12.5,
+                            height: 1.4,
                           ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              hasIssue
-                                  ? widget.repository.connectionErrorTitle
-                                  : 'Szerverkapcsolat aktív és szinkronizált',
-                              style: TextStyle(
-                                color: hasIssue
-                                    ? Colors.redAccent
-                                    : Colors.greenAccent,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 14.5,
+                        ),
+                        if (pendingOffline > 0) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black26,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: Colors.amberAccent.withAlpha(130),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.inventory_2_outlined,
+                                  color: Colors.amberAccent,
+                                  size: 18,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Helyileg eltárolt változások: $pendingOffline db vár automatikus szinkronizálásra.',
+                                    style: const TextStyle(
+                                      color: Colors.amberAccent,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        if (hasIssue || pendingOffline > 0) ...[
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.amber,
+                                foregroundColor: Colors.black,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 10,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed: _isTesting
+                                  ? null
+                                  : () async {
+                                      setState(() => _isTesting = true);
+                                      await widget.repository.setSupabaseConfig(
+                                        _urlController.text,
+                                        _keyController.text,
+                                      );
+                                      final res = await widget.repository
+                                          .testSupabaseConnection();
+                                      if (res['success'] == true) {
+                                        await widget.repository
+                                            .syncWithSupabase();
+                                      }
+                                      if (mounted) {
+                                        setState(() => _isTesting = false);
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  res['message'].toString(),
+                                                ),
+                                                backgroundColor:
+                                                    res['success'] == true
+                                                    ? Colors.green
+                                                    : Colors.red.shade800,
+                                              ),
+                                            );
+                                      }
+                                    },
+                              icon: const Icon(Icons.sync, size: 18),
+                              label: const Text(
+                                'Kapcsolat ellenőrzése & Szinkronizálás most',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 12.5,
+                                ),
                               ),
                             ),
                           ),
                         ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        hasIssue
-                            ? widget.repository.connectionErrorDetails
-                            : 'A telefon rendben eléri a Supabase szervert. Minden kaptárkonfiguráció, kezelés és naplóbejegyzés naprakész.',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12.5,
-                          height: 1.4,
-                        ),
-                      ),
-                      if (pendingOffline > 0) ...[
-                        const SizedBox(height: 10),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black26,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: Colors.amberAccent.withAlpha(130),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.inventory_2_outlined,
-                                color: Colors.amberAccent,
-                                size: 18,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Helyileg eltárolt változások: $pendingOffline db vár automatikus szinkronizálásra.',
-                                  style: const TextStyle(
-                                    color: Colors.amberAccent,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                      if (hasIssue || pendingOffline > 0) ...[
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.amber,
-                              foregroundColor: Colors.black,
-                              padding: const EdgeInsets.symmetric(vertical: 10),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                            ),
-                            onPressed: _isTesting
-                                ? null
-                                : () async {
-                                    setState(() => _isTesting = true);
-                                    await widget.repository.setSupabaseConfig(
-                                      _urlController.text,
-                                      _keyController.text,
-                                    );
-                                    final res = await widget.repository
-                                        .testSupabaseConnection();
-                                    if (res['success'] == true) {
-                                      await widget.repository
-                                          .syncWithSupabase();
-                                    }
-                                    if (mounted) {
-                                      setState(() => _isTesting = false);
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            res['message'].toString(),
-                                          ),
-                                          backgroundColor:
-                                              res['success'] == true
-                                              ? Colors.green
-                                              : Colors.red.shade800,
-                                        ),
-                                      );
-                                    }
-                                  },
-                            icon: const Icon(Icons.sync, size: 18),
-                            label: const Text(
-                              'Kapcsolat ellenőrzése & Szinkronizálás most',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w900,
-                                fontSize: 12.5,
-                              ),
-                            ),
-                          ),
-                        ),
                       ],
                     ],
                   ),
@@ -585,8 +729,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   builder: (context, _) {
                     final bossSvc = BossPresenceService.instance;
                     return Container(
-                      margin: const EdgeInsets.only(bottom: 16),
-                      padding: const EdgeInsets.all(16),
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
                         color: const Color(0xFF141428),
                         borderRadius: BorderRadius.circular(14),
@@ -594,187 +738,176 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           color: bossSvc.isPresenceActive
                               ? const Color(0xFF22C55E)
                               : Colors.tealAccent.withAlpha(110),
-                          width: bossSvc.isPresenceActive ? 1.8 : 1.2,
+                          width: _isBossPresenceExpanded ? 1.8 : 1.2,
                         ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              Icon(
-                                bossSvc.isLocallyVerified
-                                    ? Icons.verified_user
-                                    : Icons.shield_outlined,
-                                color: bossSvc.isPresenceActive
-                                    ? const Color(0xFF22C55E)
-                                    : Colors.tealAccent,
-                                size: 22,
-                              ),
-                              const SizedBox(width: 8),
-                              const Expanded(
-                                child: Text(
-                                  'Főni Jelenlét & Terepi Mód (Puszta-biztos)',
-                                  style: TextStyle(
-                                    color: Colors.tealAccent,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 15,
-                                  ),
-                                ),
-                              ),
-                              Switch(
-                                value: bossSvc.autoResponderEnabled,
-                                activeThumbColor: Colors.tealAccent,
-                                onChanged: (val) {
-                                  bossSvc.setAutoResponderEnabled(val);
-                                },
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            bossSvc.statusSummary,
-                            style: TextStyle(
-                              color: bossSvc.isPresenceActive
-                                  ? Colors.greenAccent
-                                  : Colors.white70,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
+                          _buildCollapsibleHeader(
+                            title: 'Főni Jelenlét & Terepi Mód (Puszta-biztos)',
+                            subtitle: bossSvc.statusSummary,
+                            icon: bossSvc.isLocallyVerified
+                                ? Icons.verified_user
+                                : Icons.shield_outlined,
+                            accentColor: bossSvc.isPresenceActive
+                                ? const Color(0xFF22C55E)
+                                : Colors.tealAccent,
+                            isExpanded: _isBossPresenceExpanded,
+                            onToggle: () => setState(
+                              () => _isBossPresenceExpanded =
+                                  !_isBossPresenceExpanded,
+                            ),
+                            trailing: Switch(
+                              value: bossSvc.autoResponderEnabled,
+                              activeThumbColor: Colors.tealAccent,
+                              onChanged: (val) {
+                                bossSvc.setAutoResponderEnabled(val);
+                              },
                             ),
                           ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            '• Kaptármozgáskor a Szerver 5 mp-re felnyitja a BLE-t: a zsebedben lévő telefon 0% térerőnél is HMAC-aláírással igazol téged, és átveszi a méréseket (Adat-öszvér).\n'
-                            '• Útközben (5 km-en belül, amíg még van 4G) automatikusan előjelzi a Supabase-nek is az érkezésedet.\n'
-                            '• Telefon nélkül: 4 mp mágnes-érintés (vagy dupla érintés) a Szerver dobozán = 30 perc karbantartási mód.',
-                            style: TextStyle(
-                              color: Colors.white60,
-                              fontSize: 11.5,
-                              height: 1.38,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFF0F766E),
-                                    foregroundColor: Colors.white,
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 11,
-                                    ),
-                                  ),
-                                  onPressed: () async {
-                                    await bossSvc.activateManualFieldSession(
-                                      durationMinutes: 90,
-                                    );
-                                    if (!context.mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          '🛡️ Terepi Főni-mód aktiválva (90 perc Supabase előjelzés + automatikus BLE válaszadó)!',
-                                        ),
-                                        backgroundColor: Colors.teal,
-                                      ),
-                                    );
-                                  },
-                                  icon: const Icon(Icons.directions_car, size: 18),
-                                  label: const Text(
-                                    'Terepre indulok (90p)',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: OutlinedButton.icon(
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: Colors.amberAccent,
-                                    side: const BorderSide(
-                                      color: Colors.amberAccent,
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 11,
-                                    ),
-                                  ),
-                                  onPressed: () async {
-                                    final ctrl = TextEditingController(
-                                      text: bossSvc.sharedSecret,
-                                    );
-                                    final saved = await showDialog<String>(
-                                      context: context,
-                                      builder: (ctx) => AlertDialog(
-                                        backgroundColor: const Color(0xFF1E293B),
-                                        title: const Text(
-                                          'Főni HMAC Titkos Kulcs',
-                                          style: TextStyle(
-                                            color: Colors.amberAccent,
-                                            fontSize: 16,
-                                          ),
-                                        ),
-                                        content: TextField(
-                                          controller: ctrl,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                          ),
-                                          decoration: const InputDecoration(
-                                            labelText: 'Közös titkos kulcs (min. 6 karakter)',
-                                            labelStyle: TextStyle(
-                                              color: Colors.white70,
-                                            ),
-                                          ),
-                                        ),
-                                        actions: [
-                                          TextButton(
-                                            onPressed: () => Navigator.pop(ctx),
-                                            child: const Text('Mégse'),
-                                          ),
-                                          ElevatedButton(
-                                            onPressed: () => Navigator.pop(
-                                              ctx,
-                                              ctrl.text.trim(),
-                                            ),
-                                            child: const Text('Mentés'),
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                    if (saved != null && saved.length >= 6) {
-                                      await bossSvc.updateSharedSecret(saved);
-                                    }
-                                  },
-                                  icon: const Icon(Icons.vpn_key, size: 18),
-                                  label: const Text(
-                                    'Titkos kulcs',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (bossSvc.isPresenceActive) ...[
+                          if (_isBossPresenceExpanded) ...[
                             const SizedBox(height: 8),
-                            SizedBox(
-                              width: double.infinity,
-                              child: TextButton.icon(
-                                style: TextButton.styleFrom(
-                                  foregroundColor: Colors.redAccent,
-                                ),
-                                onPressed: () => bossSvc.endFieldSession(),
-                                icon: const Icon(Icons.lock, size: 17),
-                                label: const Text(
-                                  'Terepi mód lezárása most (Éles riasztás visszaállítása)',
-                                  style: TextStyle(fontSize: 12),
-                                ),
+                            const Text(
+                              '• Kaptármozgáskor a Szerver 5 mp-re felnyitja a BLE-t: a zsebedben lévő telefon 0% térerőnél is HMAC-aláírással igazol téged, és átveszi a méréseket (Adat-öszvér).\n'
+                              '• Útközben (5 km-en belül, amíg még van 4G) automatikusan előjelzi a Supabase-nek is az érkezésedet.\n'
+                              '• Telefon nélkül: 4 mp mágnes-érintés (vagy dupla érintés) a Szerver dobozán = 30 perc karbantartási mód.',
+                              style: TextStyle(
+                                color: Colors.white60,
+                                fontSize: 11.5,
+                                height: 1.38,
                               ),
                             ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: ElevatedButton.icon(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: const Color(0xFF0F766E),
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 11,
+                                      ),
+                                    ),
+                                    onPressed: () async {
+                                      await bossSvc.activateManualFieldSession(
+                                        durationMinutes: 90,
+                                      );
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                '🛡️ Terepi Főni-mód aktiválva (90 perc Supabase előjelzés + automatikus BLE válaszadó)!',
+                                              ),
+                                              backgroundColor: Colors.teal,
+                                            ),
+                                          );
+                                    },
+                                    icon: const Icon(
+                                      Icons.directions_car,
+                                      size: 18,
+                                    ),
+                                    label: const Text(
+                                      'Terepre indulok (90p)',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: Colors.amberAccent,
+                                      side: const BorderSide(
+                                        color: Colors.amberAccent,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 11,
+                                      ),
+                                    ),
+                                    onPressed: () async {
+                                      final ctrl = TextEditingController(
+                                        text: bossSvc.sharedSecret,
+                                      );
+                                      final saved = await showDialog<String>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          backgroundColor: const Color(
+                                            0xFF1E293B,
+                                          ),
+                                          title: const Text(
+                                            'Főni HMAC Titkos Kulcs',
+                                            style: TextStyle(
+                                              color: Colors.amberAccent,
+                                              fontSize: 16,
+                                            ),
+                                          ),
+                                          content: TextField(
+                                            controller: ctrl,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                            ),
+                                            decoration: const InputDecoration(
+                                              labelText: 'Közös titkos kulcs (min. 6 karakter)',
+                                              labelStyle: TextStyle(
+                                                color: Colors.white70,
+                                              ),
+                                            ),
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () =>
+                                                  Navigator.pop(ctx),
+                                              child: const Text('Mégse'),
+                                            ),
+                                            ElevatedButton(
+                                              onPressed: () => Navigator.pop(
+                                                ctx,
+                                                ctrl.text.trim(),
+                                              ),
+                                              child: const Text('Mentés'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                      if (saved != null && saved.length >= 6) {
+                                        await bossSvc.updateSharedSecret(saved);
+                                      }
+                                    },
+                                    icon: const Icon(Icons.vpn_key, size: 18),
+                                    label: const Text(
+                                      'Titkos kulcs',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (bossSvc.isPresenceActive) ...[
+                              const SizedBox(height: 8),
+                              SizedBox(
+                                width: double.infinity,
+                                child: TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: Colors.redAccent,
+                                  ),
+                                  onPressed: () => bossSvc.endFieldSession(),
+                                  icon: const Icon(Icons.lock, size: 17),
+                                  label: const Text(
+                                    'Terepi mód lezárása most (Éles riasztás visszaállítása)',
+                                    style: TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ],
                       ),
@@ -782,406 +915,500 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   },
                 ),
 
-                // --- 0. SZERVER & RENDSZER KONFIGURÁCIÓ KÁRTYA ---
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: const Color(0xFF141428),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: const Color(0xFF10b981).withAlpha(120),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Row(
+                // --- ESP32 SZERVER & IDŐJÁRÁS KONFIGURÁCIÓ KÁRTYA ---
+                Container(
+                  margin: const EdgeInsets.only(bottom: 14),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF141428),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: const Color(0xFF10b981).withAlpha(120),
+                      width: _isServerConfigExpanded ? 1.8 : 1.2,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        Icons.developer_board,
-                        color: Color(0xFF10b981),
-                        size: 22,
-                      ),
-                      SizedBox(width: 8),
-                      Text(
-                        'ESP32 Szerver & Időjárás Konfig',
-                        style: TextStyle(
-                          color: Color(0xFF10b981),
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15,
+                      _buildCollapsibleHeader(
+                        title: 'ESP32 Szerver & Időjárás Konfig',
+                        subtitle: 'Wi-Fi, AP, Szenzorok, GSM/SIM, IoT',
+                        icon: Icons.developer_board,
+                        accentColor: const Color(0xFF10b981),
+                        isExpanded: _isServerConfigExpanded,
+                        onToggle: () => setState(
+                          () => _isServerConfigExpanded =
+                              !_isServerConfigExpanded,
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Wi-Fi, AP, Időjárás-állomás, CAN busz, GSM/SIM, ntfy és felhő beállítások közvetlen szerkesztése.',
-                    style: TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF10b981),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                      if (_isServerConfigExpanded) ...[
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Wi-Fi, AP, Időjárás-állomás, CAN busz, GSM/SIM és felhő beállítások közvetlen szerkesztése.',
+                          style: TextStyle(color: Colors.white70, fontSize: 12),
                         ),
-                      ),
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) =>
-                                const ServerAndWeatherConfigScreen(),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF10b981),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) =>
+                                      const ServerAndWeatherConfigScreen(),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.tune),
+                            label: const Text(
+                              'Szerver Konfigurációs Panel Megnyitása',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
                           ),
-                        );
-                      },
-                      icon: const Icon(Icons.tune),
-                      label: const Text(
-                        'Szerver Konfigurációs Panel Megnyitása',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.tealAccent,
-                        side: const BorderSide(color: Colors.tealAccent),
-                        padding: const EdgeInsets.symmetric(vertical: 11),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
                         ),
-                      ),
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const BlePairingScreen(),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.qr_code_scanner, size: 20),
-                      label: const Text(
-                        'Szerver Párosítása (Mágnes + QR Kód)',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // --- 1. MEGJELENÍTÉSI BEÁLLÍTÁSOK ---
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: const Color(0xFF141428),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.white12),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Főképernyő',
-                    style: TextStyle(
-                      color: Colors.amberAccent,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                    ),
-                  ),
-                  SwitchListTile(
-                    title: const Text(
-                      'Részletes GPS adatok sáv megjelenítése',
-                      style: TextStyle(color: Colors.white, fontSize: 13),
-                    ),
-                    value: _isAdvancedMode,
-                    activeThumbColor: Colors.amber,
-                    contentPadding: EdgeInsets.zero,
-                    onChanged: (val) {
-                      setState(() => _isAdvancedMode = val);
-                      widget.onAdvancedModeChanged(val);
-                    },
-                  ),
-                  const Divider(color: Colors.white12, height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.redAccent,
-                        side: const BorderSide(color: Colors.redAccent),
-                        padding: const EdgeInsets.symmetric(vertical: 11),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                      ),
-                      onPressed: () {
-                        if (widget.repository.hives.isEmpty) return;
-                        Navigator.pop(context);
-                        widget.repository.triggerHiveTiltEmergency(
-                          widget.repository.hives.first,
-                          tiltDegrees: 48.0,
-                          isTest: true,
-                        );
-                      },
-                      icon: const Icon(Icons.warning_amber_rounded, size: 20),
-                      label: const Text(
-                        'Borulás vészjelzés teszt (Villog + Csipog OK-ig)',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12.5,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // --- 2. FIRMWARE OTA FRISSÍTÉSI KÁRTYA ---
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: const Color(0xFF141428),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: _apEnabled
-                      ? Colors.tealAccent.withAlpha(120)
-                      : Colors.white12,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Firmware Frissítés (Helyi OTA Fájlszerver)',
-                    style: TextStyle(
-                      color: Colors.amberAccent,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Kapcsold be a hotspotot a telefonon, majd indítsd el a fájlszervert, hogy az ESP32 eszközök letölthessék a frissítést.',
-                    style: TextStyle(color: Colors.white60, fontSize: 12),
-                  ),
-                  const SizedBox(height: 10),
-                  SwitchListTile(
-                    title: const Text(
-                      'OTA Fájlszerver indítása (:8080)',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    subtitle: Text(
-                      _apEnabled
-                          ? 'Aktív: a háttérben futó HTTP szerver kiszolgálja a fájlokat.'
-                          : 'Kikapcsolva.',
-                      style: TextStyle(
-                        color: _apEnabled ? Colors.tealAccent : Colors.white54,
-                        fontSize: 11,
-                      ),
-                    ),
-                    value: _apEnabled,
-                    activeThumbColor: Colors.tealAccent,
-                    contentPadding: EdgeInsets.zero,
-                    onChanged: (val) {
-                      setState(() => _apEnabled = val);
-                    },
-                  ),
-                  if (_apEnabled) ...[
-                    const SizedBox(height: 12),
-                    const Divider(color: Colors.white24, height: 16),
-                    const SizedBox(height: 4),
-                    _buildFileSelectorBar(
-                      title: 'Szerver Firmware (.bin)',
-                      subtitle: 'TTGO T-SIM7000G frissítés',
-                      icon: Icons.dns,
-                      selectedPath: _serverFwPath,
-                      onBrowse: () => _selectFirmwareFile(isServer: true),
-                      onClear: () => setState(() => _serverFwPath = null),
-                    ),
-                    const SizedBox(height: 12),
-                    _buildFileSelectorBar(
-                      title: 'Kaptármonitor Firmware (.bin)',
-                      subtitle: 'ESP32-S3-MINI-1U frissítés',
-                      icon: Icons.memory,
-                      selectedPath: _monitorFwPath,
-                      onBrowse: () => _selectFirmwareFile(isServer: false),
-                      onClear: () => setState(() => _monitorFwPath = null),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // --- 3. SUPABASE BEÁLLÍTÁSOK ---
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: const Color(0xFF141428),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.white12),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Supabase Projekt & Szerver Kapcsolat',
-                    style: TextStyle(
-                      color: Colors.amberAccent,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _urlController,
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: InputDecoration(
-                      labelText: 'Supabase URL',
-                      labelStyle: const TextStyle(color: Colors.amber),
-                      filled: true,
-                      fillColor: const Color(0xFF0F172A),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _keyController,
-                    style: const TextStyle(color: Colors.white, fontSize: 13),
-                    obscureText: true,
-                    decoration: InputDecoration(
-                      labelText: 'Supabase Anon Key',
-                      labelStyle: const TextStyle(color: Colors.amber),
-                      filled: true,
-                      fillColor: const Color(0xFF0F172A),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  // --- KÉT GOMB EGYMÁS MELLETT ---
-                  Row(
-                    children: [
-                      Expanded(
-                        child: SizedBox(
-                          height: 44,
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
                           child: OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
                               foregroundColor: Colors.tealAccent,
                               side: const BorderSide(color: Colors.tealAccent),
+                              padding: const EdgeInsets.symmetric(vertical: 11),
                               shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
+                                borderRadius: BorderRadius.circular(10),
                               ),
                             ),
-                            onPressed: _isTesting
-                                ? null
-                                : () async {
-                                    setState(() => _isTesting = true);
-                                    await widget.repository.setSupabaseConfig(
-                                      _urlController.text,
-                                      _keyController.text,
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) =>
+                                      const BlePairingScreen(),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.qr_code_scanner, size: 20),
+                            label: const Text(
+                              'Szerver Párosítása (Mágnes + QR Kód)',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+
+                // --- MEGJELENÍTÉSI BEÁLLÍTÁSOK ---
+                Container(
+                  margin: const EdgeInsets.only(bottom: 14),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF141428),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _isMainScreenExpanded
+                          ? Colors.amberAccent
+                          : Colors.white12,
+                      width: _isMainScreenExpanded ? 1.8 : 1.2,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildCollapsibleHeader(
+                        title: 'Főképernyő & Tesztjelzések',
+                        subtitle: _isAdvancedMode
+                            ? 'GPS sáv látható'
+                            : 'GPS sáv rejtett',
+                        icon: Icons.map_outlined,
+                        accentColor: Colors.amberAccent,
+                        isExpanded: _isMainScreenExpanded,
+                        onToggle: () => setState(
+                          () => _isMainScreenExpanded = !_isMainScreenExpanded,
+                        ),
+                      ),
+                      if (_isMainScreenExpanded) ...[
+                        const SizedBox(height: 8),
+                        SwitchListTile(
+                          title: const Text(
+                            'Részletes GPS adatok sáv megjelenítése',
+                            style: TextStyle(color: Colors.white, fontSize: 13),
+                          ),
+                          value: _isAdvancedMode,
+                          activeThumbColor: Colors.amber,
+                          contentPadding: EdgeInsets.zero,
+                          onChanged: (val) {
+                            setState(() => _isAdvancedMode = val);
+                            widget.onAdvancedModeChanged(val);
+                          },
+                        ),
+                        const Divider(color: Colors.white12, height: 16),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.redAccent,
+                              side: const BorderSide(color: Colors.redAccent),
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            onPressed: () {
+                              if (widget.repository.hives.isEmpty) return;
+                              Navigator.pop(context);
+                              widget.repository.triggerHiveTiltEmergency(
+                                widget.repository.hives.first,
+                                tiltDegrees: 48.0,
+                                isTest: true,
+                              );
+                            },
+                            icon: const Icon(
+                              Icons.warning_amber_rounded,
+                              size: 20,
+                            ),
+                            label: const Text(
+                              'Borulás vészjelzés teszt (Villog + Csipog OK-ig)',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+
+                // --- FIRMWARE OTA FRISSÍTÉSI KÁRTYA ---
+                Container(
+                  margin: const EdgeInsets.only(bottom: 14),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF141428),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _apEnabled
+                          ? Colors.tealAccent.withAlpha(140)
+                          : (_isOtaExpanded
+                                ? Colors.amberAccent
+                                : Colors.white12),
+                      width: _isOtaExpanded ? 1.8 : 1.2,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildCollapsibleHeader(
+                        title: 'Firmware Frissítés (Helyi OTA Fájlszerver)',
+                        subtitle: _apEnabled
+                            ? 'OTA szerver aktív (:8080)'
+                            : 'OTA szerver kikapcsolva',
+                        icon: Icons.system_update_alt,
+                        accentColor: Colors.amberAccent,
+                        isExpanded: _isOtaExpanded,
+                        onToggle: () =>
+                            setState(() => _isOtaExpanded = !_isOtaExpanded),
+                      ),
+                      if (_isOtaExpanded) ...[
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Kapcsold be a hotspotot a telefonon, majd indítsd el a fájlszervert, hogy az ESP32 eszközök letölthessék a frissítést.',
+                          style: TextStyle(color: Colors.white60, fontSize: 12),
+                        ),
+                        const SizedBox(height: 10),
+                        SwitchListTile(
+                          title: const Text(
+                            'OTA Fájlszerver indítása (:8080)',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: Text(
+                            _apEnabled
+                                ? 'Aktív: a háttérben futó HTTP szerver kiszolgálja a fájlokat.'
+                                : 'Kikapcsolva.',
+                            style: TextStyle(
+                              color: _apEnabled
+                                  ? Colors.tealAccent
+                                  : Colors.white54,
+                              fontSize: 11,
+                            ),
+                          ),
+                          value: _apEnabled,
+                          activeThumbColor: Colors.tealAccent,
+                          contentPadding: EdgeInsets.zero,
+                          onChanged: (val) {
+                            setState(() => _apEnabled = val);
+                          },
+                        ),
+                        if (_apEnabled) ...[
+                          const SizedBox(height: 12),
+                          const Divider(color: Colors.white24, height: 16),
+                          const SizedBox(height: 4),
+                          _buildFileSelectorBar(
+                            title: 'Szerver Firmware (.bin)',
+                            subtitle: 'TTGO T-SIM7000G frissítés',
+                            icon: Icons.dns,
+                            selectedPath: _serverFwPath,
+                            onBrowse: () => _selectFirmwareFile(isServer: true),
+                            onClear: () => setState(() => _serverFwPath = null),
+                          ),
+                          const SizedBox(height: 12),
+                          _buildFileSelectorBar(
+                            title: 'Kaptármonitor Firmware (.bin)',
+                            subtitle: 'ESP32-S3-MINI-1U frissítés',
+                            icon: Icons.memory,
+                            selectedPath: _monitorFwPath,
+                            onBrowse: () =>
+                                _selectFirmwareFile(isServer: false),
+                            onClear: () =>
+                                setState(() => _monitorFwPath = null),
+                          ),
+                        ],
+                      ],
+                    ],
+                  ),
+                ),
+
+                // --- SUPABASE BEÁLLÍTÁSOK ---
+                Container(
+                  margin: const EdgeInsets.only(bottom: 14),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF141428),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _isSupabaseConfigExpanded
+                          ? Colors.amberAccent
+                          : Colors.white12,
+                      width: _isSupabaseConfigExpanded ? 1.8 : 1.2,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildCollapsibleHeader(
+                        title: 'Supabase Projekt & Szerver Kapcsolat',
+                        subtitle: _urlController.text.trim().isEmpty
+                            ? 'Nincs beállítva URL'
+                            : _urlController.text.trim(),
+                        icon: Icons.cloud_queue,
+                        accentColor: Colors.amberAccent,
+                        isExpanded: _isSupabaseConfigExpanded,
+                        onToggle: () => setState(
+                          () => _isSupabaseConfigExpanded =
+                              !_isSupabaseConfigExpanded,
+                        ),
+                      ),
+                      if (_isSupabaseConfigExpanded) ...[
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _urlController,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                          ),
+                          decoration: InputDecoration(
+                            labelText: 'Supabase URL',
+                            labelStyle: const TextStyle(color: Colors.amber),
+                            filled: true,
+                            fillColor: const Color(0xFF0F172A),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _keyController,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                          ),
+                          obscureText: true,
+                          decoration: InputDecoration(
+                            labelText: 'Supabase Anon Key',
+                            labelStyle: const TextStyle(color: Colors.amber),
+                            filled: true,
+                            fillColor: const Color(0xFF0F172A),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: SizedBox(
+                                height: 44,
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.tealAccent,
+                                    side: const BorderSide(
+                                      color: Colors.tealAccent,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                  onPressed: _isTesting
+                                      ? null
+                                      : () async {
+                                          setState(() => _isTesting = true);
+                                          await widget.repository
+                                              .setSupabaseConfig(
+                                                _urlController.text,
+                                                _keyController.text,
+                                              );
+                                          final result = await widget.repository
+                                              .testSupabaseConnection();
+                                          if (mounted) {
+                                            setState(() => _isTesting = false);
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                                  SnackBar(
+                                                    content: Text(
+                                                      result['message'],
+                                                    ),
+                                                    backgroundColor:
+                                                        result['success']
+                                                        ? Colors.green
+                                                        : Colors.red,
+                                                  ),
+                                                );
+                                          }
+                                        },
+                                  icon: _isTesting
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.tealAccent,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.wifi_protected_setup,
+                                          size: 16,
+                                        ),
+                                  label: const Text(
+                                    'Teszt',
+                                    style: TextStyle(fontSize: 13),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: SizedBox(
+                                height: 44,
+                                child: ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.amber,
+                                    foregroundColor: Colors.black,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                  onPressed: () async {
+                                    final trimmedUrl = _urlController.text
+                                        .trim();
+                                    final trimmedKey = _keyController.text
+                                        .trim();
+
+                                    widget.onConfigSaved(
+                                      trimmedUrl,
+                                      trimmedKey,
+                                      _isAdvancedMode,
                                     );
-                                    final result = await widget.repository
-                                        .testSupabaseConnection();
+                                    widget.repository.setSupabaseConfig(
+                                      trimmedUrl,
+                                      trimmedKey,
+                                    );
+
+                                    await _manageLocalOtaServer(_apEnabled);
+                                    await widget.onOtaSave(
+                                      _apEnabled,
+                                      _serverFwPath,
+                                      _monitorFwPath,
+                                    );
+
+                                    widget.repository.syncWithSupabase();
+                                    await NtfyService.instance
+                                        .fetchAllFromSupabase();
                                     if (mounted) {
-                                      setState(() => _isTesting = false);
+                                      Navigator.pop(context);
                                       ScaffoldMessenger.of(context)
                                           .showSnackBar(
-                                            SnackBar(
-                                              content: Text(result['message']),
-                                              backgroundColor: result['success']
-                                                  ? Colors.green
-                                                  : Colors.red,
+                                            const SnackBar(
+                                              content: Text(
+                                                'Beállítások elmentve és szinkronizálás indítva.',
+                                              ),
+                                              backgroundColor: Colors.green,
                                             ),
                                           );
                                     }
                                   },
-                            icon: _isTesting
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.tealAccent,
+                                  icon: const Icon(Icons.save, size: 16),
+                                  label: const Text(
+                                    'Mentés',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
                                     ),
-                                  )
-                                : const Icon(
-                                    Icons.wifi_protected_setup,
-                                    size: 16,
                                   ),
-                            label: const Text(
-                              'Teszt',
-                              style: TextStyle(fontSize: 13),
+                                ),
+                              ),
                             ),
-                          ),
+                          ],
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: SizedBox(
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
                           height: 44,
                           child: ElevatedButton.icon(
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.amber,
-                              foregroundColor: Colors.black,
+                              backgroundColor: const Color(0xFF1E293B),
+                              foregroundColor: Colors.amberAccent,
+                              side: const BorderSide(color: Colors.amberAccent),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(8),
                               ),
                             ),
                             onPressed: () async {
-                              final trimmedUrl = _urlController.text.trim();
-                              final trimmedKey = _keyController.text.trim();
-
-                              widget.onConfigSaved(
-                                trimmedUrl,
-                                trimmedKey,
-                                _isAdvancedMode,
-                              );
-                              widget.repository.setSupabaseConfig(
-                                trimmedUrl,
-                                trimmedKey,
-                              );
-
-                              await _manageLocalOtaServer(_apEnabled);
-                              await widget.onOtaSave(
-                                _apEnabled,
-                                _serverFwPath,
-                                _monitorFwPath,
-                              );
-
-                              widget.repository.syncWithSupabase();
+                              await widget.repository
+                                  .standardizeAllTowersInDatabase(
+                                    forceDbSync: true,
+                                  );
                               if (mounted) {
-                                Navigator.pop(context);
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
                                     content: Text(
-                                      'Beállítások elmentve és szinkronizálás indítva.',
+                                      'Kaptártornyok szabványosítva az adatbázisban és a helyi nézetben!',
                                     ),
                                     backgroundColor: Colors.green,
                                   ),
                                 );
                               }
                             },
-                            icon: const Icon(Icons.save, size: 16),
+                            icon: const Icon(Icons.layers, size: 18),
                             label: const Text(
-                              'Mentés',
+                              'Kaptártornyok szabványosítása (DB & Helyi)',
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.bold,
@@ -1189,52 +1416,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 44,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF1E293B),
-                        foregroundColor: Colors.amberAccent,
-                        side: const BorderSide(color: Colors.amberAccent),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                      onPressed: () async {
-                        await widget.repository.standardizeAllTowersInDatabase(forceDbSync: true);
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Kaptártornyok szabványosítva az adatbázisban és a helyi nézetben!',
-                              ),
-                              backgroundColor: Colors.green,
-                            ),
-                          );
-                        }
-                      },
-                      icon: const Icon(Icons.layers, size: 18),
-                      label: const Text(
-                        'Kaptártornyok szabványosítása (DB & Helyi)',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
-    );
+          ),
+        );
       },
     );
   }
