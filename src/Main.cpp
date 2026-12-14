@@ -243,7 +243,6 @@ void setup() {
 #if CURRENT_DEVICE_ROLE == ROLE_MONITOR && !IS_WIRED_CAN
   delay(40);
   Serial.println(F("\n=== KB Kaptarmonitor (ROLE_MONITOR) ebredes ==="));
-  Wire.begin(SENS_I2C1_SDA_DEFAULT, SENS_I2C1_SCL_DEFAULT);
   EEPROM.begin(EEPROM_SIZE);
   runMonitorWakeCycle();
   return;

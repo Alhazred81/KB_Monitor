@@ -169,6 +169,24 @@ class HiveRepository extends ChangeNotifier {
     return _honeyTypes!;
   }
 
+  bool? _frameManagementEnabled;
+  bool get frameManagementEnabled => _frameManagementEnabled ?? false;
+
+  List<BeeFrame>? _frames;
+  List<BeeFrame> get frames => _frames ??= <BeeFrame>[];
+
+  int get framesDueForRefurbishmentCount =>
+      frames.where((f) => f.isRefurbishmentDue).length;
+
+  Map<String, int> get frameCountsByFunction {
+    final Map<String, int> counts = <String, int>{};
+    for (final f in frames) {
+      if (f.status == 'selejtezve') continue;
+      counts[f.functionType] = (counts[f.functionType] ?? 0) + 1;
+    }
+    return counts;
+  }
+
   List<HistoryLogEntry>? _historyLogs;
   List<HistoryLogEntry> get historyLogs =>
       _historyLogs ??= <HistoryLogEntry>[];
@@ -588,6 +606,14 @@ class HiveRepository extends ChangeNotifier {
           jsonEncode(_honeyTypes),
         );
       }
+      await prefs.setBool(
+        'local_frame_management_enabled',
+        frameManagementEnabled,
+      );
+      await prefs.setString(
+        'local_frames',
+        jsonEncode(frames.map((f) => f.toJson()).toList()),
+      );
       await prefs.setString(
         'local_history_logs',
         jsonEncode(historyLogs.take(500).map((e) => e.toJson()).toList()),
@@ -697,6 +723,22 @@ class HiveRepository extends ChangeNotifier {
         if (parsed.isNotEmpty) {
           _honeyTypes = parsed;
         }
+      }
+
+      _frameManagementEnabled =
+          prefs.getBool('local_frame_management_enabled') ?? false;
+
+      final String? framesStr = prefs.getString('local_frames');
+      if (framesStr != null && framesStr.isNotEmpty) {
+        final List<dynamic> fDecoded = jsonDecode(framesStr);
+        frames
+          ..clear()
+          ..addAll(
+            fDecoded
+                .whereType<Map>()
+                .map((m) => BeeFrame.fromJson(Map<String, dynamic>.from(m)))
+                .where((f) => f.nfcUid.isNotEmpty),
+          );
       }
 
       final String? histStr = prefs.getString('local_history_logs');
@@ -1059,6 +1101,7 @@ class HiveRepository extends ChangeNotifier {
               hive.isAutoPaired = false;
               hive.pairedTankId = null;
             }
+            _reconcileInactivePollenFunction(hive);
           }
         }
         _separateOverlappingHives(syncDb: false);
@@ -1529,6 +1572,105 @@ class HiveRepository extends ChangeNotifier {
     );
   }
 
+  /// A kaptárban jelenleg bent lévő aktív atkacsapda (here) keretek listája.
+  /// Csak akkor ad vissza elemeket, ha a keretmenedzsment aktív.
+  List<BeeFrame> getActiveVarroaTrapFramesForHive(HiveData targetHive) {
+    if (!frameManagementEnabled) return const <BeeFrame>[];
+    final HiveData hive = _canonicalHive(targetHive);
+    return frames
+        .where(
+          (f) =>
+              f.status == 'kaptarban' &&
+              f.functionType == 'atkacsapda' &&
+              f.currentHiveId == hive.id,
+        )
+        .toList();
+  }
+
+  /// Az időjárás-állomás adatai alapján kiszámítja az üresen betett atkacsapda
+  /// kiépítési korrekcióját napokban (`-1` .. `+3` nap).
+  /// Csak a behelyezést követő első 5 nap (lépépítés + petézés) időjárását veszi figyelembe;
+  /// a lezárt fiasítás fejlődése már a fészek hőmérsékletén zajlik.
+  int computeVarroaTrapWeatherOffsetDays(BeeFrame frame) {
+    if (frame.functionType != 'atkacsapda' || frame.status != 'kaptarban') {
+      return 0;
+    }
+
+    final DateTime placedAt = (frame.placedInBoxAt ?? frame.updatedAt)
+        .toLocal();
+    final DateTime now = DateTime.now();
+    final DateTime rawEnd = placedAt.add(const Duration(days: 5));
+    final DateTime windowEnd = rawEnd.isBefore(now) ? rawEnd : now;
+
+    final List<WeatherLogPoint> daytimeSamples = weatherLogs.where((p) {
+      final DateTime ts = p.timestamp.toLocal();
+      if (ts.isBefore(placedAt) || ts.isAfter(windowEnd)) return false;
+      return p.lightLux >= 1500 || (ts.hour >= 7 && ts.hour <= 19);
+    }).toList();
+
+    if (daytimeSamples.isNotEmpty) {
+      double tempSum = 0.0;
+      int goodHours = 0;
+      for (final p in daytimeSamples) {
+        tempSum += p.tempC;
+        if (p.isGoodBeeFlightHour) goodHours++;
+      }
+      final double avgTemp = tempSum / daytimeSamples.length;
+      final double goodRatio = goodHours / daytimeSamples.length;
+
+      if (avgTemp >= 20.0 && goodRatio >= 0.70) return -1;
+      if (avgTemp < 12.0 || goodRatio < 0.20) return 3;
+      if (avgTemp < 15.0 || goodRatio < 0.45) return 2;
+      return 0;
+    }
+
+    // Ha még nincs naplózott ablak, az aktuális időjárás-állomás adatai alapján becsülünk
+    final StationData ws = _weatherStation;
+    if (ws.rainAmount >= 0.5 || ws.temp < 12.0 || ws.windSpeed >= 9.0) {
+      return 3;
+    }
+    if (ws.rainAmount >= 0.2 || ws.temp < 15.0 || ws.windSpeed >= 7.5) {
+      return 2;
+    }
+    if (ws.temp >= 20.0 && ws.rainAmount < 0.1 && ws.windSpeed < 5.0) {
+      return -1;
+    }
+    return 0;
+  }
+
+  String getFrameTrafficLightLevel(BeeFrame frame) {
+    final int offset = computeVarroaTrapWeatherOffsetDays(frame);
+    return frame.trafficLightLevelWithOffset(
+      trapWeatherOffsetDays: offset,
+      baseYellowDay: varroaTrapYellowDays,
+      baseRedDay: varroaTrapRedDays,
+    );
+  }
+
+  String getFrameTrafficLightSummary(BeeFrame frame) {
+    final int offset = computeVarroaTrapWeatherOffsetDays(frame);
+    return frame.trafficLightSummaryWithOffset(
+      trapWeatherOffsetDays: offset,
+      baseYellowDay: varroaTrapYellowDays,
+      baseRedDay: varroaTrapRedDays,
+    );
+  }
+
+  /// Kaptár-szintű atkacsapda riasztási szint ('red' | 'yellow' | null).
+  /// A többi kerettípus (fészek, méztér stb.) szándékosan NEM hat a kaptár állapotára,
+  /// csak az időkritikus atkacsapda (herefiasítás kelése előtt).
+  String? getHiveVarroaTrapAlertLevel(HiveData targetHive) {
+    final List<BeeFrame> traps = getActiveVarroaTrapFramesForHive(targetHive);
+    if (traps.isEmpty) return null;
+    bool hasYellow = false;
+    for (final f in traps) {
+      final String lvl = getFrameTrafficLightLevel(f);
+      if (lvl == 'red') return 'red';
+      if (lvl == 'yellow') hasYellow = true;
+    }
+    return hasYellow ? 'yellow' : null;
+  }
+
   bool hasActivePollenTrapForHive(HiveData targetHive) {
     final HiveData hive = _canonicalHive(targetHive);
     return hive.boxes.any(
@@ -1539,6 +1681,36 @@ class HiveRepository extends ChangeNotifier {
               b.name.toLowerCase().contains('virágpor') ||
               b.name.toLowerCase().contains('viragpor')),
     );
+  }
+
+  bool _reconcileInactivePollenFunction(
+    HiveData hive, {
+    bool markDirty = false,
+  }) {
+    if (hasActivePollenTrapForHive(hive)) return false;
+    if (hive.isQuarantined ||
+        hive.isQueenReplacementActive ||
+        hive.isDemaree) {
+      return false;
+    }
+    final String curFn = hive.familyFunction.trim().toLowerCase();
+    final String curCat = normalizeHiveFamilyFunctionCategory(
+      hive.familyFunction,
+    );
+    if (curCat == 'pollen' ||
+        curFn.contains('pollen') ||
+        curFn.contains('virágpor') ||
+        curFn.contains('viragpor')) {
+      hive.familyFunction = 'méz';
+      if (markDirty) {
+        final DateTime nowUtc = DateTime.now().toUtc();
+        hive.updatedAt = nowUtc;
+        _userStateAt[hive.id] = nowUtc;
+        _stateDirtyHives.add(hive.id);
+      }
+      return true;
+    }
+    return false;
   }
 
   bool isEscapementFlashingRed(HiveData targetHive, {DateTime? now}) {
@@ -1674,17 +1846,65 @@ class HiveRepository extends ChangeNotifier {
     };
   }
 
+  static String _normalizeNfcLookupToken(String raw) {
+    final String clean = raw
+        .trim()
+        .toUpperCase()
+        .replaceAll(RegExp(r'[^0-9A-F]'), '');
+    if (clean.length == 16 &&
+        !clean.startsWith('E0') &&
+        clean.endsWith('E0')) {
+      final StringBuffer sb = StringBuffer();
+      for (int i = 14; i >= 0; i -= 2) {
+        sb.write(clean.substring(i, i + 2));
+      }
+      return sb.toString();
+    }
+    return clean;
+  }
+
   dynamic findElementByCode(String scannedCode) {
     final cleanCode = scannedCode.trim();
+    if (cleanCode.isEmpty) return null;
+    final String normHex = _normalizeNfcLookupToken(cleanCode);
+
     for (var hive in _hives) {
-      if (hive.id == cleanCode) {
+      if (hive.id == cleanCode ||
+          hive.id.toUpperCase() == cleanCode.toUpperCase()) {
         return hive;
       }
       for (var box in hive.boxes) {
-        if (box.code == cleanCode || box.secondaryCode == cleanCode) {
+        final String bCode = box.code.trim();
+        final String sCode = (box.secondaryCode ?? '').trim();
+        if (bCode == cleanCode ||
+            bCode.toUpperCase() == cleanCode.toUpperCase() ||
+            (sCode.isNotEmpty &&
+                (sCode == cleanCode ||
+                    sCode.toUpperCase() == cleanCode.toUpperCase() ||
+                    (normHex.isNotEmpty &&
+                        _normalizeNfcLookupToken(sCode) == normHex)))) {
           return {'hive': hive, 'box': box};
         }
       }
+    }
+    return null;
+  }
+
+  /// Kaptár, kaptárelem vagy regisztrált SLIX keret keresése egyetlen NFC olvasásból.
+  dynamic findElementOrFrameByNfc(String rawUid) {
+    final direct = findElementByCode(rawUid);
+    if (direct != null) return direct;
+
+    final String normHex = _normalizeNfcLookupToken(rawUid);
+    final BeeFrame? frame = getFrameByUid(
+      normHex.isNotEmpty ? normHex : rawUid,
+    );
+    if (frame != null) {
+      HiveData? hostHive;
+      if (frame.currentHiveId != null && frame.currentHiveId!.isNotEmpty) {
+        hostHive = getHiveById(frame.currentHiveId!);
+      }
+      return {'frame': frame, 'hive': hostHive};
     }
     return null;
   }
@@ -2055,6 +2275,657 @@ class HiveRepository extends ChangeNotifier {
     _patchToSupabase('honey_containers', 'id=eq.$id', payload);
     saveHivesBoxesLocally();
     notifyListeners();
+  }
+
+  void setFrameManagementEnabled(bool enabled) {
+    if (_frameManagementEnabled == enabled) return;
+    _frameManagementEnabled = enabled;
+    saveHivesBoxesLocally(immediate: true);
+    notifyListeners();
+  }
+
+  BeeFrame? getFrameByUid(String rawUid) {
+    final String clean = rawUid
+        .trim()
+        .toUpperCase()
+        .replaceAll(RegExp(r'[^0-9A-F]'), '');
+    final String target = clean.isNotEmpty ? clean : rawUid.trim().toUpperCase();
+    for (final f in frames) {
+      if (f.nfcUid.toUpperCase() == target) return f;
+    }
+    return null;
+  }
+
+  String generateNextFrameCode({Set<String>? reservedCodes}) {
+    int maxNum = 0;
+    final RegExp rx = RegExp(r'^K_(\d+)$');
+    void inspect(String code) {
+      final m = rx.firstMatch(code.trim().toUpperCase());
+      if (m != null) {
+        final int v = int.tryParse(m.group(1)!) ?? 0;
+        if (v > maxNum) maxNum = v;
+      }
+    }
+
+    for (final f in frames) {
+      inspect(f.code);
+    }
+    if (reservedCodes != null) {
+      for (final c in reservedCodes) {
+        inspect(c);
+      }
+    }
+    return 'K_${(maxNum + 1).toString().padLeft(6, '0')}';
+  }
+
+  /// Csoportos SLIX NFC keretregisztráció (Irodából vagy Pergetőhelyiségből).
+  int registerFramesBatch({
+    required List<String> nfcUids,
+    required String functionType,
+    required String frameSize,
+    required DateTime enteredCirculationAt,
+    DateTime? lastRefurbishedAt,
+    String status = 'raktar',
+    String tagType = 'SLIX',
+    String notes = '',
+    String sourceLabel = 'Iroda',
+    bool overwriteExisting = false,
+  }) {
+    final Set<String> seen = <String>{};
+    final Set<String> reservedCodes = <String>{};
+    final List<String> processedCodes = <String>[];
+    int createdCount = 0;
+    int updatedCount = 0;
+    final DateTime nowUtc = DateTime.now().toUtc();
+
+    for (final rawUid in nfcUids) {
+      final String uid = rawUid.trim().toUpperCase();
+      if (uid.isEmpty || !seen.add(uid)) continue;
+
+      final int existingIdx = frames.indexWhere(
+        (f) => f.nfcUid.toUpperCase() == uid,
+      );
+      if (existingIdx >= 0) {
+        if (!overwriteExisting) continue;
+        final existing = frames[existingIdx];
+        existing.functionType = functionType;
+        existing.frameSize = frameSize;
+        existing.status = status;
+        existing.tagType = tagType;
+        existing.enteredCirculationAt = enteredCirculationAt;
+        if (lastRefurbishedAt != null) {
+          existing.lastRefurbishedAt = lastRefurbishedAt;
+        }
+        if (notes.trim().isNotEmpty) {
+          existing.notes = notes.trim();
+        }
+        existing.updatedAt = nowUtc;
+        _patchToSupabase(
+          'frames',
+          'nfc_uid=eq.${Uri.encodeComponent(existing.nfcUid)}',
+          existing.toJson(),
+        );
+        processedCodes.add(existing.code);
+        updatedCount++;
+      } else {
+        final String nextCode = generateNextFrameCode(
+          reservedCodes: reservedCodes,
+        );
+        reservedCodes.add(nextCode);
+        final BeeFrame frame = BeeFrame(
+          nfcUid: uid,
+          code: nextCode,
+          tagType: tagType,
+          functionType: functionType,
+          frameSize: frameSize,
+          status: status,
+          enteredCirculationAt: enteredCirculationAt,
+          lastRefurbishedAt: lastRefurbishedAt,
+          refurbishmentCount: lastRefurbishedAt != null ? 1 : 0,
+          notes: notes.trim(),
+          updatedAt: nowUtc,
+        );
+        frames.add(frame);
+        _patchToSupabase(
+          'frames',
+          'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
+          frame.toJson(),
+        );
+        processedCodes.add(frame.code);
+        createdCount++;
+      }
+    }
+
+    final int totalChanged = createdCount + updatedCount;
+    if (totalChanged > 0) {
+      frames.sort((a, b) => a.code.compareTo(b.code));
+      logHistoryEvent(
+        sourceLabel.toLowerCase().contains('perget')
+            ? 'PROCESSING_ROOM'
+            : 'OFFICE',
+        'keret_regisztracio',
+        '$sourceLabel – Csoportos SLIX keretregisztráció: $totalChanged db '
+        '(${BeeFrame.functionLabel(functionType)}, ${BeeFrame.sizeLabel(frameSize)}, '
+        'új: $createdCount, frissítve: $updatedCount).',
+        metadata: {
+          'source': sourceLabel,
+          'function_type': functionType,
+          'frame_size': frameSize,
+          'status': status,
+          'created_count': createdCount,
+          'updated_count': updatedCount,
+          'codes': processedCodes.take(50).toList(),
+        },
+      );
+      saveHivesBoxesLocally(immediate: true);
+      notifyListeners();
+    }
+    return totalChanged;
+  }
+
+  /// Csoportos felújítás (műlép ki, kifőzés / fertőtlenítés) és opcionális funkció-/állapotváltás.
+  int refurbishFramesBatch({
+    required List<String> nfcUids,
+    required DateTime refurbishedAt,
+    String disinfectionMethod = 'Lúgos főzés (NaOH)',
+    String? newFunctionType,
+    String newStatus = 'kifozve',
+    String sourceLabel = 'Feldolgozóhelyiség',
+    String notes = '',
+  }) {
+    final Set<String> seen = <String>{};
+    final List<String> updatedCodes = <String>[];
+    final DateTime nowUtc = DateTime.now().toUtc();
+
+    for (final rawUid in nfcUids) {
+      final String uid = rawUid.trim().toUpperCase();
+      if (uid.isEmpty || !seen.add(uid)) continue;
+
+      final int idx = frames.indexWhere((f) => f.nfcUid.toUpperCase() == uid);
+      if (idx < 0) continue;
+
+      final BeeFrame frame = frames[idx];
+      frame.lastRefurbishedAt = refurbishedAt;
+      frame.refurbishmentCount += 1;
+      frame.status = newStatus;
+      if (newFunctionType != null && newFunctionType.isNotEmpty) {
+        frame.functionType = newFunctionType;
+      }
+      final String combinedNote = notes.trim().isNotEmpty
+          ? '$disinfectionMethod – ${notes.trim()}'
+          : disinfectionMethod;
+      frame.notes = combinedNote;
+      frame.updatedAt = nowUtc;
+      _patchToSupabase(
+        'frames',
+        'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
+        frame.toJson(),
+      );
+      updatedCodes.add(frame.code);
+    }
+
+    if (updatedCodes.isNotEmpty) {
+      logHistoryEvent(
+        (sourceLabel.toLowerCase().contains('perget') ||
+                sourceLabel.toLowerCase().contains('feldolgoz'))
+            ? 'PROCESSING_ROOM'
+            : 'OFFICE',
+        'keret_felujitas',
+        '$sourceLabel – Csoportos keretfelújítás (műlép ki, $disinfectionMethod): '
+        '${updatedCodes.length} db (állapot: ${BeeFrame.statusLabel(newStatus)}).',
+        metadata: {
+          'source': sourceLabel,
+          'disinfection_method': disinfectionMethod,
+          'refurbished_at': refurbishedAt.toUtc().toIso8601String(),
+          'new_status': newStatus,
+          'new_function_type': newFunctionType,
+          'count': updatedCodes.length,
+          'codes': updatedCodes.take(50).toList(),
+        },
+      );
+      saveHivesBoxesLocally(immediate: true);
+      notifyListeners();
+    }
+    return updatedCodes.length;
+  }
+
+  /// Csoportos műlépezés a feldolgozóhelyiségben (SLIX NFC alapján).
+  int applyFoundationFramesBatch({
+    required List<String> nfcUids,
+    required DateTime foundationAt,
+    String foundationType = 'Fészek műlép',
+    String? newFunctionType,
+    String newStatus = 'raktar',
+    String sourceLabel = 'Feldolgozóhelyiség',
+    String notes = '',
+  }) {
+    final Set<String> seen = <String>{};
+    final List<String> updatedCodes = <String>[];
+    final DateTime nowUtc = DateTime.now().toUtc();
+
+    for (final rawUid in nfcUids) {
+      final String uid = rawUid.trim().toUpperCase();
+      if (uid.isEmpty || !seen.add(uid)) continue;
+
+      final int idx = frames.indexWhere((f) => f.nfcUid.toUpperCase() == uid);
+      if (idx < 0) continue;
+
+      final BeeFrame frame = frames[idx];
+      frame.lastFoundationAt = foundationAt;
+      frame.status = newStatus;
+      if (newFunctionType != null && newFunctionType.isNotEmpty) {
+        frame.functionType = newFunctionType;
+      }
+      final String combinedNote = notes.trim().isNotEmpty
+          ? 'Műlépezve ($foundationType) – ${notes.trim()}'
+          : 'Műlépezve ($foundationType)';
+      frame.notes = combinedNote;
+      frame.updatedAt = nowUtc;
+      _patchToSupabase(
+        'frames',
+        'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
+        frame.toJson(),
+      );
+      updatedCodes.add(frame.code);
+    }
+
+    if (updatedCodes.isNotEmpty) {
+      logHistoryEvent(
+        'PROCESSING_ROOM',
+        'keret_mulepezes',
+        '$sourceLabel – Csoportos műlépezés ($foundationType): '
+        '${updatedCodes.length} db keret (állapot: ${BeeFrame.statusLabel(newStatus)}).',
+        metadata: {
+          'source': sourceLabel,
+          'foundation_type': foundationType,
+          'foundation_at': foundationAt.toUtc().toIso8601String(),
+          'new_status': newStatus,
+          'new_function_type': newFunctionType,
+          'count': updatedCodes.length,
+          'codes': updatedCodes.take(50).toList(),
+        },
+      );
+      saveHivesBoxesLocally(immediate: true);
+      notifyListeners();
+    }
+    return updatedCodes.length;
+  }
+
+  void upsertFrame(BeeFrame frame, {String? logDescription}) {
+    frame.updatedAt = DateTime.now().toUtc();
+    final int idx = frames.indexWhere(
+      (f) => f.nfcUid.toUpperCase() == frame.nfcUid.toUpperCase(),
+    );
+    if (idx >= 0) {
+      frames[idx] = frame;
+    } else {
+      frames.add(frame);
+      frames.sort((a, b) => a.code.compareTo(b.code));
+    }
+    _patchToSupabase(
+      'frames',
+      'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
+      frame.toJson(),
+    );
+    if (logDescription != null && logDescription.trim().isNotEmpty) {
+      logHistoryEvent(
+        'OFFICE',
+        'keret_modositas',
+        logDescription.trim(),
+        metadata: frame.toJson(),
+      );
+    }
+    saveHivesBoxesLocally();
+    notifyListeners();
+  }
+
+  void deleteFrame(String nfcUid) {
+    final String clean = nfcUid.trim().toUpperCase();
+    final int idx = frames.indexWhere((f) => f.nfcUid.toUpperCase() == clean);
+    if (idx < 0) return;
+    final BeeFrame removed = frames.removeAt(idx);
+    _deleteFromSupabase(
+      'frames',
+      'nfc_uid=eq.${Uri.encodeComponent(removed.nfcUid)}',
+    );
+    logHistoryEvent(
+      'OFFICE',
+      'keret_modositas',
+      'Keret törölve a nyilvántartásból: ${removed.code} (SLIX: ${removed.nfcUid}).',
+      metadata: {'code': removed.code, 'nfc_uid': removed.nfcUid},
+    );
+    saveHivesBoxesLocally();
+    notifyListeners();
+  }
+
+  static String normalizeBoxSizeForFrame(String rawSize) {
+    switch (rawSize.trim().toLowerCase()) {
+      case 'nb':
+      case 'nb_rakodo':
+      case 'nb_fekvo':
+        return 'nb_rakodo';
+      case 'fel_nb':
+        return 'fel_nb';
+      case 'hunor':
+        return 'hunor';
+      case 'fel_dadant':
+        return 'fel_dadant';
+      case 'langstroth':
+      case 'lang_deep':
+        return 'lang_deep';
+      case 'lang_med':
+        return 'lang_med';
+      case 'fel_langstroth':
+      case 'lang_shal':
+        return 'lang_shal';
+      case 'dadant':
+      default:
+        return 'dadant';
+    }
+  }
+
+  List<BeeFrame> getFramesForBox({
+    required String hiveId,
+    required String boxCode,
+  }) {
+    final String cleanCode = boxCode.trim();
+    if (hiveId.isEmpty || cleanCode.isEmpty) return const <BeeFrame>[];
+    final list = frames
+        .where(
+          (f) =>
+              f.status != 'selejtezve' &&
+              f.currentHiveId == hiveId &&
+              f.currentBoxCode == cleanCode,
+        )
+        .toList();
+    list.sort((a, b) {
+      final int sa = a.slotIndex ?? 9999;
+      final int sb = b.slotIndex ?? 9999;
+      if (sa != sb) return sa.compareTo(sb);
+      return a.code.compareTo(b.code);
+    });
+    return list;
+  }
+
+  /// Csoportos SLIX NFC keret-hozzárendelés egy fiókhoz (Fiók felsőnézet / Torony Konfiguráció / Új Kaptár).
+  /// - Megőrzi a végighúzás sorrendjét (`slotIndex` 1..N).
+  /// - Ha méztéri keret fészekbe kerül, automatikusan fészekkeretté (`feszek`) minősül.
+  /// - Új SLIX tageket automatikusan felvesz.
+  int assignFramesToBoxBatch({
+    required String hiveId,
+    required String hiveName,
+    required String boxCode,
+    required String boxName,
+    required String boxType,
+    required String boxSize,
+    required List<String> nfcUids,
+    bool replaceExistingInBox = true,
+    void Function(int convertedToBrood)? onConvertedToBrood,
+  }) {
+    final String cleanBoxCode = boxCode.trim();
+    if (hiveId.isEmpty || cleanBoxCode.isEmpty) return 0;
+
+    final List<String> orderedUids = <String>[];
+    final Set<String> targetUids = <String>{};
+    for (final raw in nfcUids) {
+      final String u = raw.trim().toUpperCase();
+      if (u.isNotEmpty && targetUids.add(u)) {
+        orderedUids.add(u);
+      }
+    }
+
+    final DateTime nowUtc = DateTime.now().toUtc();
+    final DateTime nowLocal = DateTime.now();
+    final bool targetIsHoney = boxType == 'honey';
+    final bool targetIsBrood = !targetIsHoney;
+    final String defaultFn = targetIsHoney ? 'mezter' : 'feszek';
+    final String normSize = normalizeBoxSizeForFrame(boxSize);
+
+    int detachedCount = 0;
+    int nextSlot = 1;
+    if (replaceExistingInBox) {
+      for (final f in frames) {
+        if (f.currentHiveId == hiveId &&
+            f.currentBoxCode == cleanBoxCode &&
+            !targetUids.contains(f.nfcUid.toUpperCase())) {
+          f.currentHiveId = null;
+          f.currentBoxCode = null;
+          f.slotIndex = null;
+          f.placedInBoxAt = null;
+          if (f.status == 'kaptarban') {
+            f.status = 'raktar';
+          }
+          f.updatedAt = nowUtc;
+          _patchToSupabase(
+            'frames',
+            'nfc_uid=eq.${Uri.encodeComponent(f.nfcUid)}',
+            f.toJson(),
+          );
+          detachedCount++;
+        }
+      }
+    } else {
+      final existing = getFramesForBox(hiveId: hiveId, boxCode: cleanBoxCode);
+      for (final f in existing) {
+        final int s = f.slotIndex ?? 0;
+        if (s >= nextSlot) nextSlot = s + 1;
+      }
+    }
+
+    final Set<String> reservedCodes = <String>{};
+    final List<String> assignedCodes = <String>[];
+    int newlyRegistered = 0;
+    int convertedHoneyToBrood = 0;
+
+    for (int i = 0; i < orderedUids.length; i++) {
+      final String uid = orderedUids[i];
+      final int idx = frames.indexWhere((f) => f.nfcUid.toUpperCase() == uid);
+      if (idx >= 0) {
+        final BeeFrame frame = frames[idx];
+        final bool alreadyInThisBox =
+            frame.currentHiveId == hiveId &&
+            frame.currentBoxCode == cleanBoxCode;
+        frame.currentHiveId = hiveId;
+        frame.currentBoxCode = cleanBoxCode;
+        frame.status = 'kaptarban';
+        if (!alreadyInThisBox || frame.placedInBoxAt == null) {
+          frame.placedInBoxAt = nowLocal;
+        }
+        if (replaceExistingInBox) {
+          frame.slotIndex = i + 1;
+        } else if (!alreadyInThisBox || frame.slotIndex == null) {
+          frame.slotIndex = nextSlot++;
+        }
+
+        if (targetIsBrood && frame.functionType == 'mezter') {
+          frame.functionType = 'feszek';
+          convertedHoneyToBrood++;
+        } else if (frame.functionType == 'tartalek' ||
+            frame.functionType == 'mulep') {
+          frame.functionType = defaultFn;
+        }
+
+        frame.updatedAt = nowUtc;
+        _patchToSupabase(
+          'frames',
+          'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
+          frame.toJson(),
+        );
+        assignedCodes.add(frame.code);
+      } else {
+        final String nextCode = generateNextFrameCode(
+          reservedCodes: reservedCodes,
+        );
+        reservedCodes.add(nextCode);
+        final BeeFrame frame = BeeFrame(
+          nfcUid: uid,
+          code: nextCode,
+          tagType: 'SLIX',
+          functionType: defaultFn,
+          frameSize: normSize,
+          status: 'kaptarban',
+          enteredCirculationAt: nowLocal,
+          currentHiveId: hiveId,
+          currentBoxCode: cleanBoxCode,
+          slotIndex: replaceExistingInBox ? (i + 1) : (nextSlot++),
+          placedInBoxAt: nowLocal,
+          updatedAt: nowUtc,
+        );
+        frames.add(frame);
+        _patchToSupabase(
+          'frames',
+          'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
+          frame.toJson(),
+        );
+        assignedCodes.add(frame.code);
+        newlyRegistered++;
+      }
+    }
+
+    if (onConvertedToBrood != null) {
+      onConvertedToBrood(convertedHoneyToBrood);
+    }
+
+    if (assignedCodes.isNotEmpty || detachedCount > 0) {
+      frames.sort((a, b) => a.code.compareTo(b.code));
+      logHistoryEvent(
+        hiveId,
+        'keret_modositas',
+        '$hiveName – $boxName SLIX keretek frissítve: ${assignedCodes.length} db beolvasva'
+        '${newlyRegistered > 0 ? " (ebből $newlyRegistered db új)" : ""}'
+        '${convertedHoneyToBrood > 0 ? ", $convertedHoneyToBrood db méztéri -> fészekkeretté minősítve" : ""}'
+        '${detachedCount > 0 ? ", $detachedCount db kivéve" : ""}.',
+        metadata: {
+          'hive_id': hiveId,
+          'box_code': cleanBoxCode,
+          'box_name': boxName,
+          'assigned_count': assignedCodes.length,
+          'newly_registered': newlyRegistered,
+          'converted_honey_to_brood': convertedHoneyToBrood,
+          'detached_count': detachedCount,
+          'codes': assignedCodes.take(50).toList(),
+        },
+      );
+      saveHivesBoxesLocally(immediate: true);
+      notifyListeners();
+    }
+
+    return assignedCodes.length;
+  }
+
+  /// Fiókon belüli keretsorrend mentése (fiók felsőnézetből).
+  void reorderFramesInBox({
+    required String hiveId,
+    required String boxCode,
+    required List<String> orderedUids,
+  }) {
+    final String cleanCode = boxCode.trim();
+    if (hiveId.isEmpty || cleanCode.isEmpty) return;
+    final DateTime nowUtc = DateTime.now().toUtc();
+    bool changed = false;
+
+    for (int i = 0; i < orderedUids.length; i++) {
+      final String uid = orderedUids[i].trim().toUpperCase();
+      final int idx = frames.indexWhere((f) => f.nfcUid.toUpperCase() == uid);
+      if (idx < 0) continue;
+      final BeeFrame f = frames[idx];
+      if (f.currentHiveId == hiveId && f.currentBoxCode == cleanCode) {
+        if (f.slotIndex != i + 1) {
+          f.slotIndex = i + 1;
+          f.updatedAt = nowUtc;
+          _patchToSupabase(
+            'frames',
+            'nfc_uid=eq.${Uri.encodeComponent(f.nfcUid)}',
+            f.toJson(),
+          );
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      saveHivesBoxesLocally(immediate: true);
+      notifyListeners();
+    }
+  }
+
+  /// Egyetlen keret kivétele a fiókból (vissza raktárba) és a többi keret újraszámozása.
+  void removeFrameFromBox(String nfcUid, {String newStatus = 'raktar'}) {
+    final String clean = nfcUid.trim().toUpperCase();
+    final int idx = frames.indexWhere((f) => f.nfcUid.toUpperCase() == clean);
+    if (idx < 0) return;
+
+    final BeeFrame frame = frames[idx];
+    final String? prevHiveId = frame.currentHiveId;
+    final String? prevBoxCode = frame.currentBoxCode;
+    final DateTime nowUtc = DateTime.now().toUtc();
+
+    frame.currentHiveId = null;
+    frame.currentBoxCode = null;
+    frame.slotIndex = null;
+    frame.placedInBoxAt = null;
+    if (frame.status == 'kaptarban') {
+      frame.status = newStatus;
+    }
+    frame.updatedAt = nowUtc;
+    _patchToSupabase(
+      'frames',
+      'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
+      frame.toJson(),
+    );
+
+    if (prevHiveId != null && prevBoxCode != null) {
+      final remaining = getFramesForBox(
+        hiveId: prevHiveId,
+        boxCode: prevBoxCode,
+      );
+      for (int i = 0; i < remaining.length; i++) {
+        if (remaining[i].slotIndex != i + 1) {
+          remaining[i].slotIndex = i + 1;
+          remaining[i].updatedAt = nowUtc;
+          _patchToSupabase(
+            'frames',
+            'nfc_uid=eq.${Uri.encodeComponent(remaining[i].nfcUid)}',
+            remaining[i].toJson(),
+          );
+        }
+      }
+    }
+
+    saveHivesBoxesLocally(immediate: true);
+    notifyListeners();
+  }
+
+  /// Lecsatolja egy fiók kereteit (pl. fiók levételekor vagy szöktetés készre jelentésekor).
+  int detachFramesFromBox({
+    required String hiveId,
+    required String boxCode,
+    String newStatus = 'raktar',
+  }) {
+    final String cleanCode = boxCode.trim();
+    if (hiveId.isEmpty || cleanCode.isEmpty) return 0;
+    final DateTime nowUtc = DateTime.now().toUtc();
+    int count = 0;
+
+    for (final f in frames) {
+      if (f.currentHiveId == hiveId && f.currentBoxCode == cleanCode) {
+        f.currentHiveId = null;
+        f.currentBoxCode = null;
+        f.slotIndex = null;
+        f.placedInBoxAt = null;
+        if (f.status == 'kaptarban') {
+          f.status = newStatus;
+        }
+        f.updatedAt = nowUtc;
+        _patchToSupabase(
+          'frames',
+          'nfc_uid=eq.${Uri.encodeComponent(f.nfcUid)}',
+          f.toJson(),
+        );
+        count++;
+      }
+    }
+    return count;
   }
 
   void addQueen(QueenData queen, {String? hiveId}) {
@@ -2779,6 +3650,13 @@ class HiveRepository extends ChangeNotifier {
         hive.familyFunction = 'méz';
       }
     }
+    final bool removedPollen = box.type == 'pollen_trap' ||
+        box.name.toLowerCase().contains('pollen') ||
+        box.name.toLowerCase().contains('virágpor') ||
+        box.name.toLowerCase().contains('viragpor');
+    if (removedPollen) {
+      _reconcileInactivePollenFunction(hive);
+    }
     hive.applyPositionalBoxRoles();
 
     if (box.type == 'escapement' ||
@@ -2795,6 +3673,14 @@ class HiveRepository extends ChangeNotifier {
       hive.isAutoPaired = false;
       hive.pairedTankId = null;
       _syrupPump.pairedHiveNames.remove(hive.name);
+    }
+
+    if (box.isFrameBox && box.code.isNotEmpty) {
+      detachFramesFromBox(
+        hiveId: hive.id,
+        boxCode: box.code,
+        newStatus: 'raktar',
+      );
     }
 
     _syncHiveTowerToSupabase(hive);
@@ -2878,6 +3764,16 @@ class HiveRepository extends ChangeNotifier {
           t.hiveId == hive.id &&
           (t.id.contains('ESCAPEMENT') || t.title.contains('Méhszöktetés')),
     );
+
+    for (final removed in removedBoxes) {
+      if (removed.isFrameBox && removed.code.isNotEmpty) {
+        detachFramesFromBox(
+          hiveId: hive.id,
+          boxCode: removed.code,
+          newStatus: 'pergetoben',
+        );
+      }
+    }
 
     for (int i = 0; i < hive.boxes.length; i++) {
       hive.boxes[i].positionIndex = i;
@@ -2992,15 +3888,26 @@ class HiveRepository extends ChangeNotifier {
     box.isActive = newValue;
     box.statusUpdatedAt = newValue ? nowLocal : null;
     box.updatedAt = nowUtc;
+    final bool isPollenToggle = box.type == 'pollen_trap' ||
+        box.name.toLowerCase().contains('pollen') ||
+        box.name.toLowerCase().contains('virágpor') ||
+        box.name.toLowerCase().contains('viragpor');
+
     for (final b in hive.boxes) {
+      final bool isPollenBoxMatch = isPollenToggle &&
+          (b.type == 'pollen_trap' ||
+              b.name.toLowerCase().contains('pollen') ||
+              b.name.toLowerCase().contains('virágpor') ||
+              b.name.toLowerCase().contains('viragpor'));
       if (identical(b, box) ||
           (box.dbId != null && b.dbId == box.dbId) ||
           (box.code.isNotEmpty && b.code == box.code) ||
-          b.type == box.type) {
+          b.type == box.type ||
+          isPollenBoxMatch) {
         b.isActive = newValue;
         b.statusUpdatedAt = box.statusUpdatedAt;
         b.updatedAt = box.updatedAt;
-        break;
+        if (!isPollenToggle) break;
       }
     }
 
@@ -3016,27 +3923,9 @@ class HiveRepository extends ChangeNotifier {
       'updated_at': box.updatedAt.toIso8601String(),
     };
 
-    final bool isPollenToggle = box.type == 'pollen_trap' ||
-        box.name.toLowerCase().contains('pollen') ||
-        box.name.toLowerCase().contains('virágpor') ||
-        box.name.toLowerCase().contains('viragpor');
     bool switchedToHoney = false;
-    if (isPollenToggle &&
-        !newValue &&
-        !hasActivePollenTrapForHive(hive) &&
-        !hive.isQuarantined &&
-        !hive.isLocked &&
-        !hive.isQueenReplacementActive &&
-        !hive.isDemaree) {
-      final String curFn = hive.familyFunction.trim().toLowerCase();
-      final String curCat = normalizeHiveFamilyFunctionCategory(hive.familyFunction);
-      if (curCat == 'pollen' ||
-          curFn.contains('pollen') ||
-          curFn.contains('virágpor') ||
-          curFn.contains('viragpor')) {
-        hive.familyFunction = 'méz';
-        switchedToHoney = true;
-      }
+    if (isPollenToggle && !newValue) {
+      switchedToHoney = _reconcileInactivePollenFunction(hive);
     }
 
     if (box.dbId != null) {
@@ -4071,6 +4960,29 @@ class HiveRepository extends ChangeNotifier {
   int get pollenTrapDurationHours =>
       getTimerHours('pollengyujto_urites', fallbackHours: 24);
 
+  int get varroaTrapYellowHours {
+    final s = getStepByKey('atkacsapda_here', 'yellow_window');
+    if (s != null && s.delayHours > 0) return s.delayHours;
+    final steps = getStepsForWorkflow('atkacsapda_here');
+    if (steps.isNotEmpty && steps.first.delayHours > 0) {
+      return steps.first.delayHours;
+    }
+    return 312; // 13 nap
+  }
+
+  int get varroaTrapRedHours {
+    final s = getStepByKey('atkacsapda_here', 'red_urgent');
+    if (s != null && s.delayHours > 0) return s.delayHours;
+    final steps = getStepsForWorkflow('atkacsapda_here');
+    if (steps.length >= 2 && steps[1].delayHours > 0) {
+      return steps[1].delayHours;
+    }
+    return 408; // 17 nap
+  }
+
+  int get varroaTrapYellowDays => (varroaTrapYellowHours / 24).ceil();
+  int get varroaTrapRedDays => (varroaTrapRedHours / 24).ceil();
+
   int get queenCageDurationHours {
     final s = getStepByKey('anyasitas', 'introduced_cage');
     return (s != null && s.delayHours > 0) ? s.delayHours : 72;
@@ -5031,6 +5943,17 @@ class HiveRepository extends ChangeNotifier {
             ...payload,
           });
         }
+      } else if (table == 'frames' &&
+          queryFilter.startsWith('nfc_uid=eq.')) {
+        final String uid = Uri.decodeComponent(
+          queryFilter.substring('nfc_uid=eq.'.length),
+        );
+        if (uid.isNotEmpty) {
+          res = await _postWithSchemaFallback('frames', {
+            'nfc_uid': uid,
+            ...payload,
+          });
+        }
       }
     }
     return res;
@@ -5859,6 +6782,14 @@ class HiveRepository extends ChangeNotifier {
           .timeout(const Duration(seconds: 5))
           .then<http.Response?>((r) => r, onError: (_) => null);
 
+      final Future<http.Response?> framesFuture = _httpClient
+          .get(
+            Uri.parse('$_supabaseUrl/rest/v1/frames?select=*&order=code.asc'),
+            headers: _headers,
+          )
+          .timeout(const Duration(seconds: 5))
+          .then<http.Response?>((r) => r, onError: (_) => null);
+
       final Future<http.Response?> recentHistoryFuture = _httpClient
           .get(
             Uri.parse(
@@ -6102,6 +7033,34 @@ class HiveRepository extends ChangeNotifier {
           }
         } catch (e) {
           debugPrint('Kötegelt honey_types lekérés hiba: $e');
+        }
+
+        try {
+          final http.Response? frRes = await framesFuture;
+          if (frRes != null && frRes.statusCode == 200) {
+            final List<dynamic> frList = jsonDecode(frRes.body);
+            for (final row in frList) {
+              if (row is Map) {
+                final BeeFrame remote = BeeFrame.fromJson(
+                  Map<String, dynamic>.from(row),
+                );
+                if (remote.nfcUid.isEmpty) continue;
+                final int idx = frames.indexWhere(
+                  (f) => f.nfcUid.toUpperCase() == remote.nfcUid.toUpperCase(),
+                );
+                if (idx >= 0) {
+                  if (!frames[idx].updatedAt.isAfter(remote.updatedAt)) {
+                    frames[idx] = remote;
+                  }
+                } else {
+                  frames.add(remote);
+                }
+              }
+            }
+            frames.sort((a, b) => a.code.compareTo(b.code));
+          }
+        } catch (e) {
+          debugPrint('Kötegelt frames lekérés hiba: $e');
         }
 
         final Map<String, List<dynamic>> bodiesByMac = {};
@@ -7163,6 +8122,9 @@ class HiveRepository extends ChangeNotifier {
           ..clear()
           ..addAll(syncedHives);
         _hasCompletedInitialSupabaseSync = true;
+        for (final h in _hives) {
+          _reconcileInactivePollenFunction(h, markDirty: true);
+        }
         _separateOverlappingHives(syncDb: false);
         _ensureSyrupPumpNearHives(syncDb: false);
         _recomputeApiaryRekorders();

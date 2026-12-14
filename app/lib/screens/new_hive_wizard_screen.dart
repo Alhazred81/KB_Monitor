@@ -11,6 +11,7 @@ import '../hive_model.dart';
 import '../services/hive_repository.dart';
 import '../services/location_compass_service.dart';
 import '../widgets/safe_camera_controller.dart';
+import '../widgets/slix_box_frame_scanner_dialog.dart';
 
 class NewHiveWizardScreen extends StatefulWidget {
   final LocationCompassService locationService;
@@ -93,6 +94,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
   late TextEditingController _feederCodeCtrl;
   late TextEditingController _roofCodeCtrl;
   String? _activeScannerTarget; // 'bottom', 'brood', 'feeder', 'roof'
+  final List<String> _broodFrameUids = <String>[];
 
   // 3. lépés: Pozíció és Kijáró iránya (Telefon a deklin)
   LatLng? _capturedPosition;
@@ -426,6 +428,23 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
 
     widget.repository.addHive(newHive);
+
+    if (widget.repository.frameManagementEnabled && _broodFrameUids.isNotEmpty) {
+      final BoxElement broodBox = tower.firstWhere(
+        (b) => b.type == 'brood_box',
+        orElse: () => tower.first,
+      );
+      widget.repository.assignFramesToBoxBatch(
+        hiveId: newHive.id,
+        hiveName: newHive.name,
+        boxCode: broodBox.code,
+        boxName: broodBox.name,
+        boxType: broodBox.type,
+        boxSize: broodBox.size,
+        nfcUids: List<String>.from(_broodFrameUids),
+        replaceExistingInBox: true,
+      );
+    }
 
     Navigator.pop(context);
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1279,6 +1298,53 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
               ),
               const SizedBox(height: 12),
               _buildQrNfcRow(_broodCodeCtrl, 'brood'),
+              if (widget.repository.frameManagementEnabled) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.tealAccent,
+                      side: const BorderSide(
+                        color: Colors.tealAccent,
+                        width: 1.6,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () async {
+                      final res = await SlixBoxFrameScannerDialog.show(
+                        context,
+                        repository: widget.repository,
+                        boxTitle: 'Fészekfiók (Új kaptár)',
+                        boxType: 'brood_box',
+                        boxSize: _broodSize,
+                        initialUids: _broodFrameUids,
+                        showReplaceToggle: false,
+                      );
+                      if (res != null && mounted) {
+                        setState(() {
+                          _broodFrameUids
+                            ..clear()
+                            ..addAll(res.uids);
+                        });
+                      }
+                    },
+                    icon: const Icon(Icons.nfc, size: 20),
+                    label: Text(
+                      _broodFrameUids.isEmpty
+                          ? 'Fészekkeretek végighúzása (SLIX NFC)'
+                          : 'Fészekkeretek: ${_broodFrameUids.length} db SLIX tag (Módosítás)',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -1297,19 +1363,22 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                activeThumbColor: Colors.lightBlueAccent,
-                title: const Text(
-                  '3. Tetőetető felhelyezése (Szintméréssel)',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  activeThumbColor: Colors.lightBlueAccent,
+                  title: const Text(
+                    '3. Tetőetető felhelyezése (Szintméréssel)',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
+                  value: _includeFeeder,
+                  onChanged: (val) => setState(() => _includeFeeder = val),
                 ),
-                value: _includeFeeder,
-                onChanged: (val) => setState(() => _includeFeeder = val),
               ),
               if (_includeFeeder) ...[
                 const SizedBox(height: 8),

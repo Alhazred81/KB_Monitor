@@ -58,6 +58,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _isBossPresenceExpanded = false;
   bool _isPushNtfyExpanded = false;
   bool _isServerConfigExpanded = false;
+  bool _isFrameMgmtExpanded = false;
   bool _isMainScreenExpanded = false;
   bool _isOtaExpanded = false;
   bool _isSupabaseConfigExpanded = false;
@@ -1119,6 +1120,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
 
+                // --- KERETMENEDZSMENT (SLIX NFC) MODUL ---
+                ListenableBuilder(
+                  listenable: widget.repository,
+                  builder: (context, _) {
+                    final bool frameMgmtEnabled =
+                        widget.repository.frameManagementEnabled;
+                    final int totalFrames = widget.repository.frames.length;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF141428),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: frameMgmtEnabled
+                              ? Colors.tealAccent.withAlpha(140)
+                              : (_isFrameMgmtExpanded
+                                    ? Colors.amberAccent
+                                    : Colors.white12),
+                          width: _isFrameMgmtExpanded ? 1.8 : 1.2,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildCollapsibleHeader(
+                            title: 'Keretmenedzsment (SLIX NFC)',
+                            subtitle: frameMgmtEnabled
+                                ? 'Bekapcsolva ($totalFrames db keret)'
+                                : 'Kikapcsolva',
+                            icon: Icons.nfc,
+                            accentColor: frameMgmtEnabled
+                                ? Colors.tealAccent
+                                : Colors.amberAccent,
+                            isExpanded: _isFrameMgmtExpanded,
+                            onToggle: () => setState(
+                              () => _isFrameMgmtExpanded =
+                                  !_isFrameMgmtExpanded,
+                            ),
+                          ),
+                          if (_isFrameMgmtExpanded) ...[
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Kapcsold be, ha a kereteket NXP ICODE SLIX (ISO 15693) NFC-tagekkel nyilvántartod az Irodában, a Feldolgozóhelyiségben és a kaptárak összeállításakor.',
+                              style: TextStyle(
+                                color: Colors.white60,
+                                fontSize: 12,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Material(
+                              type: MaterialType.transparency,
+                              child: SwitchListTile(
+                                title: const Text(
+                                  'Keretmenedzsment engedélyezése',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  frameMgmtEnabled
+                                      ? 'Aktív: a keretkezelő panelek megjelennek az appban.'
+                                      : 'Kikapcsolva: a keretkezelő panelek rejtve maradnak.',
+                                  style: TextStyle(
+                                    color: frameMgmtEnabled
+                                        ? Colors.tealAccent
+                                        : Colors.white54,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                                value: frameMgmtEnabled,
+                                activeThumbColor: Colors.tealAccent,
+                                contentPadding: EdgeInsets.zero,
+                                onChanged: (val) {
+                                  widget.repository.setFrameManagementEnabled(
+                                    val,
+                                  );
+                                  setState(() {});
+                                },
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+
                 // --- MEGJELENÍTÉSI BEÁLLÍTÁSOK ---
                 Container(
                   margin: const EdgeInsets.only(bottom: 14),
@@ -1150,18 +1241,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       if (_isMainScreenExpanded) ...[
                         const SizedBox(height: 8),
-                        SwitchListTile(
-                          title: const Text(
-                            'Részletes GPS adatok sáv megjelenítése',
-                            style: TextStyle(color: Colors.white, fontSize: 13),
+                        Material(
+                          type: MaterialType.transparency,
+                          child: SwitchListTile(
+                            title: const Text(
+                              'Részletes GPS adatok sáv megjelenítése',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                              ),
+                            ),
+                            value: _isAdvancedMode,
+                            activeThumbColor: Colors.amber,
+                            contentPadding: EdgeInsets.zero,
+                            onChanged: (val) {
+                              setState(() => _isAdvancedMode = val);
+                              widget.onAdvancedModeChanged(val);
+                            },
                           ),
-                          value: _isAdvancedMode,
-                          activeThumbColor: Colors.amber,
-                          contentPadding: EdgeInsets.zero,
-                          onChanged: (val) {
-                            setState(() => _isAdvancedMode = val);
-                            widget.onAdvancedModeChanged(val);
-                          },
                         ),
                         const Divider(color: Colors.white12, height: 16),
                         SizedBox(
@@ -1239,32 +1336,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           style: TextStyle(color: Colors.white60, fontSize: 12),
                         ),
                         const SizedBox(height: 10),
-                        SwitchListTile(
-                          title: const Text(
-                            'OTA Fájlszerver indítása (:8080)',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
+                        Material(
+                          type: MaterialType.transparency,
+                          child: SwitchListTile(
+                            title: const Text(
+                              'OTA Fájlszerver indítása (:8080)',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
-                          ),
-                          subtitle: Text(
-                            _apEnabled
-                                ? 'Aktív: a háttérben futó HTTP szerver kiszolgálja a fájlokat.'
-                                : 'Kikapcsolva.',
-                            style: TextStyle(
-                              color: _apEnabled
-                                  ? Colors.tealAccent
-                                  : Colors.white54,
-                              fontSize: 11,
+                            subtitle: Text(
+                              _apEnabled
+                                  ? 'Aktív: a háttérben futó HTTP szerver kiszolgálja a fájlokat.'
+                                  : 'Kikapcsolva.',
+                              style: TextStyle(
+                                color: _apEnabled
+                                    ? Colors.tealAccent
+                                    : Colors.white54,
+                                fontSize: 11,
+                              ),
                             ),
+                            value: _apEnabled,
+                            activeThumbColor: Colors.tealAccent,
+                            contentPadding: EdgeInsets.zero,
+                            onChanged: (val) {
+                              setState(() => _apEnabled = val);
+                            },
                           ),
-                          value: _apEnabled,
-                          activeThumbColor: Colors.tealAccent,
-                          contentPadding: EdgeInsets.zero,
-                          onChanged: (val) {
-                            setState(() => _apEnabled = val);
-                          },
                         ),
                         if (_apEnabled) ...[
                           const SizedBox(height: 12),

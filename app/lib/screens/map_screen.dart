@@ -11,6 +11,7 @@ import '../hive_model.dart';
 import '../services/boss_presence_service.dart';
 import '../services/hive_repository.dart';
 import '../services/location_compass_service.dart';
+import '../services/nfc_frame_service.dart';
 import '../services/ntfy_service.dart';
 import '../widgets/alert_dialogs.dart';
 import '../widgets/candy_icon.dart';
@@ -47,6 +48,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
   bool _isScanning = false;
   bool _isDetailSheetOpen = false;
   bool _isNfcScanning = false;
+  StreamSubscription<NfcTagReadEvent>? _nfcSub;
   bool _hasGpsFix = false;
   bool _isAdvancedMode = false;
   bool _isSatelliteView = false;
@@ -148,6 +150,93 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
         ctrl.dispose();
       });
     }
+  }
+
+  Future<void> _startNfcScanning() async {
+    if (_isNfcScanning) return;
+    await _nfcSub?.cancel();
+    if (!mounted) return;
+
+    setState(() => _isNfcScanning = true);
+    _nfcSub = NfcFrameService.instance.tagStream.listen(_handleSingleNfcRead);
+
+    final bool started = await NfcFrameService.instance.startBatchSession(
+      duplicateCooldown: Duration.zero,
+    );
+    if (!started && mounted) {
+      await _stopNfcScanning();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'NFC olvasó nem elérhető vagy ki van kapcsolva ezen az eszközön.',
+          ),
+          backgroundColor: Colors.orange.shade800,
+        ),
+      );
+    }
+  }
+
+  Future<void> _stopNfcScanning() async {
+    await _nfcSub?.cancel();
+    _nfcSub = null;
+    await NfcFrameService.instance.stopBatchSession();
+    if (mounted && _isNfcScanning) {
+      setState(() => _isNfcScanning = false);
+    }
+  }
+
+  Future<void> _handleSingleNfcRead(NfcTagReadEvent event) async {
+    // Főképernyőn pontosan egy olvasásig megy, utána azonnal leáll
+    await _stopNfcScanning();
+    if (!mounted) return;
+    HapticFeedback.mediumImpact();
+
+    final found =
+        _repository.findElementOrFrameByNfc(event.uid) ??
+        _repository.findElementOrFrameByNfc(event.rawUid);
+
+    if (found is HiveData) {
+      _focusOnHive(found);
+      return;
+    }
+    if (found is Map &&
+        found['hive'] is HiveData &&
+        found['box'] is BoxElement) {
+      _focusOnHive(found['hive'] as HiveData);
+      return;
+    }
+    if (found is Map && found['frame'] is BeeFrame) {
+      final BeeFrame frame = found['frame'] as BeeFrame;
+      final HiveData? hive = found['hive'] as HiveData?;
+      if (hive != null) {
+        _focusOnHive(hive);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Keret: ${frame.code} (${BeeFrame.functionLabel(frame.functionType)}) • ${hive.name}',
+            ),
+            backgroundColor: Colors.teal.shade700,
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Keret: ${frame.code} • ${BeeFrame.functionLabel(frame.functionType)} (${BeeFrame.statusLabel(frame.status)})',
+            ),
+            backgroundColor: Colors.teal.shade700,
+          ),
+        );
+      }
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Ismeretlen NFC tag: ${event.uid}'),
+        backgroundColor: Colors.orange.shade800,
+      ),
+    );
   }
 
   void _applyMapRotation(double degrees) {
@@ -1033,6 +1122,10 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     _repository.removeListener(_onRepositoryChanged);
     BossPresenceService.instance.removeListener(_onBossPresenceChanged);
     NtfyService.instance.removeListener(_onNtfyAlertChanged);
+    _nfcSub?.cancel();
+    if (_isNfcScanning) {
+      unawaited(NfcFrameService.instance.stopBatchSession());
+    }
     _nfcAnimController.dispose();
     _redFlashController.dispose();
     _gentlePulseController.dispose();
@@ -1447,8 +1540,8 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
               isNfcScanning: _isNfcScanning,
               nfcColorAnim: _nfcColorAnim,
               onCameraPressed: _startScanning,
-              onNfcPressed: () => setState(() => _isNfcScanning = true),
-              onNfcStop: () => setState(() => _isNfcScanning = false),
+              onNfcPressed: _startNfcScanning,
+              onNfcStop: _stopNfcScanning,
             ),
 
             if (_isScanning && _cameraController != null)

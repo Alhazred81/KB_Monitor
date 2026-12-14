@@ -4,6 +4,8 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
 import '../widgets/safe_camera_controller.dart';
+import 'frame_management_screen.dart';
+import 'processing_room_frames_screen.dart';
 
 class HoneyContainer {
   final String id;
@@ -2721,6 +2723,257 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
             ],
           ),
         ),
+        const SizedBox(height: 14),
+        if (widget.repository.frameManagementEnabled)
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFF141428),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.tealAccent.withAlpha(110)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.nfc, color: Colors.tealAccent, size: 20),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Keretműhely: Új, Felújítás & Műlépezés (SLIX)',
+                        style: TextStyle(
+                          color: Colors.tealAccent,
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Column(
+                          children: [
+                            const Text(
+                              'Regisztrált keret',
+                              style: TextStyle(
+                                color: Colors.white60,
+                                fontSize: 11,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${widget.repository.frames.length} db',
+                              style: const TextStyle(
+                                color: Colors.amberAccent,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Column(
+                          children: [
+                            const Text(
+                              'Felújításra érett',
+                              style: TextStyle(
+                                color: Colors.white60,
+                                fontSize: 11,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${widget.repository.framesDueForRefurbishmentCount} db',
+                              style: TextStyle(
+                                color: widget.repository
+                                            .framesDueForRefurbishmentCount >
+                                        0
+                                    ? Colors.orangeAccent
+                                    : Colors.tealAccent,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  height: 46,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.amber,
+                      foregroundColor: Colors.black,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => ProcessingRoomFramesScreen(
+                            repository: widget.repository,
+                            initialTabIndex: 0,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.add_card, size: 19),
+                    label: const Text(
+                      'Új Keretek Regisztrációja (SLIX)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 46,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.orangeAccent,
+                      foregroundColor: Colors.black,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => ProcessingRoomFramesScreen(
+                            repository: widget.repository,
+                            initialTabIndex: 1,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.local_fire_department, size: 19),
+                    label: const Text(
+                      'Felújítás (Műlép ki, Fertőtlenítés)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 46,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.tealAccent,
+                      foregroundColor: Colors.black,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => ProcessingRoomFramesScreen(
+                            repository: widget.repository,
+                            initialTabIndex: 2,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.grid_on, size: 19),
+                    label: const Text(
+                      'Műlépezés (Csoportos SLIX)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 42,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.amberAccent,
+                      side: const BorderSide(color: Colors.amberAccent),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => FrameManagementScreen(
+                            repository: widget.repository,
+                            initialTabIndex: 2,
+                            sourceLabel: 'Feldolgozóhelyiség',
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.inventory_2, size: 18),
+                    label: const Text(
+                      'Teljes Keretkészlet & Életciklus',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFF141428),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.nfc, color: Colors.white38, size: 20),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'A keretmenedzsment (SLIX NFC) jelenleg ki van kapcsolva. A Beállítások menüben lévő csúszkával bármikor aktiválhatod.',
+                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }
@@ -2744,6 +2997,24 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
             ),
           ],
         ),
+        actions: [
+          if (widget.repository.frameManagementEnabled)
+            IconButton(
+              icon: const Icon(Icons.nfc, color: Colors.tealAccent),
+              tooltip: 'Keretműhely (Új / Felújítás / Műlépezés)',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ProcessingRoomFramesScreen(
+                      repository: widget.repository,
+                      initialTabIndex: 0,
+                    ),
+                  ),
+                );
+              },
+            ),
+        ],
         bottom: TabBar(
           controller: _tabController,
           isScrollable: true,

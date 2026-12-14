@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../hive_model.dart';
+import '../screens/box_top_view_screen.dart';
 import '../screens/brood_box_control_screen.dart';
 import '../screens/varroa_counter_screen.dart';
 import '../services/hive_repository.dart';
@@ -29,11 +30,6 @@ class HiveDetailSheet extends StatefulWidget {
 
 class _HiveDetailSheetState extends State<HiveDetailSheet>
     with SingleTickerProviderStateMixin {
-  static final Stream<int> _sharedOneSecondTicker = Stream<int>.periodic(
-    const Duration(seconds: 1),
-    (i) => i,
-  ).asBroadcastStream();
-
   // Hot-reload biztos összecsukható állapotok:
   // • Feladatok: alapból nyitva (true), egy érintéssel összecsukható
   // • Torony: alapértelmezetten ÖSSZECSUKVA (false)!
@@ -205,64 +201,53 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
     );
   }
 
-  Widget _buildEscapementCountdown(BoxElement box) {
-    return RepaintBoundary(
-      child: StreamBuilder<int>(
-        stream: _sharedOneSecondTicker,
-        builder: (context, _) {
-          final startTime = box.statusUpdatedAt ?? DateTime.now();
-          final DateTime dueDate = computeNextMorningEscapementDueDate(
-            startTime,
-            latitude: widget.hive.location.latitude,
-            longitude: widget.hive.location.longitude,
-          );
-          final String dueHm = formatTimeHm(dueDate);
-          final int remainingSec = dueDate.difference(DateTime.now()).inSeconds;
-          final bool isOverdue = remainingSec <= 0;
+  Widget _buildEscapementOvernightBadge(BoxElement box) {
+    final DateTime startTime = box.statusUpdatedAt ?? DateTime.now();
+    final DateTime dueDate = computeNextMorningEscapementDueDate(
+      startTime,
+      latitude: widget.hive.location.latitude,
+      longitude: widget.hive.location.longitude,
+    );
+    final bool isOvernightElapsed = !DateTime.now().isBefore(dueDate);
+    final String label = isOvernightElapsed
+        ? '1 éjszaka eltelt'
+        : 'Holnap reggel';
+    final Color badgeColor = isOvernightElapsed
+        ? Colors.greenAccent
+        : Colors.amberAccent;
 
-          String timeStr;
-          if (isOverdue) {
-            timeStr = '🌅 $dueHm (Lejárt!)';
-          } else {
-            final hrs = remainingSec ~/ 3600;
-            final mins = (remainingSec % 3600) ~/ 60;
-            final secs = remainingSec % 60;
-            timeStr =
-                '🌅 $dueHm • ${hrs.toString().padLeft(2, '0')}:${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
-          }
-
-          return Container(
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-            decoration: BoxDecoration(
-              color: isOverdue ? Colors.red.withAlpha(40) : Colors.teal.withAlpha(35),
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(
-                color: isOverdue ? Colors.redAccent : Colors.tealAccent.withAlpha(120),
-                width: 0.8,
-              ),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: isOvernightElapsed
+            ? Colors.green.withAlpha(40)
+            : Colors.amber.withAlpha(30),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: badgeColor.withAlpha(130),
+          width: 0.9,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isOvernightElapsed
+                ? Icons.check_circle_outline
+                : Icons.nightlight_round,
+            size: 12,
+            color: badgeColor,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              color: badgeColor,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  isOverdue ? Icons.alarm_on : Icons.timer_outlined,
-                  size: 11,
-                  color: isOverdue ? Colors.redAccent : Colors.tealAccent,
-                ),
-                const SizedBox(width: 3),
-                Text(
-                  timeStr,
-                  style: TextStyle(
-                    color: isOverdue ? Colors.redAccent : Colors.tealAccent,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.bold,
-                    fontFamily: 'monospace',
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
+          ),
+        ],
       ),
     );
   }
@@ -779,20 +764,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                   ],
                                 ),
                               ),
-                              IconButton(
-                                icon: const HiveTowerIcon(
-                                  size: 24,
-                                  color: Colors.amberAccent,
-                                ),
-                                tooltip: 'Torony Konfiguráció',
-                                onPressed: () async {
-                                  await Future.sync(widget.onConfigurePressed);
-                                  if (mounted) {
-                                    repository.resolveLiveHive(widget.hive);
-                                    setState(() {});
-                                  }
-                                },
-                              ),
+
                             ],
                           ),
                           const Divider(color: Colors.white24, height: 24),
@@ -1259,50 +1231,65 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                   displayName == 'Aljdeszka') {
                                 return Padding(
                                   padding: const EdgeInsets.only(bottom: 10.0),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 10,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFF1E293B),
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                        color: boxBorderColor,
-                                        width: box.isActive ? 2.0 : 1.5,
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(12),
+                                    onTap: () async {
+                                      await Future.sync(
+                                        widget.onConfigurePressed,
+                                      );
+                                      if (mounted) {
+                                        repository.resolveLiveHive(widget.hive);
+                                        setState(() {});
+                                      }
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 10,
                                       ),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Icon(
-                                          Icons.dns_outlined,
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF1E293B),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
                                           color: boxBorderColor,
-                                          size: 22,
+                                          width: box.isActive ? 2.0 : 1.5,
                                         ),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Row(
-                                                children: [
-                                                  const Text(
-                                                    'Aljdeszka',
-                                                    style: TextStyle(
-                                                      color: Colors.white,
-                                                      fontWeight:
-                                                          FontWeight.bold,
-                                                      fontSize: 14,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            Icons.dns_outlined,
+                                            color: boxBorderColor,
+                                            size: 22,
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Row(
+                                                  children: [
+                                                    const Text(
+                                                      'Aljdeszka',
+                                                      style: TextStyle(
+                                                        color: Colors.white,
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                        fontSize: 14,
+                                                      ),
                                                     ),
-                                                  ),
-                                                  const SizedBox(width: 6),
-                                                  BoxInfoButton(box: box),
-                                                  const SizedBox(width: 4),
-                                                  BoxHelpButton(box: box),
-                                                ],
-                                              ),
+                                                    const SizedBox(width: 6),
+                                                    BoxInfoButton(box: box),
+                                                    const SizedBox(width: 6),
+                                                    const Icon(
+                                                      Icons.tune,
+                                                      color: Colors.amberAccent,
+                                                      size: 16,
+                                                    ),
+                                                  ],
+                                                ),
                                               if (box.isActive) ...[
                                                 const SizedBox(height: 2),
                                                 Text(
@@ -1385,6 +1372,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                       ],
                                     ),
                                   ),
+                                ),
                                 );
                               } else if (box.type == 'pollen_trap' ||
                                   displayName == 'Pollengyűjtő') {
@@ -1742,9 +1730,10 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                             context,
                                             MaterialPageRoute(
                                               builder: (ctx) =>
-                                                  BroodBoxControlScreen(
+                                                  BoxTopViewScreen(
                                                     hive: widget.hive,
-                                                    broodBox: box,
+                                                    box: box,
+                                                    repository: repository,
                                                   ),
                                             ),
                                           );
@@ -1784,21 +1773,36 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                                       : Colors.amberAccent,
                                                   size: 22,
                                                 ),
-                                                const SizedBox(width: 10),
+                                                const SizedBox(width: 8),
                                                 Text(
                                                   boxTitle,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
                                                   style: const TextStyle(
                                                     color: Colors.white,
                                                     fontWeight: FontWeight.bold,
                                                     fontSize: 14,
                                                   ),
                                                 ),
-                                                const SizedBox(width: 6),
+                                                const SizedBox(width: 5),
                                                 BoxInfoButton(box: box),
                                                 const SizedBox(width: 4),
                                                 BoxHelpButton(box: box),
-                                                const Spacer(),
-                                                _buildEscapementCountdown(box),
+                                                const SizedBox(width: 6),
+                                                Expanded(
+                                                  child: Align(
+                                                    alignment:
+                                                        Alignment.centerRight,
+                                                    child: FittedBox(
+                                                      fit: BoxFit.scaleDown,
+                                                      child:
+                                                          _buildEscapementOvernightBadge(
+                                                            box,
+                                                          ),
+                                                    ),
+                                                  ),
+                                                ),
                                               ],
                                             ),
                                             const SizedBox(height: 10),
@@ -1973,6 +1977,68 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                                       )) ...[
                                                         const SizedBox(width: 2),
                                                         BoxHelpButton(box: box),
+                                                      ],
+                                                      if (repository
+                                                              .frameManagementEnabled &&
+                                                          box.isFrameBox) ...[
+                                                        () {
+                                                          final int fc = repository
+                                                              .getFramesForBox(
+                                                                hiveId: widget
+                                                                    .hive
+                                                                    .id,
+                                                                boxCode:
+                                                                    box.code,
+                                                              )
+                                                              .length;
+                                                          if (fc <= 0) {
+                                                            return const SizedBox.shrink();
+                                                          }
+                                                          return Padding(
+                                                            padding:
+                                                                const EdgeInsets.only(
+                                                                  left: 6,
+                                                                ),
+                                                            child: Container(
+                                                              padding:
+                                                                  const EdgeInsets.symmetric(
+                                                                    horizontal:
+                                                                        6,
+                                                                    vertical: 2,
+                                                                  ),
+                                                              decoration: BoxDecoration(
+                                                                color: Colors
+                                                                    .tealAccent
+                                                                    .withAlpha(
+                                                                      30,
+                                                                    ),
+                                                                borderRadius:
+                                                                    BorderRadius.circular(
+                                                                      6,
+                                                                    ),
+                                                                border: Border.all(
+                                                                  color: Colors
+                                                                      .tealAccent
+                                                                      .withAlpha(
+                                                                        110,
+                                                                      ),
+                                                                ),
+                                                              ),
+                                                              child: Text(
+                                                                '$fc keret',
+                                                                style: const TextStyle(
+                                                                  color: Colors
+                                                                      .tealAccent,
+                                                                  fontSize:
+                                                                      10.5,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .bold,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          );
+                                                        }(),
                                                       ],
                                                     ],
                                                   ),

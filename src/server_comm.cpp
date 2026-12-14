@@ -598,29 +598,36 @@ void goToDeepSleepSeconds(uint64_t sleepTimeSeconds) {
                   sleepTimeSeconds, activeTime, sRtcStolenAirtagActive ? "IGEN" : "NEM");
 
     WiFi.mode(WIFI_OFF);
-    mpu6050EnterLowPowerMotionWatch();
+#ifdef PIN_SENSOR_EN
+    pinMode(PIN_SENSOR_EN, OUTPUT);
+    digitalWrite(PIN_SENSOR_EN, LOW);
+#endif
     esp_sleep_enable_timer_wakeup(sleepTimeSeconds * 1000000ULL);
 
+    // Lopásüzemben sem az I2C buszt, sem az MPU6050-et, sem külső perifériát nem kapcsolunk be.
+    if (!sRtcStolenAirtagActive) {
+        mpu6050EnterLowPowerMotionWatch();
 #if CURRENT_MONITOR_TARGET == TARGET_ESP32_S3
-    uint64_t wakeMask = (1ULL << WAKE_PIN);
-    #ifdef PIN_MPU_INT
-    if (PIN_MPU_INT >= 0 && PIN_MPU_INT <= 21) {
-        wakeMask |= (1ULL << PIN_MPU_INT);
-    }
-    #endif
-    esp_sleep_enable_ext1_wakeup(wakeMask, ESP_EXT1_WAKEUP_ANY_HIGH);
+        uint64_t wakeMask = (1ULL << WAKE_PIN);
+        #ifdef PIN_MPU_INT
+        if (PIN_MPU_INT >= 0 && PIN_MPU_INT <= 21) {
+            wakeMask |= (1ULL << PIN_MPU_INT);
+        }
+        #endif
+        esp_sleep_enable_ext1_wakeup(wakeMask, ESP_EXT1_WAKEUP_ANY_HIGH);
 #elif CURRENT_MONITOR_TARGET == TARGET_ESP32_C3
-    uint64_t c3Mask = 0;
-    if (WAKE_PIN >= 0 && WAKE_PIN <= 5) c3Mask |= (1ULL << WAKE_PIN);
-    #ifdef PIN_MPU_INT
-    if (PIN_MPU_INT >= 0 && PIN_MPU_INT <= 5) c3Mask |= (1ULL << PIN_MPU_INT);
-    #endif
-    if (c3Mask != 0) {
-        esp_deep_sleep_enable_gpio_wakeup(c3Mask, ESP_GPIO_WAKEUP_GPIO_HIGH);
-    }
+        uint64_t c3Mask = 0;
+        if (WAKE_PIN >= 0 && WAKE_PIN <= 5) c3Mask |= (1ULL << WAKE_PIN);
+        #ifdef PIN_MPU_INT
+        if (PIN_MPU_INT >= 0 && PIN_MPU_INT <= 5) c3Mask |= (1ULL << PIN_MPU_INT);
+        #endif
+        if (c3Mask != 0) {
+            esp_deep_sleep_enable_gpio_wakeup(c3Mask, ESP_GPIO_WAKEUP_GPIO_HIGH);
+        }
 #else
-    esp_sleep_enable_ext0_wakeup(static_cast<gpio_num_t>(WAKE_PIN), 1);
+        esp_sleep_enable_ext0_wakeup(static_cast<gpio_num_t>(WAKE_PIN), 1);
 #endif
+    }
 
     esp_deep_sleep_start();
 }
@@ -635,71 +642,38 @@ void goToDeepSleep(uint64_t sleepTimeMinutes) {
 void runMonitorWakeCycle() {
     initServerComm();
 
-    float tiltDeg = 0.0f;
-    bool wasHwMotionWake = false;
-    bool skipI2c = sRtcStolenAirtagActive && ((sRtcStolenCycleCount % 4UL) != 0UL);
-    bool accelTriggered = checkAccelerometerMovementOrTilt(&tiltDeg, skipI2c, &wasHwMotionWake);
-
-    // Ha MPU interrupt ébresztett, de az I2C-s szűrés széllökésnek/driftnek minősítette, vissza alvásba rádió nélkül!
-    if (wasHwMotionWake && !accelTriggered && !sRtcStolenAirtagActive && !sRtcPendingTiltWatchdog) {
-        Serial.println("[MPU-SZŰRŐ] Széllökés vagy drift kiszűrve -> BLE nem indult, vissza mélyalvásba.");
-        goToDeepSleepSeconds(sAckSleepSec);
-        return;
-    }
-    if (!sRtcStolenAirtagActive || (sRtcStolenCycleCount % 8UL == 0UL)) {
-        sRtcLastBattMv = readMonitorBatteryMv();
-    }
-    uint16_t battMv = sRtcLastBattMv;
-
-    // ─── A) MÁR AKTÍV LOPOTT BEACON MÓD (2 MP / 5 MP KÉTFOKOZATÚ ÜTEMEZÉS) ───
+    // ─── A) MÁR AKTÍV LOPOTT BEACON MÓD ───────────────────────────────────────
+    // Perifériák (I2C, mérleg, 5V tápkapcsoló) szigorúan kikapcsolva maradnak!
+    // Telefon közelsége NEM oldja fel a lopásüzemet – kizárólag az ismert
+    // szerver / időjárás-állomás elérése állítja vissza normál üzembe.
     if (sRtcStolenAirtagActive) {
+#ifdef PIN_SENSOR_EN
+        pinMode(PIN_SENSOR_EN, OUTPUT);
+        digitalWrite(PIN_SENSOR_EN, LOW);
+#endif
         sRtcStolenCycleCount++;
-        if (accelTriggered) {
-            sRtcStillSeconds = 0;
+        if ((sRtcStolenCycleCount % 8UL) == 0UL) {
+            sRtcLastBattMv = readMonitorBatteryMv();
         }
+        uint16_t battMv = sRtcLastBattMv;
 
-        // 1. Főni/Segítő 0xBEE5 BLE feloldás ellenőrzése
-        bool disarmedNow = false;
-        String disarmWho;
-        bool timeForBleDisarmCheck = (sRtcStolenElapsedSec - sRtcLastBleDisarmScanSec) >= 120UL;
-        if (accelTriggered || timeForBleDisarmCheck) {
-            sRtcLastBleDisarmScanSec = sRtcStolenElapsedSec;
-            disarmedNow = checkLocalAlarmDisarm(accelTriggered ? 1800 : 550, &disarmWho);
-        }
-
-        if (disarmedNow) {
-            Serial.println("[AIRTAG->FELOLDVA] Jogosult Főni/Segítő azonosítva: " + disarmWho);
-            sRtcStolenAirtagActive = false;
-            sRtcPendingTiltWatchdog = false;
-            sRtcWatchdogChecksCount = 0;
-            sRtcStolenCycleCount = 0;
-            sRtcStolenElapsedSec = 0;
-            sRtcStillSeconds = 0;
-            sRtcLastServerPingSec = 0;
-            sRtcLastBleDisarmScanSec = 0;
-            saveStolenLatchToNvs(false);
-            mpu6050Poll();
-            reanchorAccelerometerBaseline();
-
-            double zeroBands[8] = {0};
-            sendTelemetry(WAKE_TIMER, gMpu.tempC, 55.0f, 1013.0f, 0.0f, 0, zeroBands,
-                          false, 0.0f, disarmWho, true);
-            goToDeepSleepSeconds(sAckSleepSec);
-            return;
-        }
-
-        // 2. 30 percenként 1 db egycsatornás szerver-életjel ellenőrzés
+        // 1. 30 percenként 1 db egycsatornás ellenőrzés az ismert szerver / időjárás-állomás felé
         if (battMv >= 3500 && (sRtcStolenElapsedSec - sRtcLastServerPingSec) >= 1800UL) {
             sRtcLastServerPingSec = sRtcStolenElapsedSec;
             if (quickSingleChannelServerCheck()) {
-                Serial.println("[AIRTAG->HELYREÁLLT] A szerver újra válaszolt, lopott mód kikapcsolva!");
+                Serial.println("[AIRTAG->HELYREÁLLT] Az ismert időjárás-állomás / szerver újra válaszolt, normál üzem visszaállítva!");
                 sRtcStolenAirtagActive = false;
                 sRtcPendingTiltWatchdog = false;
                 sRtcWatchdogChecksCount = 0;
                 sRtcStolenCycleCount = 0;
                 sRtcStolenElapsedSec = 0;
                 sRtcStillSeconds = 0;
+                sRtcLastServerPingSec = 0;
+                sRtcLastBleDisarmScanSec = 0;
                 saveStolenLatchToNvs(false);
+
+                // Normál üzem visszaállt -> I2C újra indítható
+                Wire.begin(SENS_I2C1_SDA_DEFAULT, SENS_I2C1_SCL_DEFAULT);
                 mpu6050Poll();
                 reanchorAccelerometerBaseline();
                 double zeroBands[8] = {0};
@@ -710,7 +684,7 @@ void runMonitorWakeCycle() {
             }
         }
 
-        // 3. 80 MHz-es BLE mikro-impulzus (Apple Find My + Google Find Hub + 0xBEE6 SOS)
+        // 2. 80 MHz-es BLE mikro-impulzus (Apple Find My + Google Find Hub + 0xBEE6 SOS)
         uint32_t elapsedMin = sRtcStolenElapsedSec / 60UL;
         bool isMovingNow = (sRtcStillSeconds < 120UL);
         bool includeHubAndSos = isMovingNow || ((sRtcStolenCycleCount % 2UL) == 0UL);
@@ -724,7 +698,7 @@ void runMonitorWakeCycle() {
             includeHubAndSos ? 100 : 0
         );
 
-        // 4. Kétfokozatú (2 mp / 5 mp) ütemezés
+        // 3. Kétfokozatú (2 mp / 5 mp) ütemezés
         uint64_t nextSleepSec = static_cast<uint64_t>(
             getStolenBeaconIntervalSec(sRtcStolenElapsedSec, isMovingNow)
         );
@@ -737,6 +711,22 @@ void runMonitorWakeCycle() {
         goToDeepSleepSeconds(nextSleepSec);
         return;
     }
+
+    // Normál üzem: most inicializáljuk az I2C buszt
+    Wire.begin(SENS_I2C1_SDA_DEFAULT, SENS_I2C1_SCL_DEFAULT);
+
+    float tiltDeg = 0.0f;
+    bool wasHwMotionWake = false;
+    bool accelTriggered = checkAccelerometerMovementOrTilt(&tiltDeg, false, &wasHwMotionWake);
+
+    // Ha MPU interrupt ébresztett, de az I2C-s szűrés széllökésnek/driftnek minősítette, vissza alvásba rádió nélkül!
+    if (wasHwMotionWake && !accelTriggered && !sRtcPendingTiltWatchdog) {
+        Serial.println("[MPU-SZŰRŐ] Széllökés vagy drift kiszűrve -> BLE nem indult, vissza mélyalvásba.");
+        goToDeepSleepSeconds(sAckSleepSec);
+        return;
+    }
+    sRtcLastBattMv = readMonitorBatteryMv();
+    uint16_t battMv = sRtcLastBattMv;
 
     // ─── B) NORMÁL VAGY FRISS MOZGÁSRIASZTÁSI ÉBREDÉS ────────────────────────
     bool movementPending = accelTriggered || sRtcPendingTiltWatchdog;

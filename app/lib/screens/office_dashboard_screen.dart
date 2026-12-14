@@ -11,6 +11,7 @@ import '../services/hive_repository.dart';
 import '../widgets/hive_tower_icon.dart';
 import '../widgets/honey_pot_icon.dart';
 import '../widgets/safe_camera_controller.dart';
+import 'frame_management_screen.dart';
 import 'office_history_screen.dart';
 import 'qr_code_generator_screen.dart';
 import 'weekly_calendar_screen.dart';
@@ -1436,6 +1437,178 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
               ),
             ),
             const SizedBox(height: 16),
+
+            // KERETMENEDZSMENT (SLIX NFC) – A Beállításokban kapcsolható be/ki
+            ListenableBuilder(
+              listenable: widget.repository,
+              builder: (context, _) {
+                final bool enabled = widget.repository.frameManagementEnabled;
+                if (!enabled) {
+                  return const SizedBox.shrink();
+                }
+                final int totalFrames = widget.repository.frames.length;
+                final int dueFrames =
+                    widget.repository.framesDueForRefurbishmentCount;
+                final Map<String, int> fnCounts =
+                    widget.repository.frameCountsByFunction;
+
+                void openFrames(int tabIndex) {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => FrameManagementScreen(
+                        repository: widget.repository,
+                        initialTabIndex: tabIndex,
+                        sourceLabel: 'Iroda',
+                      ),
+                    ),
+                  );
+                }
+
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF141428),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: Colors.amberAccent.withAlpha(110),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.nfc,
+                              color: Colors.amberAccent,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Keretmenedzsment (SLIX NFC)',
+                                    style: TextStyle(
+                                      color: Colors.amberAccent,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  Text(
+                                    '$totalFrames db keret nyilvántartva • $dueFrames db kifőzésre érett',
+                                    style: const TextStyle(
+                                      color: Colors.white54,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (fnCounts.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: fnCounts.entries.map((e) {
+                              return Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF0F172A),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: Colors.amber.withAlpha(70),
+                                  ),
+                                ),
+                                child: Text(
+                                  '${BeeFrame.functionLabel(e.key)}: ${e.value} db',
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: SizedBox(
+                                height: 42,
+                                child: ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.amber,
+                                    foregroundColor: Colors.black,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                  ),
+                                  onPressed: () => openFrames(0),
+                                  icon: const Icon(Icons.sensors, size: 18),
+                                  label: const Text(
+                                    'Csoportos NFC',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: SizedBox(
+                                height: 42,
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.tealAccent,
+                                    side: const BorderSide(
+                                      color: Colors.tealAccent,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                  ),
+                                  onPressed: () => openFrames(2),
+                                  icon: const Icon(Icons.inventory_2, size: 17),
+                                  label: const Text(
+                                    'Készlet & Kifőzés',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
 
             ListenableBuilder(
               listenable: widget.repository,

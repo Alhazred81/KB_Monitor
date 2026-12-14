@@ -10,10 +10,12 @@ import 'package:latlong2/latlong.dart';
 import '../hive_model.dart';
 import '../screens/brood_box_control_screen.dart';
 import '../services/hive_repository.dart';
+import '../services/nfc_frame_service.dart';
 import 'candy_icon.dart';
 import 'help_bubble.dart';
 import 'hive_tower_icon.dart';
 import 'queen_replacement_dialog.dart';
+import 'slix_box_frame_scanner_dialog.dart';
 import 'weak_colony_warning_dialog.dart';
 
 typedef HiveSetupDialog = HiveConfigDialog;
@@ -1606,6 +1608,34 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
                                 ),
                               ),
                             ),
+                            const SizedBox(height: 10),
+                            SizedBox(
+                              width: double.infinity,
+                              height: 50,
+                              child: OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.amberAccent,
+                                  side: const BorderSide(
+                                    color: Colors.amberAccent,
+                                    width: 1.6,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
+                                onPressed: _openContinuousElementNfcScanner,
+                                icon: const Icon(Icons.nfc, size: 22),
+                                label: Text(
+                                  'NFC beolvasás (OK / Mégse): ${_getSelectedElementLabel()}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -2170,6 +2200,139 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     );
   }
 
+
+  Future<void> _openContinuousElementNfcScanner() async {
+    if (_activeHive == null) return;
+    if (_activeHive!.isLocked) {
+      showLockedHiveWarningDialog(
+        context: context,
+        hive: _activeHive!,
+        repository: _repository,
+      );
+      return;
+    }
+    if (_activeHive!.isQuarantined) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            '⚠️ ZÁRLAT: Karantén alatti kaptár tornya nem módosítható!',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    final String resolvedType = _isRealBox(_newBoxType)
+        ? (_activeHive!.hasQueenExcluder
+              ? (_activeHive!.isDemaree ? 'demaree' : 'honey')
+              : 'brood_box')
+        : _newBoxType;
+
+    final List<String>? scannedUids = await _ContinuousElementNfcDialog.show(
+      context,
+      elementLabel: _getSelectedElementLabel(),
+    );
+
+    if (scannedUids == null ||
+        scannedUids.isEmpty ||
+        !mounted ||
+        _activeHive == null) {
+      return;
+    }
+
+    final bool isEscapement = resolvedType == 'escapement';
+    final bool isPropolisGrid = resolvedType == 'propolis_grid';
+    int addedCount = 0;
+
+    for (final uid in scannedUids) {
+      final newBox = BoxElement(
+        name: _getSelectedElementLabel(),
+        code:
+            '${_activeHive!.id}_${resolvedType.toUpperCase()}_${uid.length > 6 ? uid.substring(uid.length - 6) : uid}',
+        secondaryCode: uid,
+        type: resolvedType,
+        size: _isRealBox(resolvedType)
+            ? _newBoxSize
+            : ((isEscapement || isPropolisGrid) ? _newBoxSize : ''),
+        status: 'green',
+        isActive: isEscapement || isPropolisGrid,
+        statusUpdatedAt: (isEscapement || isPropolisGrid)
+            ? DateTime.now()
+            : null,
+      );
+      _repository.addBoxToHive(_activeHive!, newBox);
+      addedCount++;
+    }
+
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '$addedCount db ${_getSelectedElementLabel()} hozzáadva NFC-vel.',
+          ),
+          backgroundColor: Colors.green.shade700,
+        ),
+      );
+    }
+  }
+
+  Future<void> _scanSlixFramesForBox(BoxElement box) async {
+    if (_activeHive == null) return;
+    if (_activeHive!.isLocked) {
+      showLockedHiveWarningDialog(
+        context: context,
+        hive: _activeHive!,
+        repository: _repository,
+      );
+      return;
+    }
+
+    final String resolvedRole = _activeHive!.resolveBoxRole(box);
+    final existingFrames = _repository.getFramesForBox(
+      hiveId: _activeHive!.id,
+      boxCode: box.code,
+    );
+    final result = await SlixBoxFrameScannerDialog.show(
+      context,
+      repository: _repository,
+      boxTitle: '${_activeHive!.name} – ${_formatBoxTitle(box)}',
+      boxType: resolvedRole,
+      boxSize: box.size,
+      initialUids: existingFrames.map((f) => f.nfcUid).toList(),
+      showReplaceToggle: true,
+    );
+
+    if (result == null || !mounted || _activeHive == null) return;
+
+    int convertedToBrood = 0;
+    final int count = _repository.assignFramesToBoxBatch(
+      hiveId: _activeHive!.id,
+      hiveName: _activeHive!.name,
+      boxCode: box.code,
+      boxName: _formatBoxTitle(box),
+      boxType: resolvedRole,
+      boxSize: box.size,
+      nfcUids: result.uids,
+      replaceExistingInBox: result.replaceExisting,
+      onConvertedToBrood: (c) => convertedToBrood = c,
+    );
+
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          convertedToBrood > 0
+              ? '${_formatBoxTitle(box)}: $count db SLIX keret rögzítve ($convertedToBrood db méztéri -> fészekkeret lett).'
+              : '${_formatBoxTitle(box)}: $count db SLIX keret hozzárendelve.',
+        ),
+        backgroundColor: Colors.teal.shade700,
+      ),
+    );
+  }
+
   Widget _buildTowerBoxRow(BoxElement box) {
     final bool isBottom =
         box.type == 'bottom' || box.name.toLowerCase() == 'aljdeszka';
@@ -2286,6 +2449,16 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
       );
     }
 
+    final List<BeeFrame> assignedFrames =
+        (_repository.frameManagementEnabled &&
+            box.isFrameBox &&
+            _activeHive != null)
+        ? _repository.getFramesForBox(
+            hiveId: _activeHive!.id,
+            boxCode: box.code,
+          )
+        : const <BeeFrame>[];
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4.0),
       child: Container(
@@ -2295,8 +2468,11 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: boxColor.withAlpha(140), width: 1.5),
         ),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Row(
+              children: [
             if (isFeeder)
               CandyIcon(
                 size: 22,
@@ -2325,7 +2501,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
                       ),
                       const SizedBox(width: 4),
                       BoxInfoButton(box: box, size: 15),
-                      if (BoxHelpButton.hasHelp(box)) ...[
+                      if (!isBottom && BoxHelpButton.hasHelp(box)) ...[
                         const SizedBox(width: 2),
                         BoxHelpButton(box: box, size: 15),
                       ],
@@ -2500,6 +2676,77 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
                   color: Colors.white38,
                 ),
               ),
+          ],
+        ),
+            if (_repository.frameManagementEnabled && box.isFrameBox) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F172A),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: assignedFrames.isNotEmpty
+                        ? Colors.tealAccent.withAlpha(110)
+                        : Colors.white12,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.nfc,
+                      size: 17,
+                      color: assignedFrames.isNotEmpty
+                          ? Colors.tealAccent
+                          : Colors.amberAccent,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        assignedFrames.isNotEmpty
+                            ? 'SLIX keretek: ${assignedFrames.length} db'
+                            : 'Nincs SLIX keret beolvasva',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: assignedFrames.isNotEmpty
+                              ? Colors.tealAccent
+                              : Colors.white60,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      height: 36,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.tealAccent,
+                          foregroundColor: Colors.black,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        onPressed: () => _scanSlixFramesForBox(box),
+                        icon: const Icon(Icons.sensors, size: 16),
+                        label: const Text(
+                          'Végighúzás (NFC)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -3087,6 +3334,220 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _ContinuousElementNfcDialog extends StatefulWidget {
+  final String elementLabel;
+  const _ContinuousElementNfcDialog({required this.elementLabel});
+
+  static Future<List<String>?> show(
+    BuildContext context, {
+    required String elementLabel,
+  }) {
+    return showDialog<List<String>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _ContinuousElementNfcDialog(elementLabel: elementLabel),
+    );
+  }
+
+  @override
+  State<_ContinuousElementNfcDialog> createState() =>
+      _ContinuousElementNfcDialogState();
+}
+
+class _ContinuousElementNfcDialogState
+    extends State<_ContinuousElementNfcDialog> {
+  final NfcFrameService _nfcService = NfcFrameService.instance;
+  StreamSubscription<NfcTagReadEvent>? _tagSub;
+  final List<String> _uids = <String>[];
+  bool _nfcAvailable = false;
+  bool _isReaderActive = false;
+  String _status = 'Folyamatos NFC olvasás indítása...';
+
+  @override
+  void initState() {
+    super.initState();
+    _tagSub = _nfcService.tagStream.listen((event) {
+      if (!mounted) return;
+      setState(() {
+        if (!_uids.contains(event.uid)) {
+          _uids.insert(0, event.uid);
+          _status = 'Beolvasva: ${event.uid} (${_uids.length} db)';
+        } else {
+          _status = 'Már beolvasva: ${event.uid}';
+        }
+      });
+    });
+    _startReader();
+  }
+
+  Future<void> _startReader() async {
+    final bool ok = await _nfcService.startBatchSession();
+    if (!mounted) return;
+    setState(() {
+      _isReaderActive = true;
+      _nfcAvailable = ok;
+      _status = ok
+          ? 'Folyamatos NFC olvasás aktív (OK / Mégse gombig)...'
+          : 'Natív NFC nem elérhető ezen az eszközön.';
+    });
+  }
+
+  Future<void> _close(List<String>? result) async {
+    await _tagSub?.cancel();
+    _tagSub = null;
+    await _nfcService.stopBatchSession();
+    _isReaderActive = false;
+    if (mounted) {
+      Navigator.pop(context, result);
+    }
+  }
+
+  @override
+  void dispose() {
+    _tagSub?.cancel();
+    if (_isReaderActive) {
+      unawaited(_nfcService.stopBatchSession());
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        backgroundColor: const Color(0xFF141428),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: Colors.amberAccent, width: 1.8),
+        ),
+        title: Row(
+          children: [
+            const Icon(Icons.nfc, color: Colors.amberAccent, size: 24),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'NFC olvasás: ${widget.elementLabel}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.amberAccent,
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            Text(
+              '${_uids.length} db',
+              style: const TextStyle(
+                color: Colors.tealAccent,
+                fontWeight: FontWeight.bold,
+                fontFamily: 'monospace',
+              ),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                _status,
+                style: const TextStyle(color: Colors.tealAccent, fontSize: 12),
+              ),
+              if (!_nfcAvailable) ...[
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white70,
+                      side: const BorderSide(color: Colors.white24),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      final uid = _nfcService.generateSimulatedSlixUid();
+                      setState(() {
+                        if (!_uids.contains(uid)) {
+                          _uids.insert(0, uid);
+                          _status = 'Teszt tag hozzáadva: $uid (${_uids.length} db)';
+                        }
+                      });
+                    },
+                    icon: const Icon(Icons.bug_report, size: 14),
+                    label: const Text(
+                      '+1 NFC teszt',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                  ),
+                ),
+              ],
+              if (_uids.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 190),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: _uids.length,
+                    itemBuilder: (_, i) => ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        _uids[i],
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                        ),
+                      ),
+                      trailing: IconButton(
+                        icon: const Icon(
+                          Icons.close,
+                          color: Colors.white54,
+                          size: 16,
+                        ),
+                        onPressed: () => setState(() => _uids.removeAt(i)),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => _close(null),
+            child: const Text(
+              'Mégse',
+              style: TextStyle(color: Colors.white60),
+            ),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.tealAccent,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: () => _close(List<String>.from(_uids)),
+            icon: const Icon(Icons.check, size: 18),
+            label: Text(
+              'OK (${_uids.length} db)',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
