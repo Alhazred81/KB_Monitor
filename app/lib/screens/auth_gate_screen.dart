@@ -566,7 +566,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
         : 'Üdv, ${_auth.displayName}! (${_auth.roleDisplayLabel})';
     final String subtitle = isSetupMode
         ? 'Ha méhészsapka fedi az arcod vagy propoliszos a kezed, ezzel a nagy gombos kóddal azonnal feloldhatod az appot.'
-        : 'Azonosítsd magad arc-/ujjlenyomattal vagy a kesztyűbarát 4-jegyű PIN-kóddal:';
+        : 'Azonosítsd magad arc-/ujjlenyomattal vagy a 4-jegyű PIN-kóddal:';
 
     return Scaffold(
       backgroundColor: const Color(0xFF0F172A),

@@ -44,6 +44,43 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
   bool get _feederExpanded => _isFeederExpanded ?? false;
   bool get _towerExpanded => _isTowerExpanded ?? false;
 
+  bool get _hasAnyExpandedSection =>
+      _tasksExpanded ||
+      _actionsExpanded ||
+      _queenExpanded ||
+      _feederExpanded ||
+      _towerExpanded;
+
+  void _closeAllSections() {
+    setState(() {
+      _isTasksExpanded = false;
+      _isActionsExpanded = false;
+      _isQueenExpanded = false;
+      _isFeederExpanded = false;
+      _isTowerExpanded = false;
+    });
+  }
+
+  /// Harmonika (accordion) viselkedés: ha egy almenüt kinyitunk a kaptárablakon belül,
+  /// az összes többi almenü automatikusan összecsukódik és elrejtőzik.
+  void _toggleSection(String section) {
+    setState(() {
+      final bool openNow = switch (section) {
+        'tasks' => !_tasksExpanded,
+        'actions' => !_actionsExpanded,
+        'queen' => !_queenExpanded,
+        'feeder' => !_feederExpanded,
+        'tower' => !_towerExpanded,
+        _ => false,
+      };
+      _isTasksExpanded = section == 'tasks' && openNow;
+      _isActionsExpanded = section == 'actions' && openNow;
+      _isQueenExpanded = section == 'queen' && openNow;
+      _isFeederExpanded = section == 'feeder' && openNow;
+      _isTowerExpanded = section == 'tower' && openNow;
+    });
+  }
+
   late final AnimationController _softPulseController = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 650),
@@ -197,6 +234,137 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  void _showFinishCleaningSupersConfirmation(
+    BuildContext context,
+    HiveData hive,
+    HiveRepository repository,
+  ) {
+    final int count = hive.boxes.where(isCleaningSuperBox).length;
+    if (count == 0) return;
+
+    showDialog(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(
+              Icons.cleaning_services_outlined,
+              color: Colors.lightBlueAccent,
+              size: 26,
+            ),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Kinyalatott fiók leszedése',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Biztosan leszeded a(z) $count db kinyalatott méztéri fiókot?\n\n'
+          'A keretek száraz raktárkész állapotba kerülnek. '
+          'Ha nem maradt másik méztéri vagy Demaree fiók a kaptáron, '
+          'az anyarács is automatikusan lekerül.',
+          style: const TextStyle(color: Colors.white70, fontSize: 13.5),
+        ),
+        actions: [
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 48,
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(dialogCtx),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white70,
+                      side: const BorderSide(color: Colors.white24),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: const Text('Mégse'),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 48,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.lightBlueAccent,
+                      foregroundColor: const Color(0xFF0F172A),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () {
+                      Navigator.pop(dialogCtx);
+                      final removed = repository.finishCleaningSupers(hive);
+                      setState(() {});
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            '$removed db kinyalatott fiók leszedve és száraz raktárba helyezve.',
+                          ),
+                          backgroundColor: Colors.teal,
+                        ),
+                      );
+                    },
+                    icon: const Icon(
+                      Icons.check_circle_rounded,
+                      size: 20,
+                      color: Color(0xFF0F172A),
+                    ),
+                    label: const Text(
+                      'Leszedés',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCleaningSuperOvernightBadge(BoxElement box) {
+    final DateTime startTime = box.statusUpdatedAt ?? DateTime.now();
+    final DateTime dueDate = computeNextMorningEscapementDueDate(
+      startTime,
+      latitude: widget.hive.location.latitude,
+      longitude: widget.hive.location.longitude,
+    );
+    final bool overdue = !DateTime.now().isBefore(dueDate);
+    final String hm = formatTimeHm(dueDate);
+    final Color col = overdue ? Colors.redAccent : Colors.lightBlueAccent;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: col.withAlpha(35),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: col.withAlpha(160)),
+      ),
+      child: Text(
+        overdue ? 'Lejárt ($hm)' : 'Reggel $hm',
+        style: TextStyle(
+          color: col,
+          fontSize: 10.5,
+          fontWeight: FontWeight.bold,
+        ),
       ),
     );
   }
@@ -834,19 +1002,52 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                             ),
                           ],
 
-                          _buildUnifiedStatusAndTaskCard(
-                            context,
-                            widget.hive,
-                            repository,
-                          ),
-                          const SizedBox(height: 12),
+                          if (_hasAnyExpandedSection) ...[
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                onPressed: _closeAllSections,
+                                icon: const Icon(Icons.arrow_back, size: 18),
+                                label: const Text(
+                                  'Vissza a kaptár menübe',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.white,
+                                  backgroundColor: const Color(0xFF1E293B),
+                                  side: const BorderSide(
+                                    color: Colors.white24,
+                                    width: 1.2,
+                                  ),
+                                  minimumSize: const Size(double.infinity, 44),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                          ],
 
-                          if (widget.hive.queen != null) ...[
+                          if (!_hasAnyExpandedSection ||
+                              _tasksExpanded ||
+                              _actionsExpanded) ...[
+                            _buildUnifiedStatusAndTaskCard(
+                              context,
+                              widget.hive,
+                              repository,
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+
+                          if (widget.hive.queen != null &&
+                              (!_hasAnyExpandedSection || _queenExpanded)) ...[
                             InkWell(
                               borderRadius: BorderRadius.circular(12),
-                              onTap: () => setState(
-                                () => _isQueenExpanded = !_queenExpanded,
-                              ),
+                              onTap: () => _toggleSection('queen'),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 12,
@@ -930,12 +1131,14 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                             const SizedBox(height: 10),
                           ],
 
-                          if (widget.hive.hasFeeder) ...[
+                          if (widget.hive.hasFeeder &&
+                              (!_hasAnyExpandedSection || _feederExpanded)) ...[
                             _buildFeederOverviewCard(context, widget.hive),
                             const SizedBox(height: 16),
                           ],
 
-                          if (bottomBroodBox == null) ...[
+                          if (bottomBroodBox == null &&
+                              (!_hasAnyExpandedSection || _towerExpanded)) ...[
                             Container(
                               margin: const EdgeInsets.only(bottom: 12),
                               padding: const EdgeInsets.all(12),
@@ -1028,7 +1231,8 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                           ],
 
                           if (widget.hive.requiresSpanifer &&
-                              !widget.hive.isQuarantined) ...[
+                              !widget.hive.isQuarantined &&
+                              (!_hasAnyExpandedSection || _towerExpanded)) ...[
                             Container(
                               margin: const EdgeInsets.only(bottom: 10),
                               padding: const EdgeInsets.symmetric(
@@ -1067,10 +1271,10 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                             ),
                           ],
 
-                          InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: () =>
-                                setState(() => _isTowerExpanded = !_towerExpanded),
+                          if (!_hasAnyExpandedSection || _towerExpanded) ...[
+                            InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => _toggleSection('tower'),
                             child: Container(
                               width: double.infinity,
                               padding: const EdgeInsets.symmetric(
@@ -1172,6 +1376,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                             ),
                           ),
                           const SizedBox(height: 10),
+                          ],
 
                           if (_towerExpanded)
                             ...displayedBoxes.map((box) {
@@ -1190,6 +1395,8 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                       box.type == '13');
                               final bool isPropolisGrid =
                                   isPropolisGridBox(box);
+                              final bool isCleaningSuper =
+                                  isCleaningSuperBox(box);
 
                               final bool canBeEscaped = (box.isFrameBox &&
                                   !isBottomBroodBox &&
@@ -1936,6 +2143,74 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                                 ),
                                               ],
                                             ),
+                                          ] else if (isCleaningSuper) ...[
+                                            Row(
+                                              children: [
+                                                const Icon(
+                                                  Icons
+                                                      .cleaning_services_outlined,
+                                                  color: Colors.lightBlueAccent,
+                                                  size: 22,
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Expanded(
+                                                  child: Text(
+                                                    boxTitle,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      color: Colors.white,
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                      fontSize: 14,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 6),
+                                                _buildCleaningSuperOvernightBadge(
+                                                  box,
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 10),
+                                            SizedBox(
+                                              width: double.infinity,
+                                              height: 44,
+                                              child: ElevatedButton.icon(
+                                                style: ElevatedButton.styleFrom(
+                                                  backgroundColor:
+                                                      Colors.lightBlueAccent,
+                                                  foregroundColor: const Color(
+                                                    0xFF0F172A,
+                                                  ),
+                                                  shape: RoundedRectangleBorder(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          10,
+                                                        ),
+                                                  ),
+                                                ),
+                                                onPressed: () =>
+                                                    _showFinishCleaningSupersConfirmation(
+                                                      context,
+                                                      widget.hive,
+                                                      repository,
+                                                    ),
+                                                icon: const Icon(
+                                                  Icons.check_circle_rounded,
+                                                  size: 20,
+                                                  color: Color(0xFF0F172A),
+                                                ),
+                                                label: const Text(
+                                                  'Kitakarítva — Leszedés',
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.bold,
+                                                    fontSize: 13,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
                                           ] else ...[
                                             Row(
                                               children: [
@@ -2295,76 +2570,135 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                                 height: 1,
                                               ),
                                             ),
-                                            FittedBox(
-                                              fit: BoxFit.scaleDown,
-                                              alignment: Alignment.centerLeft,
-                                              child: Row(
-                                                mainAxisAlignment:
-                                                    MainAxisAlignment
-                                                        .spaceBetween,
-                                                children: [
-                                                  Row(
-                                                    children: [
-                                                      CandyIcon(
-                                                        size: 16,
-                                                        status: widget
-                                                            .hive
-                                                            .feederStatus,
-                                                      ),
-                                                      const SizedBox(width: 4),
-                                                      Text(
-                                                        'Szint: ${widget.hive.feederLevelPercent.toInt()}%',
-                                                        style: TextStyle(
-                                                          color:
-                                                              getSyrupStatusColor(
-                                                                widget
-                                                                    .hive
-                                                                    .feederStatus,
-                                                              ),
-                                                          fontSize: 11,
-                                                          fontWeight:
-                                                              FontWeight.bold,
-                                                        ),
-                                                      ),
-                                                    ],
+                                            Row(
+                                              children: [
+                                                CandyIcon(
+                                                  size: 16,
+                                                  status: widget
+                                                      .hive
+                                                      .feederStatus,
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Text(
+                                                  'Szint: ${widget.hive.feederLevelPercent.toInt()}%',
+                                                  style: TextStyle(
+                                                    color: getSyrupStatusColor(
+                                                      widget.hive.feederStatus,
+                                                    ),
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.bold,
                                                   ),
-                                                  const SizedBox(width: 8),
-                                                  _buildSensorBadge(
-                                                    widget.hive.feedingMode == 'smart_sensor'
-                                                        ? Icons.sensors
-                                                        : (widget.hive.feedingMode == 'auto_stim'
-                                                            ? Icons.auto_mode
-                                                            : (widget.hive.feedingMode == 'winter_feed'
-                                                                ? Icons.ac_unit
-                                                                : (widget.hive.feedingMode == 'emergency_feed'
-                                                                    ? Icons.warning_amber_rounded
-                                                                    : (widget.hive.feedingMode == 'manual'
-                                                                        ? Icons.touch_app
-                                                                        : Icons.power_settings_new)))),
-                                                    widget.hive.feedingMode == 'smart_sensor'
-                                                        ? 'Szenzoros serkentés (${widget.hive.feedingPortionLiters.toStringAsFixed(2)}L)'
-                                                        : (widget.hive.feedingMode == 'auto_stim'
-                                                            ? 'Serkentés (${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L / ${widget.hive.feedingIntervalHours} óra)'
-                                                            : (widget.hive.feedingMode == 'winter_feed'
-                                                                ? 'Feletetés (max ${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L)'
-                                                                : (widget.hive.feedingMode == 'emergency_feed'
-                                                                    ? 'Ínségetetés (max ${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L)'
-                                                                    : (widget.hive.feedingMode == 'manual'
-                                                                        ? 'Kézi feletetés (max ${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L)'
-                                                                        : 'Kikapcsolva')))),
-                                                    widget.hive.feedingMode == 'smart_sensor' ||
-                                                            widget.hive.feedingMode == 'auto_stim'
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 10),
+                                            Builder(
+                                              builder: (ctx) {
+                                                final mode =
+                                                    widget.hive.feedingMode;
+                                                final isOff = mode == 'off';
+                                                final Color accent =
+                                                    mode == 'smart_sensor' ||
+                                                            mode == 'auto_stim'
                                                         ? Colors.tealAccent
-                                                        : (widget.hive.feedingMode == 'winter_feed'
-                                                            ? Colors.lightBlueAccent
-                                                            : (widget.hive.feedingMode == 'emergency_feed'
-                                                                ? Colors.orangeAccent
-                                                                : (widget.hive.feedingMode == 'manual'
-                                                                    ? Colors.lightBlueAccent
-                                                                    : Colors.white60))),
+                                                        : (mode ==
+                                                                    'winter_feed' ||
+                                                                mode == 'manual'
+                                                            ? Colors
+                                                                .lightBlueAccent
+                                                            : (mode ==
+                                                                    'emergency_feed'
+                                                                ? Colors
+                                                                    .orangeAccent
+                                                                : const Color(
+                                                                    0xFF00E676,
+                                                                  )));
+                                                final IconData icon =
+                                                    mode == 'smart_sensor'
+                                                        ? Icons.sensors
+                                                        : (mode == 'auto_stim'
+                                                            ? Icons.auto_mode
+                                                            : (mode ==
+                                                                    'winter_feed'
+                                                                ? Icons.ac_unit
+                                                                : (mode ==
+                                                                        'emergency_feed'
+                                                                    ? Icons
+                                                                        .warning_amber_rounded
+                                                                    : (mode ==
+                                                                            'manual'
+                                                                        ? Icons
+                                                                            .touch_app
+                                                                        : Icons
+                                                                            .power_settings_new))));
+                                                final String label =
+                                                    mode == 'smart_sensor'
+                                                        ? 'Szenzoros serkentés (${widget.hive.feedingPortionLiters.toStringAsFixed(2)}L)'
+                                                        : (mode == 'auto_stim'
+                                                            ? 'Serkentés (${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L / ${widget.hive.feedingIntervalHours} óra)'
+                                                            : (mode ==
+                                                                    'winter_feed'
+                                                                ? 'Feletetés (max ${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L)'
+                                                                : (mode ==
+                                                                        'emergency_feed'
+                                                                    ? 'Ínségetetés (max ${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L)'
+                                                                    : (mode ==
+                                                                            'manual'
+                                                                        ? 'Kézi feletetés (max ${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L)'
+                                                                        : 'BEKAPCSOLÁS / BEÁLLÍTÁS'))));
+                                                return SizedBox(
+                                                  width: double.infinity,
+                                                  child: ElevatedButton.icon(
+                                                    onPressed: () =>
+                                                        _openFeederSettingsDialog(
+                                                          context,
+                                                          widget.hive,
+                                                        ),
+                                                    icon: Icon(icon, size: 20),
+                                                    label: Text(
+                                                      label,
+                                                      textAlign:
+                                                          TextAlign.center,
+                                                      style: const TextStyle(
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                        fontSize: 13,
+                                                      ),
+                                                    ),
+                                                    style: ElevatedButton.styleFrom(
+                                                      backgroundColor: isOff
+                                                          ? const Color(
+                                                              0xFF00E676,
+                                                            )
+                                                          : accent.withValues(
+                                                              alpha: 0.2,
+                                                            ),
+                                                      foregroundColor: isOff
+                                                          ? Colors.black
+                                                          : accent,
+                                                      side: BorderSide(
+                                                        color: accent,
+                                                        width: 1.4,
+                                                      ),
+                                                      minimumSize: const Size(
+                                                        double.infinity,
+                                                        48,
+                                                      ),
+                                                      padding:
+                                                          const EdgeInsets.symmetric(
+                                                            horizontal: 14,
+                                                            vertical: 12,
+                                                          ),
+                                                      shape: RoundedRectangleBorder(
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                              10,
+                                                            ),
+                                                      ),
+                                                    ),
                                                   ),
-                                                ],
-                                              ),
+                                                );
+                                              },
                                             ),
                                           ],
                                         ],
@@ -2835,6 +3169,27 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
       });
     }
 
+    final int cleaningIndex = hive.boxes.indexWhere(isCleaningSuperBox);
+    if (cleaningIndex != -1) {
+      final cleaningBox = hive.boxes[cleaningIndex];
+      final startTime = cleaningBox.statusUpdatedAt ?? now;
+      final dueDate = computeNextMorningEscapementDueDate(
+        startTime,
+        latitude: hive.location.latitude,
+        longitude: hive.location.longitude,
+      );
+      final String dueHm = formatTimeHm(dueDate);
+      allTasks.insert(0, {
+        'id': 'CLEANING_${cleaningBox.code}',
+        'title': 'Kinyalatott fiók leszedése',
+        'description':
+            'A pörgetés után kinyalatásra feltett fiók másnap reggelre (napkelte + 1 óra: $dueHm) kitakarítva leszedhető és száraz raktárba tehető.',
+        'date': dueDate,
+        'type': 'cleaning_super',
+        'box': cleaningBox,
+      });
+    }
+
     for (var box in hive.boxes) {
       if (box.type == 'bottom' && box.isActive) {
         final start =
@@ -2936,7 +3291,8 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
       final String timeStr =
           '${targetDate.hour.toString().padLeft(2, '0')}:${targetDate.minute.toString().padLeft(2, '0')}';
 
-      if (taskMap['type'] == 'escapement_harvest') {
+      if (taskMap['type'] == 'escapement_harvest' ||
+          taskMap['type'] == 'cleaning_super') {
         final int remainingSec = targetDate.difference(now).inSeconds;
         if (remainingSec <= 0) {
           return 'REGGEL ($timeStr) LEJÁRT! AZONNAL!';
@@ -2967,7 +3323,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
       if (tType == 'urgent_check') {
         return hive.worstStatus == 'flashing_red' ? 'flashing_red' : 'red';
       }
-      if (tType == 'escapement_harvest') {
+      if (tType == 'escapement_harvest' || tType == 'cleaning_super') {
         final int remainingSec = targetDate.difference(now).inSeconds;
         return remainingSec <= 0 ? 'flashing_red' : 'flashing_orange';
       }
@@ -3038,10 +3394,11 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (!_hasAnyExpandedSection || _tasksExpanded) ...[
           if (nextTask == null) ...[
             InkWell(
               borderRadius: BorderRadius.circular(8),
-              onTap: () => setState(() => _isTasksExpanded = !_tasksExpanded),
+              onTap: () => _toggleSection('tasks'),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Row(
@@ -3091,7 +3448,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
           ] else ...[
             InkWell(
               borderRadius: BorderRadius.circular(8),
-              onTap: () => setState(() => _isTasksExpanded = !_tasksExpanded),
+              onTap: () => _toggleSection('tasks'),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 3),
                 child: Row(
@@ -3213,7 +3570,8 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                   ],
                 ),
               ),
-              if (nextTask['type'] != 'escapement_harvest') ...[
+              if (nextTask['type'] != 'escapement_harvest' &&
+                  nextTask['type'] != 'cleaning_super') ...[
                 const SizedBox(height: 10),
                 _buildTaskActionButton(
                   context,
@@ -3221,6 +3579,34 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                   hive,
                   repository,
                   urgencyCode: nextTaskUrgency,
+                ),
+              ] else if (nextTask['type'] == 'cleaning_super') ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 46,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.lightBlueAccent,
+                      foregroundColor: const Color(0xFF0F172A),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () => _showFinishCleaningSupersConfirmation(
+                      context,
+                      hive,
+                      repository,
+                    ),
+                    icon: const Icon(
+                      Icons.check_circle_rounded,
+                      color: Color(0xFF0F172A),
+                    ),
+                    label: const Text(
+                      'Kitakarítva — Leszedés',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
                 ),
               ],
               if (allTasks.length > 1) ...[
@@ -3352,7 +3738,9 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
               ],
             ],
           ],
+          ],
 
+          if (!_hasAnyExpandedSection) ...[
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 10),
             child: Divider(color: Colors.white12, height: 1),
@@ -3700,17 +4088,18 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
               ),
             ],
           ],
+          ],
 
-          if (!hive.hasBlockingBoxesForTreatment) ...[
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: Divider(color: Colors.white12, height: 1),
-            ),
+          if (!hive.hasBlockingBoxesForTreatment &&
+              (!_hasAnyExpandedSection || _actionsExpanded)) ...[
+            if (!_hasAnyExpandedSection)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Divider(color: Colors.white12, height: 1),
+              ),
             InkWell(
               borderRadius: BorderRadius.circular(8),
-              onTap: () => setState(
-                () => _isActionsExpanded = !_actionsExpanded,
-              ),
+              onTap: () => _toggleSection('actions'),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Row(
@@ -5008,9 +5397,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
         children: [
           InkWell(
             borderRadius: BorderRadius.circular(10),
-            onTap: () => setState(
-              () => _isFeederExpanded = !_feederExpanded,
-            ),
+            onTap: () => _toggleSection('feeder'),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -5764,17 +6151,98 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                       );
                     }
 
+                    void applyWithSyrupPumpCheck() {
+                      final bool isAutoMode =
+                          mode != 'off' && mode != 'manual';
+                      final repo = HiveRepository.instance;
+                      if (isAutoMode && !repo.anySyrupPumpEnabled) {
+                        final int pumpCount = repo.allSyrupPumps.length;
+                        showDialog<void>(
+                          context: ctx,
+                          builder: (promptCtx) => AlertDialog(
+                            backgroundColor: const Color(0xFF1E293B),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                              side: const BorderSide(
+                                color: Colors.amberAccent,
+                                width: 1.5,
+                              ),
+                            ),
+                            title: const Row(
+                              children: [
+                                Icon(
+                                  Icons.warning_amber_rounded,
+                                  color: Colors.amberAccent,
+                                ),
+                                SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Szirupadagoló bekapcsolása?',
+                                    style: TextStyle(
+                                      color: Colors.amberAccent,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            content: Text(
+                              pumpCount > 1
+                                  ? 'Az automata etetéshez a szirupadagoló ki van kapcsolva.\n\n'
+                                        'Bekapcsoljuk a telephely összes ($pumpCount db) szirupadagolóját az automatikus párosításhoz?\n'
+                                        'Amint kiderül, melyikre van rákötve a(z) ${hive.name}, a többi automatikusan kikapcsol.'
+                                  : 'Az automata etetéshez a szirupadagoló (${repo.syrupPump.name}) jelenleg ki van kapcsolva.\n\n'
+                                        'Bekapcsoljuk a szirupadagolót az automatikus párosításhoz és töltéshez?',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13.5,
+                                height: 1.4,
+                              ),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(promptCtx),
+                                child: const Text(
+                                  'Mégse',
+                                  style: TextStyle(color: Colors.white60),
+                                ),
+                              ),
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.greenAccent,
+                                  foregroundColor: Colors.black,
+                                ),
+                                onPressed: () {
+                                  Navigator.pop(promptCtx);
+                                  repo.enableAllSyrupPumpsForAutoPairing();
+                                  applySettings();
+                                },
+                                icon: const Icon(Icons.power_settings_new, size: 18),
+                                label: const Text(
+                                  'Bekapcsolás',
+                                  style: TextStyle(fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                        return;
+                      }
+                      applySettings();
+                    }
+
                     if (mode != 'off' && hive.hasHoneySuper) {
                       showFeederHoneyConflictDialog(
                         context: context,
                         hive: hive,
                         conflictType: 'feeding_with_honey',
-                        onConfirm: applySettings,
+                        onConfirm: applyWithSyrupPumpCheck,
                       );
                       return;
                     }
 
-                    applySettings();
+                    applyWithSyrupPumpCheck();
                   },
                   child: const Text('Mentés'),
                 ),

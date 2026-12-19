@@ -14,6 +14,8 @@ Color getSyrupStatusColor(String status) {
       return const Color(0xFFFF1744); // Piros (Üres etető / Töltésre kész)
     case 'blinking_red':
       return const Color(0xFFFF0033); // Villogó piros (Vészleállítás, timeout, szivattyú tiltva)
+    case 'off':
+      return Colors.blueGrey; // Kikapcsolva
     default:
       return const Color(0xFF00E676);
   }
@@ -31,6 +33,8 @@ String getSyrupStatusLabel(String status) {
       return 'Piros: Üres etető (Töltésre kész)';
     case 'blinking_red':
       return 'VILLOGÓ PIROS: Szivattyú TILTVA!';
+    case 'off':
+      return 'Kikapcsolva';
     default:
       return 'Normál';
   }

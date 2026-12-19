@@ -785,6 +785,42 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                     'Sziruptartály szint: ${pump.tankLevelPercent.toStringAsFixed(0)}% • Szivattyúzott összesen: ${pump.totalPumpedLiters.toStringAsFixed(1)} L',
                     style: const TextStyle(color: Colors.white70, fontSize: 13),
                   ),
+                  const SizedBox(height: 12),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: pump.isEnabled
+                            ? Colors.greenAccent.withAlpha(110)
+                            : Colors.white24,
+                      ),
+                    ),
+                    child: SwitchListTile(
+                      title: const Text(
+                        'Sziruptartály bekapcsolva',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                      ),
+                      subtitle: Text(
+                        pump.isEnabled
+                            ? 'Aktív – az automatikus és kézi töltés engedélyezett.'
+                            : 'Kikapcsolva – minden szirupadagolás leállítva.',
+                        style: TextStyle(
+                          color: pump.isEnabled
+                              ? Colors.greenAccent
+                              : Colors.white54,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                      activeThumbColor: Colors.greenAccent,
+                      value: pump.isEnabled,
+                      onChanged: (val) => _repository.setSyrupPumpEnabled(val),
+                    ),
+                  ),
                   const SizedBox(height: 6),
                   Text(
                     'Kalibráció: üres ${_repository.syrupTankCalibEmptyMm.toStringAsFixed(0)} mm • teli ${_repository.syrupTankCalibFullMm.toStringAsFixed(0)} mm • ${_repository.syrupTankCapacityLiters.toStringAsFixed(0)} L',

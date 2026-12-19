@@ -483,7 +483,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
                   const SizedBox(height: 16),
 
                   const Text(
-                    'Válassz funkciót (Boxkesztyű-barát vezérlés):',
+                    'Válassz funkciót:',
                     style: TextStyle(
                       color: Colors.white70,
                       fontSize: 14,
@@ -3220,7 +3220,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
               const SizedBox(height: 14),
 
               const Text(
-                '2. Válassz részletes funkciót (Boxkesztyű-barát):',
+                '2. Válassz részletes funkciót:',
                 style: TextStyle(
                   color: Colors.white70,
                   fontSize: 14,

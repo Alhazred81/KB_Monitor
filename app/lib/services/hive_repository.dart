@@ -645,6 +645,7 @@ class HiveRepository extends ChangeNotifier {
           'pump_interlocked': _syrupPump.isPumpInterlocked,
           'pump_reason': _syrupPump.emergencyStopReason,
           'pump_status': _syrupPump.status,
+          'pump_enabled': _syrupPump.isEnabled,
           'pump_calib_empty_mm': _syrupTankCalibEmptyMm,
           'pump_calib_full_mm': _syrupTankCalibFullMm,
           'pump_raw_distance_mm': _syrupTankRawDistanceMm,
@@ -819,6 +820,11 @@ class HiveRepository extends ChangeNotifier {
           }
           if (d['pump_status'] is String) {
             _syrupPump.status = d['pump_status'] as String;
+          }
+          if (d['pump_enabled'] is bool) {
+            _syrupPump.isEnabled = d['pump_enabled'] as bool;
+          } else if (d['pump_status'] == 'off') {
+            _syrupPump.isEnabled = false;
           }
           if (d['pump_calib_empty_mm'] is num) {
             _syrupTankCalibEmptyMm = (d['pump_calib_empty_mm'] as num).toDouble();
@@ -3662,12 +3668,40 @@ class HiveRepository extends ChangeNotifier {
     insertEscapeBoardUnderBox(hive, honeyBox);
   }
 
+  /// Ha (és kizárólag ha) méztéri fiók került eltávolításra, és a toronyban
+  /// már egyetlen méztéri (vagy Demaree) fiók sem maradt, az anyarácsnak nincs
+  /// többé szerepe, ezért automatikusan lekerül a kaptárról.
+  bool _removeOrphanQueenExcluderIfNoHoneySupers(
+    HiveData hive, {
+    required bool removedAnyHoneySuper,
+  }) {
+    if (!removedAnyHoneySuper || !hive.hasQueenExcluder) return false;
+    final bool hasRemainingAboveExcluder = hive.boxes.any((b) {
+      if (!b.isFrameBox) return false;
+      final role = hive.resolveBoxRole(b);
+      return role == 'honey' || role == 'demaree' || role == 'wet_cleaning';
+    });
+    if (hasRemainingAboveExcluder) return false;
+
+    final int before = hive.boxes.length;
+    hive.boxes.removeWhere(isQueenExcluderBox);
+    if (hive.boxes.length == before) return false;
+    if (hive.isDemaree) {
+      hive.isDemaree = false;
+    }
+    return true;
+  }
+
   void removeBoxFromHive(HiveData targetHive, BoxElement box) {
     final HiveData hive = _canonicalHive(targetHive);
     if (!identical(hive, targetHive)) {
       _copyHiveMutableState(targetHive, hive);
     }
     if (box.type == 'bottom') return;
+    final bool wasHoneySuper =
+        box.isFrameBox &&
+        (hive.resolveBoxRole(box) == 'honey' ||
+            hive.resolveBoxRole(box) == 'wet_cleaning');
     hive.boxes.removeWhere(
       (b) =>
           identical(b, box) ||
@@ -3680,11 +3714,15 @@ class HiveRepository extends ChangeNotifier {
     _userStateAt[hive.id] = hive.towerUpdatedAt;
     _towerDirtyHives.add(hive.id);
     _stateDirtyHives.add(hive.id);
-    for (int i = 0; i < hive.boxes.length; i++) {
-      hive.boxes[i].positionIndex = i;
-    }
     if (!hive.hasQueenExcluder && hive.isDemaree) {
       hive.isDemaree = false;
+    }
+    final bool autoRemovedExcluder = _removeOrphanQueenExcluderIfNoHoneySupers(
+      hive,
+      removedAnyHoneySuper: wasHoneySuper,
+    );
+    for (int i = 0; i < hive.boxes.length; i++) {
+      hive.boxes[i].positionIndex = i;
     }
     final bool removedPropolis = isPropolisGridBox(box);
     if (removedPropolis &&
@@ -3741,7 +3779,8 @@ class HiveRepository extends ChangeNotifier {
     logHistoryEvent(
       hive.id,
       'torony_csokkentes',
-      'Toronyelem eltávolítva: ${box.name}${box.size.isNotEmpty ? " (${box.size})" : ""}.',
+      'Toronyelem eltávolítva: ${box.name}${box.size.isNotEmpty ? " (${box.size})" : ""}'
+          '${autoRemovedExcluder ? " – az utolsó méztéri fiók levételével az anyarács is automatikusan lekerült." : "."}',
       metadata: box.toJson(),
     );
 
@@ -3777,11 +3816,15 @@ class HiveRepository extends ChangeNotifier {
     }
     removedBoxes.add(escapementBox);
 
+    bool removedAnyHoneySuper = false;
     for (int i = escapementIndex + 1; i < hive.boxes.length; i++) {
       final b = hive.boxes[i];
       if (isRoofBox(b)) {
         remainingBoxes.add(b);
       } else {
+        if (b.isFrameBox && hive.resolveBoxRole(b) == 'honey') {
+          removedAnyHoneySuper = true;
+        }
         removedBoxes.add(b);
       }
     }
@@ -3810,6 +3853,10 @@ class HiveRepository extends ChangeNotifier {
     if (!hive.hasQueenExcluder && hive.isDemaree) {
       hive.isDemaree = false;
     }
+    final bool autoRemovedExcluder = _removeOrphanQueenExcluderIfNoHoneySupers(
+      hive,
+      removedAnyHoneySuper: removedAnyHoneySuper,
+    );
     hive.applyPositionalBoxRoles();
 
     scheduledTasks.removeWhere(
@@ -3840,7 +3887,9 @@ class HiveRepository extends ChangeNotifier {
       'monitor_mac': hive.id,
       'event_type': 'pergetes',
       'description':
-          'Szöktetés kész: $removedSuperCount db méztéri fiók és a méhszöktető elvéve a toronyból. Megmaradt fiókok száma: ${hive.boxes.length}.',
+          'Szöktetés kész: $removedSuperCount db méztéri fiók és a méhszöktető elvéve a toronyból'
+          '${autoRemovedExcluder ? " (az utolsó méztéri fiókkal az anyarács is automatikusan lekerült)" : ""}. '
+          'Megmaradt fiókok száma: ${hive.boxes.length}.',
     });
 
     if (!identical(hive, targetHive)) {
@@ -3849,6 +3898,84 @@ class HiveRepository extends ChangeNotifier {
     saveHivesBoxesLocally(immediate: true);
     notifyListeners();
     return removedSuperCount;
+  }
+
+  bool hasActiveCleaningSuper(HiveData hive) {
+    return hive.boxes.any((b) => isCleaningSuperBox(b) && b.isActive);
+  }
+
+  /// Eltávolítja a kinyalatott / kitakarított méztéri fiók(oka)t a kaptárról,
+  /// száraz raktárba helyezi a kereteit, és ha nem maradt méztéri/Demaree fiók,
+  /// az árva anyarácsot is automatikusan leszedi.
+  int finishCleaningSupers(HiveData targetHive) {
+    final HiveData hive = _canonicalHive(targetHive);
+    if (!identical(hive, targetHive)) {
+      _copyHiveMutableState(targetHive, hive);
+    }
+    if (hive.isQuarantined) {
+      debugPrint('Zárlat: Karantén alatti toronyból tilos fiókot elvenni!');
+      return 0;
+    }
+    final List<BoxElement> removedBoxes =
+        hive.boxes.where(isCleaningSuperBox).toList();
+    if (removedBoxes.isEmpty) return 0;
+
+    hive.boxes.removeWhere(isCleaningSuperBox);
+    hive.towerUpdatedAt = DateTime.now().toUtc();
+    hive.updatedAt = hive.towerUpdatedAt;
+    _userTowerAt[hive.id] = hive.towerUpdatedAt;
+    _userStateAt[hive.id] = hive.updatedAt;
+    _towerDirtyHives.add(hive.id);
+    _stateDirtyHives.add(hive.id);
+
+    final bool autoRemovedExcluder = _removeOrphanQueenExcluderIfNoHoneySupers(
+      hive,
+      removedAnyHoneySuper: true,
+    );
+    hive.applyPositionalBoxRoles();
+
+    scheduledTasks.removeWhere(
+      (t) =>
+          t.hiveId == hive.id &&
+          (t.id.contains('CLEANING_') || t.title.contains('Kinyalatott fiók')),
+    );
+
+    for (final removed in removedBoxes) {
+      if (removed.isFrameBox && removed.code.isNotEmpty) {
+        detachFramesFromBox(
+          hiveId: hive.id,
+          boxCode: removed.code,
+          newStatus: 'raktarban_szaraz',
+        );
+      }
+      if (removed.dbId != null) {
+        _deleteFromSupabase('bodies', 'id=eq.${removed.dbId}');
+      }
+    }
+
+    for (int i = 0; i < hive.boxes.length; i++) {
+      hive.boxes[i].positionIndex = i;
+    }
+
+    _syncHiveTowerToSupabase(hive);
+    _syncHiveStateToSupabase(hive);
+    logHistoryEvent(
+      hive.id,
+      'fiok_kinyalatva',
+      'Kinyalatott méztéri fiók(ok) leszedve (${removedBoxes.length} db) – száraz raktárkész állapotba helyezve.'
+      '${autoRemovedExcluder ? ' Az árva anyarács automatikusan eltávolítva.' : ''}',
+      metadata: {
+        'removed_count': removedBoxes.length,
+        'auto_removed_excluder': autoRemovedExcluder,
+      },
+    );
+
+    if (!identical(hive, targetHive)) {
+      _copyHiveMutableState(hive, targetHive);
+    }
+    saveHivesBoxesLocally(immediate: true);
+    notifyListeners();
+    return removedBoxes.length;
   }
 
   String? getPendingTreatmentReason(HiveData targetHive) {
@@ -4563,6 +4690,11 @@ class HiveRepository extends ChangeNotifier {
     double liters, {
     bool simulateTimeout = false,
   }) async {
+    if (!_syrupPump.isEnabled) {
+      hive.feederStatusMessage = 'A központi sziruptartály ki van kapcsolva!';
+      notifyListeners();
+      return;
+    }
     if (_syrupPump.isPumpInterlocked || _syrupPump.status == 'blinking_red') {
       hive.feederStatus = 'blinking_red';
       hive.feederStatusMessage =
@@ -4647,6 +4779,10 @@ class HiveRepository extends ChangeNotifier {
     _syrupPump.status = 'green';
     _syrupPump.lastOperationStatus =
         'Cél: ${hive.name} | ${liters.toStringAsFixed(1)}L (OK)';
+
+    if (_syrupAutoPairingDiscoveryActive == true) {
+      finalizeSyrupPumpPairing(_syrupPump.id);
+    }
 
     hive.updatedAt = DateTime.now().toUtc();
     _patchToSupabase(
@@ -4752,6 +4888,114 @@ class HiveRepository extends ChangeNotifier {
       'Központi sziruptartály (${_syrupPump.name}) szint frissítve: ${_syrupPump.tankLevelPercent.toStringAsFixed(0)}%.',
     );
     saveHivesBoxesLocally();
+    notifyListeners();
+  }
+
+  List<SyrupPumpData>? _additionalSyrupPumps;
+  bool? _syrupAutoPairingDiscoveryActive;
+
+  List<SyrupPumpData> get allSyrupPumps => <SyrupPumpData>[
+    _syrupPump,
+    ...?_additionalSyrupPumps,
+  ];
+
+  bool get anySyrupPumpEnabled => allSyrupPumps.any((p) => p.isEnabled);
+
+  bool get isSyrupAutoPairingDiscoveryActive =>
+      _syrupAutoPairingDiscoveryActive ?? false;
+
+  /// Bekapcsolja a telephely összes szirupadagolóját az automatikus párosításhoz.
+  /// Miután egy kaptár visszaigazolja (szintemelkedés alapján), hogy melyik adagolóra
+  /// van rákötve, a [finalizeSyrupPumpPairing] automatikusan kikapcsolja a többit.
+  void enableAllSyrupPumpsForAutoPairing() {
+    _syrupAutoPairingDiscoveryActive = true;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    int turnedOnCount = 0;
+
+    for (final pump in allSyrupPumps) {
+      if (!pump.isEnabled) {
+        pump.isEnabled = true;
+        turnedOnCount++;
+      }
+      if (!pump.isPumpInterlocked) {
+        pump.status = 'green';
+        pump.lastOperationStatus = 'Auto-párosítás aktív (kaptár keresése)...';
+      }
+      _patchToSupabase('syrup_pumps', 'id=eq.${pump.id}', {
+        'name': pump.name,
+        'status': pump.status,
+        'updated_at': nowIso,
+      });
+    }
+
+    logHistoryEvent(
+      _syrupPump.id,
+      'szirup_auto_parositas_start',
+      'Automata etetéshez $turnedOnCount db szirupadagoló bekapcsolva (összesen ${allSyrupPumps.length} db aktív). A sikeres párosítás után a nem használtak automatikusan kikapcsolnak.',
+    );
+    saveHivesBoxesLocally(immediate: true);
+    notifyListeners();
+  }
+
+  /// A rákötött szirupadagoló azonosítása után csak a [matchedPumpId] marad bekapcsolva,
+  /// az összes többi telephelyi adagoló automatikusan kikapcsol.
+  void finalizeSyrupPumpPairing(String matchedPumpId) {
+    final bool wasDiscovering = _syrupAutoPairingDiscoveryActive == true;
+    _syrupAutoPairingDiscoveryActive = false;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    int turnedOffCount = 0;
+
+    for (final pump in allSyrupPumps) {
+      if (pump.id == matchedPumpId) {
+        if (!pump.isEnabled) pump.isEnabled = true;
+        continue;
+      }
+      if (wasDiscovering && pump.isEnabled) {
+        pump.isEnabled = false;
+        pump.status = 'off';
+        pump.lastOperationStatus = 'Kikapcsolva (nem ehhez a kaptárhoz kötve)';
+        turnedOffCount++;
+        _patchToSupabase('syrup_pumps', 'id=eq.${pump.id}', {
+          'name': pump.name,
+          'status': 'off',
+          'updated_at': nowIso,
+        });
+      }
+    }
+
+    if (turnedOffCount > 0) {
+      logHistoryEvent(
+        matchedPumpId,
+        'szirup_auto_parositas_kesz',
+        'Párosítás kész ($matchedPumpId): a többi ($turnedOffCount db) szirupadagoló automatikusan kikapcsolva.',
+      );
+      saveHivesBoxesLocally(immediate: true);
+      notifyListeners();
+    }
+  }
+
+  void setSyrupPumpEnabled(bool enabled) {
+    _syrupPump.isEnabled = enabled;
+    if (enabled) {
+      if (_syrupPump.isPumpInterlocked) {
+        _syrupPump.status = 'blinking_red';
+      } else {
+        _syrupPump.status = 'green';
+        _syrupPump.lastOperationStatus = 'Készenlétben (Zöld: OK)';
+      }
+    } else {
+      _syrupPump.status = 'off';
+      _syrupPump.lastOperationStatus = 'Kikapcsolva';
+    }
+    _syncPumpAndDevicesToSupabase();
+    logHistoryEvent(
+      _syrupPump.id,
+      enabled ? 'sziruptartaly_be' : 'sziruptartaly_ki',
+      enabled
+          ? 'Központi sziruptartály (${_syrupPump.name}) bekapcsolva.'
+          : 'Központi sziruptartály (${_syrupPump.name}) kikapcsolva.',
+    );
+    saveHivesBoxesLocally(immediate: true);
     notifyListeners();
   }
 
@@ -5953,9 +6197,18 @@ class HiveRepository extends ChangeNotifier {
       }
     }
 
-    if (res.statusCode >= 200 &&
-        res.statusCode < 300 &&
-        res.body.trim() == '[]') {
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final bool familyFunctionStripped =
+          table == 'monitors' &&
+          data.containsKey('family_function') &&
+          !payload.containsKey('family_function');
+      if (familyFunctionStripped) {
+        debugPrint(
+          '⚠️ FIGYELEM: A Supabase monitors táblából hiányzik a family_function oszlop '
+          '($queryFilter) — a helyi családfunkció (${data['family_function']}) nem lett a szerverre mentve!',
+        );
+      }
+      if (res.body.trim() == '[]') {
       if (table == 'monitors' && queryFilter.startsWith('mac_address=eq.')) {
         final String mac = Uri.decodeComponent(
           queryFilter.substring('mac_address=eq.'.length),
@@ -6022,6 +6275,7 @@ class HiveRepository extends ChangeNotifier {
             ...payload,
           });
         }
+      }
       }
     }
     return res;
@@ -7045,7 +7299,9 @@ class HiveRepository extends ChangeNotifier {
                   }
                   if (pRow['status'] is String &&
                       (pRow['status'] as String).isNotEmpty) {
-                    _syrupPump.status = pRow['status'] as String;
+                    final String pStatus = pRow['status'] as String;
+                    _syrupPump.status = pStatus;
+                    _syrupPump.isEnabled = pStatus != 'off';
                   }
                 } else if (pId == _weatherStation.id &&
                     lat != null &&
@@ -7606,7 +7862,11 @@ class HiveRepository extends ChangeNotifier {
                       row['function'])
                   ?.toString()
                   .trim();
-          final String familyFunction = (preferLocalState && prevHive != null)
+          final bool familyFunctionUnsupported =
+              _unsupportedCols['monitors']?.contains('family_function') == true;
+          final String familyFunction =
+              ((preferLocalState || familyFunctionUnsupported) &&
+                      prevHive != null)
               ? prevHive.familyFunction
               : ((dbFamilyFunction != null && dbFamilyFunction.isNotEmpty)
                     ? dbFamilyFunction
@@ -7615,6 +7875,15 @@ class HiveRepository extends ChangeNotifier {
                                   mac.endsWith('01')
                               ? 'méz'
                               : 'gyujto_mez')));
+          if (prevHive != null &&
+              prevHive.familyFunction != familyFunction) {
+            debugPrint(
+              '⚠️ Családfunkció felülírva a Supabase szinkron által ($mac): '
+              '${prevHive.familyFunction} -> $familyFunction '
+              '(preferLocalState=$preferLocalState, isStateDirty=$isStateDirty, '
+              'localStateAt=$localStateAt, dbUpdatedAt=$dbUpdatedAt)',
+            );
+          }
 
           if (!loadedBoxes.any((b) => isBottomBox(b))) {
             loadedBoxes.insert(
@@ -7661,6 +7930,7 @@ class HiveRepository extends ChangeNotifier {
                 b.name.toLowerCase().contains('etet'),
           );
           final bool isTankHealthy =
+              _syrupPump.isEnabled &&
               !_syrupPump.isPumpInterlocked &&
               _syrupPump.status != 'blinking_red' &&
               _syrupPump.tankLevelPercent > 10.0;

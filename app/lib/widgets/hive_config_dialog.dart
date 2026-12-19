@@ -931,7 +931,10 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     stepFunctionMismatchWarning();
   }
 
-  void _executeAddElementToActiveHive() {
+  void _executeAddElementToActiveHive({
+    bool skipExcluderCheck = false,
+    bool autoAddExcluder = false,
+  }) {
     if (_activeHive == null) return;
 
     final String resolvedType = _isRealBox(_newBoxType)
@@ -950,6 +953,9 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
         break;
       case 'honey':
         boxName = 'Méztér';
+        break;
+      case 'wet_cleaning':
+        boxName = 'Kinyalatandó fiók';
         break;
       case 'feeder':
         boxName = 'Tetőetető';
@@ -976,17 +982,129 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
 
     final bool isEscapement = resolvedType == 'escapement';
     final bool isPropolisGrid = resolvedType == 'propolis_grid';
+    final bool isWetCleaning = resolvedType == 'wet_cleaning';
+    if (isWetCleaning &&
+        !_activeHive!.hasQueenExcluder &&
+        !skipExcluderCheck) {
+      showDialog(
+        context: context,
+        builder: (dialogCtx) => AlertDialog(
+          backgroundColor: const Color(0xFF1E293B),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          title: const Row(
+            children: [
+              Icon(
+                Icons.warning_amber_rounded,
+                color: Colors.amberAccent,
+                size: 26,
+              ),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Hiányzik az anyarács!',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: const Text(
+            'A kaptáron még nincs anyarács rögzítve. '
+            'Kinyalatandó fiók alá anyarács ajánlott, hogy az anya ne petézzen bele éjszaka.\n\n'
+            'Felrakjam az anyarácsot is a fiókkal együtt?',
+            style: TextStyle(color: Colors.white70, fontSize: 13.5),
+          ),
+          actions: [
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 46,
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(dialogCtx),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white70,
+                        side: const BorderSide(color: Colors.white24),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      child: const Text('Mégse'),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: SizedBox(
+                    height: 46,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.cyanAccent,
+                        foregroundColor: const Color(0xFF0F172A),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      onPressed: () {
+                        Navigator.pop(dialogCtx);
+                        _executeAddElementToActiveHive(
+                          skipExcluderCheck: true,
+                          autoAddExcluder: true,
+                        );
+                      },
+                      icon: const Icon(
+                        Icons.grid_4x4,
+                        size: 18,
+                        color: Color(0xFF0F172A),
+                      ),
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'Anyaráccsal felrakom',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    if (isWetCleaning && !_activeHive!.hasQueenExcluder && autoAddExcluder) {
+      final excluderBox = BoxElement(
+        name: 'Anyarács',
+        code:
+            '${_activeHive!.id}_EXCL_${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}',
+        type: 'queen_excluder',
+        size: _newBoxSize,
+        status: 'green',
+        isActive: true,
+        statusUpdatedAt: DateTime.now(),
+      );
+      _repository.addBoxToHive(_activeHive!, excluderBox);
+    }
     final newBox = BoxElement(
       name: boxName,
       code:
           '${_activeHive!.id}_${resolvedType.toUpperCase()}_${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}',
       type: resolvedType,
-      size: _isRealBox(resolvedType)
+      size: (_isRealBox(resolvedType) || isWetCleaning)
           ? _newBoxSize
           : ((isEscapement || isPropolisGrid) ? _newBoxSize : ''),
       status: 'green',
-      isActive: isEscapement || isPropolisGrid,
-      statusUpdatedAt: (isEscapement || isPropolisGrid) ? DateTime.now() : null,
+      isActive: isEscapement || isPropolisGrid || isWetCleaning,
+      statusUpdatedAt: (isEscapement || isPropolisGrid || isWetCleaning)
+          ? DateTime.now()
+          : null,
     );
 
     _repository.addBoxToHive(_activeHive!, newBox);
@@ -1430,7 +1548,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const Text(
-                              'Új elem hozzáadása (Boxkesztyű-barát):',
+                              'Új elem hozzáadása:',
                               style: TextStyle(
                                 color: Colors.amberAccent,
                                 fontSize: 14.5,
@@ -1452,7 +1570,8 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
                                         _addCategory = 'box';
                                         if (!_isRealBox(_newBoxType) &&
                                             _newBoxType != 'queen_excluder' &&
-                                            _newBoxType != 'escapement') {
+                                            _newBoxType != 'escapement' &&
+                                            _newBoxType != 'wet_cleaning') {
                                           _newBoxType = 'box';
                                           _syncDefaultSizeWithHive();
                                         }
@@ -1471,7 +1590,8 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
                                         _addCategory = 'accessory';
                                         if (_isRealBox(_newBoxType) ||
                                             _newBoxType == 'queen_excluder' ||
-                                            _newBoxType == 'escapement') {
+                                            _newBoxType == 'escapement' ||
+                                            _newBoxType == 'wet_cleaning') {
                                           _newBoxType = 'feeder';
                                         }
                                       });
@@ -1544,6 +1664,20 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
                                     ),
                                   ),
                                 ],
+                              ),
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                width: double.infinity,
+                                height: 52,
+                                child: _buildOptionTile(
+                                  label: 'Kinyalatandó fiók (anyaráccsal, 1 éjszaka)',
+                                  icon: Icons.cleaning_services_outlined,
+                                  color: Colors.lightBlueAccent,
+                                  isSelected: _newBoxType == 'wet_cleaning',
+                                  onTap: () => setState(
+                                    () => _newBoxType = 'wet_cleaning',
+                                  ),
+                                ),
                               ),
                             ] else ...[
                               // Szokásos kellékek / tartozékok nagy gombokkal

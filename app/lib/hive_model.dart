@@ -243,6 +243,12 @@ int getBoxRank(BoxElement b) {
   if (t == 'escapement' || n.contains('szöktet') || n.contains('szoktet'))
     return 25; // Alapértelmezetten a fészek felett / méztér alatt
   if (t == 'honey' || n.contains('méz') || n.contains('mez')) return 30;
+  if (t == 'wet_cleaning' ||
+      t == 'cleaning_super' ||
+      n.contains('kinyalat') ||
+      n.contains('kitakarít') ||
+      n.contains('kitakarit'))
+    return 32; // Anyarács felett, egy éjszakás kinyalatásra
   if (t == 'demaree' ||
       n.contains('szaporít') ||
       n.contains('szaporit') ||
@@ -574,6 +580,32 @@ DateTime computeNextMorningEscapementDueDate(
     longitude: longitude,
   );
   return sunrise.add(const Duration(hours: 1));
+}
+
+bool isCleaningSuperBox(BoxElement b) {
+  final t = _normalizeBoxToken(b.type);
+  final n = _normalizeBoxToken(b.name);
+  return t == 'wet_cleaning' ||
+      t == 'cleaning_super' ||
+      n.contains('kinyalat') ||
+      n.contains('kitakarit');
+}
+
+bool isHiveCleaningSuperOverdue(
+  HiveData hive,
+  BoxElement box, {
+  DateTime? now,
+}) {
+  if (!isCleaningSuperBox(box) || !box.isActive || box.statusUpdatedAt == null) {
+    return false;
+  }
+  final DateTime ref = now ?? DateTime.now();
+  final DateTime due = computeNextMorningEscapementDueDate(
+    box.statusUpdatedAt!,
+    latitude: hive.location.latitude,
+    longitude: hive.location.longitude,
+  );
+  return !ref.isBefore(due);
 }
 
 bool isHiveEscapementOverdue(
@@ -1367,6 +1399,9 @@ class HiveData {
   /// - Anyarács felett: 'honey' (Méztéri), KIVÉVE Demaree módban a legfelső
   ///   keretes fiókot, amely 'demaree' (Fészek – Demaree szaporítás).
   String resolveBoxRole(BoxElement box) {
+    if (isCleaningSuperBox(box)) {
+      return 'wet_cleaning';
+    }
     if (!box.isFrameBox) {
       return canonicalizeHiveElementType(box.type, rawName: box.name);
     }
@@ -2087,9 +2122,13 @@ class SyrupPumpData {
   List<String> pairedHiveNames;
   double tankLevelPercent; // Valós idejű szenzoros szintmérés (%)
   double tankCapacityLiters; // Tartály névleges összkapacitása (L)
+  bool? _isEnabled; // Hot-reload biztos ki/be kapcsoló (alapból BE)
+  bool get isEnabled => _isEnabled ?? true;
+  set isEnabled(bool v) => _isEnabled = v;
   String _customStatus;
 
   String get status {
+    if (!isEnabled) return 'off';
     if (isPumpInterlocked || _customStatus == 'blinking_red') {
       return 'blinking_red';
     }
