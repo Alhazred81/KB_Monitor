@@ -112,6 +112,7 @@ void canBusLoop() {
         #if CURRENT_DEVICE_ROLE == ROLE_SERVER
             // SZERVER OLDAL: Telemetria fogadása a vezetékes node-októl
             if (rxMsg.identifier >= CAN_ID_TELEMETRY && rxMsg.identifier < (CAN_ID_TELEMETRY + 100)) {
+                if (rxMsg.data_length_code < 8) continue;
                 uint8_t nodeId = rxMsg.identifier - CAN_ID_TELEMETRY;
                 
                 int16_t rawTemp = (rxMsg.data[0] << 8) | rxMsg.data[1];

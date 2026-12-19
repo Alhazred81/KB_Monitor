@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -140,18 +139,9 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
   }
 
   void _simulateApDiscovery() {
-    setState(() => _isSearchingAp = true);
-    Future.delayed(const Duration(seconds: 2), () {
-      if (mounted && _isSearchingAp && _macController.text.trim().isEmpty) {
-        final rnd = math.Random();
-        String hex() =>
-            rnd.nextInt(256).toRadixString(16).padLeft(2, '0').toUpperCase();
-        setState(() {
-          _macController.text = '24:6F:28:${hex()}:${hex()}:${hex()}';
-          _isSearchingAp = false;
-        });
-      }
-    });
+    // Nem generálunk hamis/véletlen MAC-címet: a mező üres marad,
+    // amíg a felhasználó be nem olvassa vagy be nem írja a valós monitor MAC-címét.
+    _isSearchingAp = false;
   }
 
   @override

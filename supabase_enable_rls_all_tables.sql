@@ -131,7 +131,9 @@ BEGIN
         -- RLS engedélyezése az adott táblán (megszünteti az rls_disabled_in_public hibát)
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl.tablename);
 
-        -- Korábbi automatikus szabályok törlése (idempotens újrafuttathatóság)
+        -- Korábbi automatikus ÉS régi nyitott (allow_all_apiary_access) szabályok törlése (idempotens újrafuttathatóság)
+        EXECUTE format('DROP POLICY IF EXISTS allow_all_apiary_access ON public.%I;', tbl.tablename);
+        EXECUTE format('DROP POLICY IF EXISTS "allow_all_apiary_access" ON public.%I;', tbl.tablename);
         EXECUTE format('DROP POLICY IF EXISTS "apiary_read_policy" ON public.%I;', tbl.tablename);
         EXECUTE format('DROP POLICY IF EXISTS "apiary_insert_policy" ON public.%I;', tbl.tablename);
         EXECUTE format('DROP POLICY IF EXISTS "apiary_update_policy" ON public.%I;', tbl.tablename);

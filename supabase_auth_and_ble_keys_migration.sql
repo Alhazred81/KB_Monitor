@@ -202,7 +202,7 @@ ON public.ble_keyring_meta FOR SELECT
 TO anon, authenticated
 USING (true);
 
--- 6. RPC a SIM7000G Szerver számára
+-- 6. RPC a SIM7000G Szerver számára (szigorú RLS módban anonim hívó nem kaphatja meg a titkos BLE kulcsokat!)
 CREATE OR REPLACE FUNCTION public.get_active_ble_keys(client_ver bigint DEFAULT 0)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -213,6 +213,12 @@ DECLARE
     curr_ver bigint;
     keys_arr jsonb;
 BEGIN
+    -- Szigorú módban (strict_auth_only = true) csak jóváhagyott belépett felhasználó vagy service_role kérheti le
+    IF auth.role() <> 'service_role' AND NOT public.can_read_apiary_data() THEN
+        RAISE EXCEPTION 'Unauthorized: strict_auth_only is enabled'
+            USING ERRCODE = '42501';
+    END IF;
+
     SELECT version INTO curr_ver FROM public.ble_keyring_meta WHERE id = 1;
     curr_ver := COALESCE(curr_ver, 1);
 
@@ -355,6 +361,8 @@ BEGIN
     LOOP
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl.tablename);
 
+        EXECUTE format('DROP POLICY IF EXISTS allow_all_apiary_access ON public.%I;', tbl.tablename);
+        EXECUTE format('DROP POLICY IF EXISTS "allow_all_apiary_access" ON public.%I;', tbl.tablename);
         EXECUTE format('DROP POLICY IF EXISTS "apiary_read_policy" ON public.%I;', tbl.tablename);
         EXECUTE format('DROP POLICY IF EXISTS "apiary_insert_policy" ON public.%I;', tbl.tablename);
         EXECUTE format('DROP POLICY IF EXISTS "apiary_update_policy" ON public.%I;', tbl.tablename);

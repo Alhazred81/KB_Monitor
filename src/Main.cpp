@@ -312,6 +312,7 @@ void loop() {
 #endif
 
 #if CURRENT_DEVICE_ROLE == ROLE_SERVER
+  processEspNowQueue();
   if (!gDelayedWifiStarted && gModem.ready) {
     static unsigned long modemStableTime = 0;
     if (modemStableTime == 0) modemStableTime = millis();

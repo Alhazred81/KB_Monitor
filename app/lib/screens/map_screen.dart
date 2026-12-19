@@ -1130,6 +1130,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     _redFlashController.dispose();
     _gentlePulseController.dispose();
     _locationCompass.dispose();
+    _mapController.dispose();
     _cameraController?.dispose();
     super.dispose();
   }
@@ -1185,12 +1186,15 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
       );
     }
 
-    _syncController(_nfcAnimController, _isNfcScanning);
-    _syncController(
-      _redFlashController,
-      _isDetailSheetOpen || _isCompassRedFlashing || anyBlinkingRedFeeder,
-    );
-    _syncController(_gentlePulseController, anyHivePulses);
+    final bool flashNeeded =
+        _isDetailSheetOpen || _isCompassRedFlashing || anyBlinkingRedFeeder;
+    final bool pulseNeeded = anyHivePulses;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _syncController(_nfcAnimController, _isNfcScanning);
+      _syncController(_redFlashController, flashNeeded);
+      _syncController(_gentlePulseController, pulseNeeded);
+    });
 
     return Scaffold(
       backgroundColor: const Color(0xFF1E293B),

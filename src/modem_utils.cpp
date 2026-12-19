@@ -12,13 +12,17 @@ void modemDrain(unsigned long ms) {
 }
 
 String modemReadUntilFinal(unsigned long timeoutMs, bool stopAtPrompt) {
+  static constexpr size_t MAX_AT_RESP_LEN = 2048;
   String resp = "";
+  resp.reserve(256);
   unsigned long start = millis();
   unsigned long lastByte = millis();
   while(millis() - start < timeoutMs) {
     while(modemSerial.available()) {
       char c = (char)modemSerial.read();
-      resp += c;
+      if (resp.length() < MAX_AT_RESP_LEN) {
+        resp += c;
+      }
       lastByte = millis();
     }
     if(stopAtPrompt && resp.indexOf('>') >= 0) break;

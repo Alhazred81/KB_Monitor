@@ -20,5 +20,6 @@ extern int gRadioNodeCount;
 
 void updateNodeRamCache(const String& mac, float temp, float hum, float vbat, uint32_t reportedKeyVer = 0);
 
-// ESP-NOW inicializáló függvény a szerverhez
+// ESP-NOW inicializáló és főciklus-feldolgozó függvények a szerverhez
 void initServerEspNow();
+void processEspNowQueue();

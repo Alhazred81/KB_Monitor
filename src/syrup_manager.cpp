@@ -119,6 +119,7 @@ bool syrupRequestRefill(const char* monitorId, const char* preferredTankId) {
             entry->sztojUntilTime = now + (SYRUP_SZTOJ_DURATION_SEC * 1000UL);
             entry->state = SYRUP_ORANGE; // Narancs állapot: utántöltésre vár, várakoztatva
             strncpy(entry->errorMessage, "SZTOJ: Várakozás másik kaptár feltöltésére", sizeof(entry->errorMessage) - 1);
+            entry->errorMessage[sizeof(entry->errorMessage) - 1] = '\0';
 
             diagAdd("[SZIRUP ÜTKÖZÉS] " + String(monitorId) + " kért töltést, de " +
                     String(s_entries[i].monitorId) + " éppen töltődik! SZTOJ küldve (5 perc).");
@@ -134,8 +135,10 @@ bool syrupRequestRefill(const char* monitorId, const char* preferredTankId) {
     // 4. HA NINCS ÜTKÖZÉS: Kijelöljük a tartályt (vagy megtartjuk a korábbi párosítást)
     if (preferredTankId && strlen(preferredTankId) > 0) {
         strncpy(entry->tankId, preferredTankId, sizeof(entry->tankId) - 1);
+        entry->tankId[sizeof(entry->tankId) - 1] = '\0';
     } else if (strlen(entry->tankId) == 0) {
         strncpy(entry->tankId, "ABC", sizeof(entry->tankId) - 1);
+        entry->tankId[sizeof(entry->tankId) - 1] = '\0';
     }
 
     // 5. SZIVATTYÚZÁS ÉS SZINTFIGYELÉS INDÍTÁSA
@@ -196,6 +199,7 @@ void syrupStopRefill(const char* monitorId, bool emergencyTimeout, const char* r
         entry->isPumpInterlocked = true; // SZIVATTYÚ TELJESEN LETILTVA!
         const char* err = reason ? reason : "Szintemelkedési timeout: nem emelkedik a szirup";
         strncpy(entry->errorMessage, err, sizeof(entry->errorMessage) - 1);
+        entry->errorMessage[sizeof(entry->errorMessage) - 1] = '\0';
 
         diagAdd("[SZIRUP VÉSZLEÁLLÍTÁS] " + String(monitorId) + " leállítva! Ok: " + String(err) +
                 " -> Szivattyú reteszelve (VILLOGÓ PIROS).");

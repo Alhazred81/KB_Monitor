@@ -53,9 +53,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      if (_auth.isUserManagementEnabled && _auth.isSessionLocked) {
-        HiveRepository.instance.setAppLifecycleActive(true);
-      }
+      HiveRepository.instance.setAppLifecycleActive(true);
       _auth.onAppLifecycleChanged(true);
       if (_auth.isSessionLocked && !_didAutoPromptBio) {
         _triggerAutoBiometricOnce();
@@ -66,6 +64,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       _didAutoPromptBio = false;
+      HiveRepository.instance.setAppLifecycleActive(false);
       _auth.onAppLifecycleChanged(false);
     }
   }
@@ -91,7 +90,8 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     final urlCtrl = TextEditingController(text: repo.supabaseUrl);
     final keyCtrl = TextEditingController(text: repo.supabaseAnonKey);
 
-    await showDialog<void>(
+    try {
+      await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1E293B),
@@ -160,6 +160,10 @@ class _AuthGateScreenState extends State<AuthGateScreen>
         ],
       ),
     );
+    } finally {
+      urlCtrl.dispose();
+      keyCtrl.dispose();
+    }
   }
 
   Future<void> _submitAuthForm() async {

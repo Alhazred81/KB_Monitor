@@ -428,12 +428,16 @@ class NtfyService extends ChangeNotifier {
     try {
       _sockets.remove(channelId)?.sink.close();
     } catch (_) {}
+    final bool wasConnected = _connectedStatus[channelId] == true;
     _connectedStatus[channelId] = false;
-    notifyListeners();
+    if (wasConnected) {
+      notifyListeners();
+    }
 
     if (_reconnectTimers.containsKey(channelId)) return;
     _reconnectTimers[channelId] = Timer(const Duration(seconds: 10), () {
       _reconnectTimers.remove(channelId);
+      if (_disposed) return;
       final currentCfg = _channels.cast<NtfySiteChannel?>().firstWhere(
         (c) => c?.id == channelId && c?.enabled == true,
         orElse: () => null,

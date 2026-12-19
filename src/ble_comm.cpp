@@ -248,6 +248,9 @@ bool ingestMonitorBleKeyChunkJson(const String& ackJson) {
         }
     }
 
+    if (kt == 0 || kt > 8 || kp >= kt || kp >= 8) {
+        return false;
+    }
     stagingPagesMask |= static_cast<uint8_t>(1U << kp);
     uint8_t expectedMask = static_cast<uint8_t>((1U << kt) - 1U);
     if ((stagingPagesMask & expectedMask) == expectedMask) {
@@ -988,8 +991,31 @@ bool isBleConnected() {
 
 void sendBleResponse(const String& json) {
     if (!gDeviceConnected || !pTxCharacteristic) return;
-    pTxCharacteristic->setValue(json.c_str());
-    pTxCharacteristic->notify();
+    size_t chunkSize = 180;
+    if (pServer) {
+        uint16_t mtu = pServer->getPeerMTU(0);
+        if (mtu > 23) {
+            size_t usable = static_cast<size_t>(mtu - 3);
+            if (usable < chunkSize) chunkSize = usable;
+        }
+    }
+    const size_t total = json.length();
+    if (total <= chunkSize) {
+        pTxCharacteristic->setValue(json.c_str());
+        pTxCharacteristic->notify();
+        return;
+    }
+    for (size_t offset = 0; offset < total; offset += chunkSize) {
+        size_t len = (total - offset > chunkSize) ? chunkSize : (total - offset);
+        pTxCharacteristic->setValue(
+            reinterpret_cast<const uint8_t*>(json.c_str() + offset),
+            len
+        );
+        pTxCharacteristic->notify();
+        if (offset + len < total) {
+            delay(10);
+        }
+    }
 }
 
 // ─── Rejtett Mágnes (Hall / Reed) Figyelése ─────────────────

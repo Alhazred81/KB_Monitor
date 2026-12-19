@@ -81,9 +81,26 @@ Future<void> showQueenReplacementFlowDialog({
   bool isShowingIntroductionChoice =
       (liveHive.queenReplacementState == 'choosing_intro_mode');
 
-  // Varázsló állapotok
+  // Varázsló állapotok – ütközésmentes egyedi anyaazonosító generálás
+  final existingQueenIds = <String>{
+    ...repository.queens.map((q) => q.id),
+    ...repository.hives
+        .where((h) => h.queen != null)
+        .map((h) => h.queen!.id),
+  };
   final random = math.Random();
-  String wizardQueenId = 'HU-${DateTime.now().year}-${100 + random.nextInt(900)}';
+  String wizardQueenId = '';
+  for (int attempt = 0; attempt < 20; attempt++) {
+    final cand = 'HU-${DateTime.now().year}-${100 + random.nextInt(900)}';
+    if (!existingQueenIds.contains(cand)) {
+      wizardQueenId = cand;
+      break;
+    }
+  }
+  if (wizardQueenId.isEmpty) {
+    wizardQueenId =
+        'HU-${DateTime.now().year}-${DateTime.now().millisecondsSinceEpoch % 100000}';
+  }
   final TextEditingController idController = TextEditingController(text: wizardQueenId);
   String wizardVintage = '${DateTime.now().year} (Fehér)';
 

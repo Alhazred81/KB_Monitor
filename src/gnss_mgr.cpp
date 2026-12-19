@@ -296,6 +296,7 @@ void preciseSurveyLoop() {
 
   if (gGnss.fix && gGnss.lat != 0.0 && gGnss.lat != gSurvey.finalLat) {
     static double lastAddedLat = 0.0;
+    if (gSurvey.sampleCount == 0) lastAddedLat = 0.0;
     if (gGnss.lat != lastAddedLat) {
       gSurvey.latSum += gGnss.lat;
       gSurvey.lonSum += gGnss.lon;

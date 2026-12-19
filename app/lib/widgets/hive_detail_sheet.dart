@@ -2330,32 +2330,38 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                                   ),
                                                   const SizedBox(width: 8),
                                                   _buildSensorBadge(
-                                                    widget.hive.feedingMode ==
-                                                            'auto_stim'
-                                                        ? Icons.auto_mode
-                                                        : (widget.hive
-                                                                    .feedingMode ==
-                                                                'manual'
-                                                            ? Icons.touch_app
-                                                            : Icons
-                                                                  .power_settings_new),
-                                                    widget.hive.feedingMode ==
-                                                            'auto_stim'
-                                                        ? 'Serkentés (${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L / ${widget.hive.feedingIntervalDays} nap)'
-                                                        : (widget.hive
-                                                                    .feedingMode ==
-                                                                'manual'
-                                                            ? 'Kézi feletetés (max ${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L)'
-                                                            : 'Kikapcsolva'),
-                                                    widget.hive.feedingMode ==
-                                                            'auto_stim'
+                                                    widget.hive.feedingMode == 'smart_sensor'
+                                                        ? Icons.sensors
+                                                        : (widget.hive.feedingMode == 'auto_stim'
+                                                            ? Icons.auto_mode
+                                                            : (widget.hive.feedingMode == 'winter_feed'
+                                                                ? Icons.ac_unit
+                                                                : (widget.hive.feedingMode == 'emergency_feed'
+                                                                    ? Icons.warning_amber_rounded
+                                                                    : (widget.hive.feedingMode == 'manual'
+                                                                        ? Icons.touch_app
+                                                                        : Icons.power_settings_new)))),
+                                                    widget.hive.feedingMode == 'smart_sensor'
+                                                        ? 'Szenzoros serkentés (${widget.hive.feedingPortionLiters.toStringAsFixed(2)}L)'
+                                                        : (widget.hive.feedingMode == 'auto_stim'
+                                                            ? 'Serkentés (${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L / ${widget.hive.feedingIntervalHours} óra)'
+                                                            : (widget.hive.feedingMode == 'winter_feed'
+                                                                ? 'Feletetés (max ${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L)'
+                                                                : (widget.hive.feedingMode == 'emergency_feed'
+                                                                    ? 'Ínségetetés (max ${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L)'
+                                                                    : (widget.hive.feedingMode == 'manual'
+                                                                        ? 'Kézi feletetés (max ${widget.hive.feedingMaxLiters.toStringAsFixed(1)}L)'
+                                                                        : 'Kikapcsolva')))),
+                                                    widget.hive.feedingMode == 'smart_sensor' ||
+                                                            widget.hive.feedingMode == 'auto_stim'
                                                         ? Colors.tealAccent
-                                                        : (widget.hive
-                                                                    .feedingMode ==
-                                                                'manual'
-                                                            ? Colors
-                                                                  .lightBlueAccent
-                                                            : Colors.white60),
+                                                        : (widget.hive.feedingMode == 'winter_feed'
+                                                            ? Colors.lightBlueAccent
+                                                            : (widget.hive.feedingMode == 'emergency_feed'
+                                                                ? Colors.orangeAccent
+                                                                : (widget.hive.feedingMode == 'manual'
+                                                                    ? Colors.lightBlueAccent
+                                                                    : Colors.white60))),
                                                   ),
                                                 ],
                                               ),
@@ -4961,6 +4967,16 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
           'Időzített serkentés: max ${hive.feedingMaxLiters.toStringAsFixed(1)} L (${hive.feedingIntervalHours} óránként)';
       modeColor = Colors.cyanAccent;
       modeIcon = Icons.schedule;
+    } else if (hive.feedingMode == 'winter_feed') {
+      modeLabel =
+          'Őszi feletetés: max ${hive.feedingMaxLiters.toStringAsFixed(1)} L${hive.antiRobbing ? " | Rablásvédelem AKTÍV" : ""}';
+      modeColor = Colors.lightBlueAccent;
+      modeIcon = Icons.ac_unit;
+    } else if (hive.feedingMode == 'emergency_feed') {
+      modeLabel =
+          'Ínségetetés: max ${hive.feedingMaxLiters.toStringAsFixed(1)} L${hive.antiRobbing ? " | Rablásvédelem AKTÍV" : ""}';
+      modeColor = Colors.orangeAccent;
+      modeIcon = Icons.warning_amber_rounded;
     } else if (hive.feedingMode == 'manual') {
       modeLabel =
           'Kézi feletetés: max ${hive.feedingMaxLiters.toStringAsFixed(1)} L szintfigyeléssel';

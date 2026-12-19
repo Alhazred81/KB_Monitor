@@ -691,13 +691,17 @@ bool sendNtfyAlert(const String& message) {
 }
 
 void smsInboxAdd(const String& sender, const String& timestamp, const String& text) {
+  int limit = gSmsInboxLimit;
+  if (limit < 1) limit = 1;
+  if (limit > SMS_INBOX_HARD_MAX) limit = SMS_INBOX_HARD_MAX;
+  if (gSmsInboxHead < 0 || gSmsInboxHead >= limit) gSmsInboxHead = 0;
   gSmsInbox[gSmsInboxHead].sender       = sender;
   gSmsInbox[gSmsInboxHead].timestamp    = timestamp;
   gSmsInbox[gSmsInboxHead].ourTimestamp = bestAvailableTimestamp();
   gSmsInbox[gSmsInboxHead].text         = text;
   gSmsInbox[gSmsInboxHead].receivedAt   = millis();
-  gSmsInboxHead = (gSmsInboxHead + 1) % gSmsInboxLimit;
-  if(gSmsInboxCount < gSmsInboxLimit) gSmsInboxCount++;
+  gSmsInboxHead = (gSmsInboxHead + 1) % limit;
+  if(gSmsInboxCount < limit) gSmsInboxCount++;
   gSmsTotalReceived++;
 }
 

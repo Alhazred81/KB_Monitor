@@ -69,6 +69,9 @@ bool sendTelemetryToSupabase(const char* monitorMac, float temp, float humidity,
     payload += "\"monitor_mac\":\"" + String(monitorMac) + "\",";
     payload += "\"inner_temp\":" + String(temp, 2) + ",";
     payload += "\"humidity\":" + String(humidity, 1) + ",";
+    if (pressure > 0.0f) {
+        payload += "\"pressure\":" + String(pressure, 1) + ",";
+    }
     payload += "\"noise\":" + String(zcr, 1) + ",";
     payload += "\"weight\":" + String(weight, 2);
     payload += "}";
@@ -414,8 +417,10 @@ void supabaseSyncLoop() {
 
     if (!sInitialKeysSynced) {
         sInitialKeysSynced = true;
+        gLastSupabaseSync = millis();
         syncStaticBleKeyFromSupabase();
         syncAuthorizedBleKeysFromSupabase();
+        return;
     }
 
     if (millis() - gLastSupabaseSync < 300000UL) return; 
@@ -436,7 +441,7 @@ void supabaseSyncLoop() {
         if (sendTelemetryToSupabase(node.macAddress.c_str(),
                                     node.tempInt,
                                     node.humidity,
-                                    1013.2f,
+                                    0.0f,
                                     0.0f,
                                     0.0f)) {
             sLastUploadedNodeSeen[i] = node.lastSeen;

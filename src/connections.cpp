@@ -309,8 +309,22 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
     }
 }
 
-void onEspNowReceive(const uint8_t *mac_addr, const uint8_t *incomingData, int len) {
-    if (!mac_addr) return;
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+
+static constexpr size_t ESPNOW_MAX_FRAME_LEN = 250;
+static constexpr UBaseType_t ESPNOW_RX_QUEUE_DEPTH = 12;
+
+struct EspNowRxItem {
+    uint8_t mac[6];
+    uint16_t len;
+    uint8_t data[ESPNOW_MAX_FRAME_LEN];
+};
+
+static QueueHandle_t sEspNowRxQueue = nullptr;
+
+static void handleEspNowPacket(const uint8_t *mac_addr, const uint8_t *incomingData, int len) {
+    if (!mac_addr || !incomingData || len <= 0) return;
 
     char macStr[18];
     snprintf(macStr, sizeof(macStr), "%02X:%02X:%02X:%02X:%02X:%02X",
@@ -382,8 +396,38 @@ void onEspNowReceive(const uint8_t *mac_addr, const uint8_t *incomingData, int l
     sendEspNowAck(mac_addr, rssi);
 }
 
+// A Wi-Fi RX callbackben kizárólag másolás és nem-blokkoló queue-ba helyezés történik!
+// Minden JSON, LittleFS, BLE scan, Ntfy és ACK művelet a fő loop()-ban (processEspNowQueue) fut.
+void onEspNowReceive(const uint8_t *mac_addr, const uint8_t *incomingData, int len) {
+    if (!mac_addr || !incomingData || len <= 0 || len > static_cast<int>(ESPNOW_MAX_FRAME_LEN)) {
+        return;
+    }
+    if (!sEspNowRxQueue) return;
+
+    EspNowRxItem item;
+    memcpy(item.mac, mac_addr, 6);
+    item.len = static_cast<uint16_t>(len);
+    memcpy(item.data, incomingData, static_cast<size_t>(len));
+    xQueueSend(sEspNowRxQueue, &item, 0);
+}
+
+void processEspNowQueue() {
+    if (!sEspNowRxQueue) return;
+    EspNowRxItem item;
+    while (xQueueReceive(sEspNowRxQueue, &item, 0) == pdTRUE) {
+        handleEspNowPacket(item.mac, item.data, static_cast<int>(item.len));
+    }
+}
+
 void initServerEspNow() {
     Serial.printf("[WIFI/ESP-NOW] Indítás a szinkronizált %d. csatornán...\n", gApChannel);
+
+    if (!sEspNowRxQueue) {
+        sEspNowRxQueue = xQueueCreate(ESPNOW_RX_QUEUE_DEPTH, sizeof(EspNowRxItem));
+        if (!sEspNowRxQueue) {
+            Serial.println("ESP-NOW RX queue létrehozási HIBA!");
+        }
+    }
 
     esp_wifi_set_channel(gApChannel, WIFI_SECOND_CHAN_NONE);
 

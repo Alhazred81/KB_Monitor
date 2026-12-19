@@ -552,6 +552,9 @@ class HiveRepository extends ChangeNotifier {
           'feeding_interval_days': hive.feedingIntervalDays,
           'feeding_stop_sunset_min': hive.feedingStopBeforeSunsetMinutes,
           'feeding_portion_liters': hive.feedingPortionLiters,
+          'feeding_from_date': hive.feedingFromDate?.toIso8601String(),
+          'feeding_until_date': hive.feedingUntilDate?.toIso8601String(),
+          'anti_robbing': hive.antiRobbing,
           'feeder_level_percent': hive.feederLevelPercent,
           'feeder_calib_empty_mm': hive.feederCalibEmptyMm,
           'feeder_calib_full_mm': hive.feederCalibFullMm,
@@ -992,6 +995,19 @@ class HiveRepository extends ChangeNotifier {
               if (entry['feeding_portion_liters'] is num) {
                 hive.feedingPortionLiters =
                     (entry['feeding_portion_liters'] as num).toDouble();
+              }
+              if (entry.containsKey('feeding_from_date')) {
+                hive.feedingFromDate = entry['feeding_from_date'] != null
+                    ? DateTime.tryParse(entry['feeding_from_date'].toString())
+                    : null;
+              }
+              if (entry.containsKey('feeding_until_date')) {
+                hive.feedingUntilDate = entry['feeding_until_date'] != null
+                    ? DateTime.tryParse(entry['feeding_until_date'].toString())
+                    : null;
+              }
+              if (entry['anti_robbing'] is bool) {
+                hive.antiRobbing = entry['anti_robbing'] as bool;
               }
               if (entry['feeder_level_percent'] is num) {
                 hive.feederLevelPercent = (entry['feeder_level_percent'] as num)
@@ -1930,6 +1946,9 @@ class HiveRepository extends ChangeNotifier {
     'feeding_interval_days': hive.feedingIntervalDays,
     'feeding_stop_sunset_min': hive.feedingStopBeforeSunsetMinutes,
     'feeding_portion_liters': hive.feedingPortionLiters,
+    'feeding_from_date': hive.feedingFromDate?.toUtc().toIso8601String(),
+    'feeding_until_date': hive.feedingUntilDate?.toUtc().toIso8601String(),
+    'anti_robbing': hive.antiRobbing,
     'feeder_level_percent': hive.feederLevelPercent,
     'feeder_calib_empty_mm': hive.feederCalibEmptyMm,
     'feeder_calib_full_mm': hive.feederCalibFullMm,
@@ -1974,14 +1993,48 @@ class HiveRepository extends ChangeNotifier {
     'updated_at': box.updatedAt.toUtc().toIso8601String(),
   };
 
-  void _syncQueenToSupabase(QueenData queen) {
+  List<Map<String, dynamic>>? _failedSyncOpsList;
+  List<Map<String, dynamic>> get failedSyncOps =>
+      _failedSyncOpsList ??= <Map<String, dynamic>>[];
+  int get failedSyncCount => _failedSyncOpsList?.length ?? 0;
+
+  void _recordFailedSyncOp({
+    required String method,
+    required String table,
+    String? queryFilter,
+    required int statusCode,
+    required String responseBody,
+  }) {
+    final list = failedSyncOps;
+    list.insert(0, {
+      'method': method,
+      'table': table,
+      if (queryFilter != null && queryFilter.isNotEmpty)
+        'queryFilter': queryFilter,
+      'statusCode': statusCode,
+      'error': responseBody.length > 240
+          ? responseBody.substring(0, 240)
+          : responseBody,
+      'at': DateTime.now().toIso8601String(),
+    });
+    if (list.length > 50) {
+      list.removeRange(50, list.length);
+    }
+  }
+
+  void clearFailedSyncOps() {
+    failedSyncOps.clear();
+    notifyListeners();
+  }
+
+  Future<void> _syncQueenToSupabase(QueenData queen) async {
     final idx = _queens.indexWhere((q) => q.id == queen.id);
     if (idx >= 0) {
       _queens[idx] = queen;
     } else {
       _queens.add(queen);
     }
-    _patchToSupabase('queens', 'queen_number=eq.${queen.id}', {
+    await _patchToSupabase('queens', 'queen_number=eq.${queen.id}', {
       'origin': queen.origin,
       'vintage': queen.vintage,
       'birth_year':
@@ -4052,6 +4105,9 @@ class HiveRepository extends ChangeNotifier {
     to.feedingIntervalDays = from.feedingIntervalDays;
     to.feedingStopBeforeSunsetMinutes = from.feedingStopBeforeSunsetMinutes;
     to.feedingPortionLiters = from.feedingPortionLiters;
+    to.feedingFromDate = from.feedingFromDate;
+    to.feedingUntilDate = from.feedingUntilDate;
+    to.antiRobbing = from.antiRobbing;
     to.feederLevelPercent = from.feederLevelPercent;
     to.feederCalibEmptyMm = from.feederCalibEmptyMm;
     to.feederCalibFullMm = from.feederCalibFullMm;
@@ -4490,6 +4546,9 @@ class HiveRepository extends ChangeNotifier {
         'feeding_interval_hours': hive.feedingIntervalHours,
         'feeding_stop_sunset_min': hive.feedingStopBeforeSunsetMinutes,
         'feeding_portion_liters': hive.feedingPortionLiters,
+        'feeding_from_date': hive.feedingFromDate?.toUtc().toIso8601String(),
+        'feeding_until_date': hive.feedingUntilDate?.toUtc().toIso8601String(),
+        'anti_robbing': hive.antiRobbing,
         'feeder_level_percent': hive.feederLevelPercent,
         'feeder_calib_empty_mm': hive.feederCalibEmptyMm,
         'feeder_calib_full_mm': hive.feederCalibFullMm,
@@ -5801,7 +5860,10 @@ class HiveRepository extends ChangeNotifier {
   ) async {
     final payload = _filterKnownSupportedColumns(table, data);
     if (payload.isEmpty) {
-      return http.Response('[]', 200);
+      return http.Response(
+        '{"error":"no_supported_columns","table":"$table"}',
+        422,
+      );
     }
     var res = await _httpClient
         .post(
@@ -5818,7 +5880,10 @@ class HiveRepository extends ChangeNotifier {
       _unsupportedCols.putIfAbsent(table, () => <String>{}).add(missingCol);
       payload.remove(missingCol);
       if (payload.isEmpty) {
-        return http.Response('[]', 200);
+        return http.Response(
+          '{"error":"no_supported_columns","table":"$table"}',
+          422,
+        );
       }
       res = await _httpClient
           .post(
@@ -5840,7 +5905,10 @@ class HiveRepository extends ChangeNotifier {
   ) async {
     final payload = _filterKnownSupportedColumns(table, data);
     if (payload.isEmpty) {
-      return http.Response('[]', 200);
+      return http.Response(
+        '{"error":"no_supported_columns","table":"$table"}',
+        422,
+      );
     }
     var res = await _httpClient
         .patch(
@@ -6033,7 +6101,14 @@ class HiveRepository extends ChangeNotifier {
               statusCode == 409 ||
               statusCode == 422) {
             debugPrint(
-              'Offline queue elem eldobva végleges szerverválasz miatt ($method $table, HTTP $statusCode): $respBody',
+              'Offline queue elem elutasítva végleges szerverválasz miatt ($method $table, HTTP $statusCode): $respBody',
+            );
+            _recordFailedSyncOp(
+              method: method,
+              table: table,
+              queryFilter: queryFilter,
+              statusCode: statusCode,
+              responseBody: respBody,
             );
             markDone();
           } else if (statusCode == 401 ||
@@ -6512,19 +6587,29 @@ class HiveRepository extends ChangeNotifier {
           notifyListeners();
           return null;
         }
+        _recordFailedSyncOp(
+          method: 'POST',
+          table: table,
+          statusCode: res.statusCode,
+          responseBody: res.body,
+        );
         await _dequeueWriteAheadOp(opId);
-        if (localHistoryEntry != null) notifyListeners();
+        notifyListeners();
         return null;
       }
       await _dequeueWriteAheadOp(opId);
       _clearConnectionError();
       Map<String, dynamic>? insertedRow;
       if (res.body.isNotEmpty) {
-        final decoded = jsonDecode(res.body);
-        if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
-          insertedRow = Map<String, dynamic>.from(decoded.first as Map);
-        } else if (decoded is Map) {
-          insertedRow = Map<String, dynamic>.from(decoded);
+        try {
+          final decoded = jsonDecode(res.body);
+          if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+            insertedRow = Map<String, dynamic>.from(decoded.first as Map);
+          } else if (decoded is Map) {
+            insertedRow = Map<String, dynamic>.from(decoded);
+          }
+        } catch (decodeErr) {
+          debugPrint('Supabase POST JSON dekódolási hiba ($table): $decodeErr');
         }
       }
       if (localHistoryEntry != null && insertedRow != null) {
@@ -6586,7 +6671,15 @@ class HiveRepository extends ChangeNotifier {
           notifyListeners();
           return;
         }
+        _recordFailedSyncOp(
+          method: 'PATCH',
+          table: table,
+          queryFilter: queryFilter,
+          statusCode: res.statusCode,
+          responseBody: res.body,
+        );
         await _dequeueWriteAheadOp(opId);
+        notifyListeners();
         return;
       }
       await _dequeueWriteAheadOp(opId);
@@ -6673,7 +6766,15 @@ class HiveRepository extends ChangeNotifier {
           notifyListeners();
           return;
         }
+        _recordFailedSyncOp(
+          method: 'DELETE',
+          table: table,
+          queryFilter: queryFilter,
+          statusCode: res.statusCode,
+          responseBody: res.body,
+        );
         await _dequeueWriteAheadOp(opId);
+        notifyListeners();
         return;
       }
       await _dequeueWriteAheadOp(opId);
@@ -7223,6 +7324,23 @@ class HiveRepository extends ChangeNotifier {
           final double feedingPortionLiters = preferLocalState
               ? prevHiveEarly.feedingPortionLiters
               : ((row['feeding_portion_liters'] as num?)?.toDouble() ?? 0.2);
+          final DateTime? feedingFromDate = preferLocalState
+              ? prevHiveEarly.feedingFromDate
+              : (row['feeding_from_date'] != null
+                  ? DateTime.tryParse(row['feeding_from_date'].toString())
+                      ?.toLocal()
+                  : prevHiveEarly?.feedingFromDate);
+          final DateTime? feedingUntilDate = preferLocalState
+              ? prevHiveEarly.feedingUntilDate
+              : (row['feeding_until_date'] != null
+                  ? DateTime.tryParse(row['feeding_until_date'].toString())
+                      ?.toLocal()
+                  : prevHiveEarly?.feedingUntilDate);
+          final bool antiRobbing = preferLocalState
+              ? prevHiveEarly.antiRobbing
+              : ((row['anti_robbing'] as bool?) ??
+                  prevHiveEarly?.antiRobbing ??
+                  true);
           final double feederLevelPercent = preferLocalState
               ? prevHiveEarly.feederLevelPercent
               : ((row['feeder_level_percent'] as num?)?.toDouble() ?? 45.0);
@@ -8004,6 +8122,9 @@ class HiveRepository extends ChangeNotifier {
             prevHive.feedingIntervalDays = feedingIntervalDays;
             prevHive.feedingStopBeforeSunsetMinutes = feedingStopSunsetMin;
             prevHive.feedingPortionLiters = feedingPortionLiters;
+            prevHive.feedingFromDate = feedingFromDate;
+            prevHive.feedingUntilDate = feedingUntilDate;
+            prevHive.antiRobbing = antiRobbing;
             prevHive.feederLevelPercent = effectiveFeederLevel;
             prevHive.feederCalibEmptyMm = feederCalibEmptyMm;
             prevHive.feederCalibFullMm = feederCalibFullMm;
@@ -8083,6 +8204,9 @@ class HiveRepository extends ChangeNotifier {
                 evaluation: mergedEvaluation,
               )
                 ..isDemaree = resolvedIsDemaree
+                ..feedingFromDate = feedingFromDate
+                ..feedingUntilDate = feedingUntilDate
+                ..antiRobbing = antiRobbing
                 ..applyPositionalBoxRoles(),
             );
           }
@@ -8123,7 +8247,7 @@ class HiveRepository extends ChangeNotifier {
           ..addAll(syncedHives);
         _hasCompletedInitialSupabaseSync = true;
         for (final h in _hives) {
-          _reconcileInactivePollenFunction(h, markDirty: true);
+          _reconcileInactivePollenFunction(h, markDirty: false);
         }
         _separateOverlappingHives(syncDb: false);
         _ensureSyrupPumpNearHives(syncDb: false);
@@ -8134,7 +8258,7 @@ class HiveRepository extends ChangeNotifier {
         for (final h in List<HiveData>.from(_hives)) {
           if (_stateDirtyHives.contains(h.id)) {
             if (h.queen != null && h.queen!.id.isNotEmpty) {
-              _syncQueenToSupabase(h.queen!);
+              pendingHivePushes.add(_syncQueenToSupabase(h.queen!));
             }
             pendingHivePushes.add(_syncHiveStateToSupabase(h));
           }
@@ -8150,9 +8274,13 @@ class HiveRepository extends ChangeNotifier {
       }
 
       _syncStatusText = _isOnline
-          ? 'Sikeres Supabase szinkron! (${_hives.length} kaptár betöltve)'
+          ? (failedSyncCount > 0
+              ? 'Szinkron kész (${_hives.length} kaptár, $failedSyncCount elutasított művelet)'
+              : 'Sikeres Supabase szinkron! (${_hives.length} kaptár betöltve)')
           : '$connectionErrorTitle (${_offlineQueue.length} helyi művelet vár szinkronra)';
-      await saveHivesBoxesLocally(immediate: true);
+      if (monitorsRes.statusCode == 200) {
+        await saveHivesBoxesLocally(immediate: true);
+      }
     } catch (e) {
       _recordExceptionConnectionError(e);
       _syncStatusText =
