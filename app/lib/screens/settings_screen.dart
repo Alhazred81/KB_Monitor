@@ -62,6 +62,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _isMainScreenExpanded = false;
   bool _isOtaExpanded = false;
   bool _isSupabaseConfigExpanded = false;
+  bool? _isTestModeExpanded;
+  bool? _isSendingP5Test;
+  bool? _isRunningTestSync;
+  String? _selectedTestHiveId;
+
+  bool get _testModeExpanded => _isTestModeExpanded ?? false;
+  bool get _sendingP5Test => _isSendingP5Test ?? false;
+  bool get _runningTestSync => _isRunningTestSync ?? false;
 
   // OTA / Firmware állapotok
   late bool _apEnabled;
@@ -129,6 +137,191 @@ class _SettingsScreenState extends State<SettingsScreen> {
               : 'Nem sikerült elküldeni a tesztüzenetet ($targetLabel). Ellenőrizd a csatorna beállításokat.',
         ),
         backgroundColor: ok ? Colors.teal.shade700 : Colors.red.shade800,
+      ),
+    );
+  }
+
+  Future<void> _sendNtfyP5TheftTestMessage() async {
+    if (_sendingP5Test) return;
+    setState(() => _isSendingP5Test = true);
+
+    final ntfy = NtfyService.instance;
+    if (ntfy.channels.isEmpty) {
+      await ntfy.init();
+    }
+    final NtfySiteChannel? activeChannel = ntfy.channels
+        .cast<NtfySiteChannel?>()
+        .firstWhere((c) => c != null && c.enabled, orElse: () => null);
+
+    final hives = widget.repository.hives;
+    final targetHive = hives.isNotEmpty
+        ? hives.firstWhere(
+            (h) => h.id == _selectedTestHiveId,
+            orElse: () => hives.first,
+          )
+        : null;
+    final String macLabel = targetHive?.id ?? 'AA:BB:CC:DD:EE:01';
+
+    final now = DateTime.now();
+    final timeStr =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+
+    final bool ok = await ntfy.publishNotification(
+      title: 'TESZT KAPTAR RIASZTAS!',
+      message:
+          'TESZT lopasriasztas ($macLabel): szimulalt kaptarmozgas ($timeStr)',
+      priority: 5,
+      tags: 'rotating_light,warning,test_tube',
+      targetChannel: activeChannel,
+    );
+
+    if (!mounted) return;
+    setState(() => _isSendingP5Test = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'P5 vészteszt elküldve ($macLabel).'
+              : 'Nem sikerült elküldeni a P5 vésztesztet.',
+        ),
+        backgroundColor: ok ? Colors.red.shade700 : Colors.red.shade900,
+      ),
+    );
+  }
+
+  void _simulateLocalTheftAlarm() {
+    final hives = widget.repository.hives;
+    if (hives.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nincs kaptár a teszteléshez.')),
+      );
+      return;
+    }
+    final hive = hives.firstWhere(
+      (h) => h.id == _selectedTestHiveId,
+      orElse: () => hives.first,
+    );
+    hive.status = 'flashing_red';
+    widget.repository.updateHive(
+      hive,
+      historyEventType: 'lopas_riasztas_teszt',
+      historyDescription:
+          'TESZT lopásriasztás: a kaptár pirosan villog a térképen.',
+      skipRelapseCheck: true,
+    );
+    widget.repository.triggerEmergencyAlert(
+      id: 'TEST_THEFT_${DateTime.now().millisecondsSinceEpoch}',
+      category: 'ntfy_critical',
+      hiveId: hive.id,
+      title: 'TESZT: Lopásriasztás (P5)',
+      message:
+          'Érintett kaptár: ${hive.name} (${hive.id})\n\n'
+          'A térképen a kaptár most pirosan villog. '
+          'A teszt végén a "Tesztriasztás visszaállítása" gombbal állíthatod vissza.',
+      isTest: true,
+    );
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Teszt riasztás elindítva: ${hive.name} pirosan villog a térképen.',
+        ),
+        backgroundColor: Colors.red.shade800,
+      ),
+    );
+  }
+
+  void _simulateDeviceTheftAlarms() {
+    for (final p in widget.repository.allSyrupPumps) {
+      p.isTheftAlarm = true;
+      p.status = 'blinking_red';
+    }
+    widget.repository.waterer.isTheftAlarm = true;
+    widget.repository.waterer.status = 'blinking_red';
+    widget.repository.weatherStation.isTheftAlarm = true;
+    widget.repository.weatherStation.status = 'flashing_red';
+    widget.repository.triggerEmergencyAlert(
+      id: 'TEST_DEVICE_THEFT_${DateTime.now().millisecondsSinceEpoch}',
+      category: 'ntfy_critical',
+      title: 'TESZT: Eszköz lopás-/rongálásriasztás (P5)',
+      message:
+          'Szirupadagoló, itató és időjárás-állomás pirosan villog a térképen. '
+          'A teszt végén a "Tesztriasztás törlése / visszaállítás" gombbal állíthatod vissza.',
+      isTest: true,
+    );
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text(
+          'Teszt riasztás elindítva: adagoló, itató és időjárás-állomás pirosan villog.',
+        ),
+        backgroundColor: Colors.red.shade800,
+      ),
+    );
+  }
+
+  void _clearTestAlarms() {
+    int resetCount = 0;
+    for (final h in widget.repository.hives) {
+      if (!h.isQuarantined && h.status == 'flashing_red') {
+        h.status = 'green';
+        widget.repository.updateHive(
+          h,
+          historyEventType: 'lopas_riasztas_visszaallitva',
+          historyDescription: 'Teszt / lopásriasztás visszaállítva (Zöld).',
+          skipRelapseCheck: true,
+        );
+        resetCount++;
+      }
+    }
+    int deviceResetCount = 0;
+    for (final p in widget.repository.allSyrupPumps) {
+      if (p.isTheftAlarm || p.status == 'blinking_red') {
+        p.isTheftAlarm = false;
+        if (!p.isPumpInterlocked) p.status = 'green';
+        deviceResetCount++;
+      }
+    }
+    if (widget.repository.waterer.isTheftAlarm) {
+      widget.repository.waterer.isTheftAlarm = false;
+      if (!widget.repository.waterer.isInterlocked) {
+        widget.repository.waterer.status = 'green';
+      }
+      deviceResetCount++;
+    }
+    if (widget.repository.weatherStation.isTheftAlarm ||
+        widget.repository.weatherStation.status == 'flashing_red') {
+      widget.repository.weatherStation.isTheftAlarm = false;
+      widget.repository.weatherStation.status = 'green';
+      deviceResetCount++;
+    }
+    final alerts = List.of(widget.repository.pendingAppAlerts);
+    for (final a in alerts) {
+      widget.repository.acknowledgeAlert(a.id);
+    }
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Riasztások törölve ($resetCount kaptár, $deviceResetCount eszköz visszaállítva).',
+        ),
+        backgroundColor: Colors.teal.shade700,
+      ),
+    );
+  }
+
+  Future<void> _runTestSync() async {
+    if (_runningTestSync) return;
+    setState(() => _isRunningTestSync = true);
+    await widget.repository.syncWithSupabase();
+    if (!mounted) return;
+    setState(() => _isRunningTestSync = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Szinkron kész: ${widget.repository.syncStatusText} '
+          '(függő: ${widget.repository.offlineQueueLength})',
+        ),
+        backgroundColor: Colors.blueGrey.shade800,
       ),
     );
   }
@@ -457,6 +650,227 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                // --- TESZTÜZEM (RIASZTÁSOK, KOMMUNIKÁCIÓ, SZINKRON) ---
+                ListenableBuilder(
+                  listenable: widget.repository,
+                  builder: (context, _) {
+                    final hives = widget.repository.hives;
+                    final String? effectiveHiveId = hives.any(
+                      (h) => h.id == _selectedTestHiveId,
+                    )
+                        ? _selectedTestHiveId
+                        : (hives.isNotEmpty ? hives.first.id : null);
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF141428),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: _testModeExpanded
+                              ? Colors.redAccent
+                              : Colors.redAccent.withAlpha(110),
+                          width: _testModeExpanded ? 1.8 : 1.2,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildCollapsibleHeader(
+                            title: 'Tesztüzem',
+                            subtitle:
+                                'Riasztások, P5 lopásvédelem, ntfy & szinkron tesztelése',
+                            icon: Icons.science_outlined,
+                            accentColor: Colors.redAccent,
+                            isExpanded: _testModeExpanded,
+                            onToggle: () => setState(
+                              () => _isTestModeExpanded = !_testModeExpanded,
+                            ),
+                          ),
+                          if (_testModeExpanded) ...[
+                            const SizedBox(height: 10),
+                            Text(
+                              'Szinkron: ${widget.repository.syncStatusText} • '
+                              'Függő elemek: ${widget.repository.offlineQueueLength}',
+                              style: const TextStyle(
+                                color: Colors.white60,
+                                fontSize: 12,
+                              ),
+                            ),
+                            if (hives.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              DropdownButtonFormField<String>(
+                                value: effectiveHiveId,
+                                dropdownColor: const Color(0xFF1E293B),
+                                style: const TextStyle(color: Colors.white),
+                                decoration: InputDecoration(
+                                  labelText: 'Tesztelt kaptár',
+                                  labelStyle: const TextStyle(
+                                    color: Colors.white70,
+                                  ),
+                                  filled: true,
+                                  fillColor: const Color(0xFF0F172A),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    borderSide: const BorderSide(
+                                      color: Colors.white24,
+                                    ),
+                                  ),
+                                ),
+                                items: hives
+                                    .map(
+                                      (h) => DropdownMenuItem<String>(
+                                        value: h.id,
+                                        child: Text(
+                                          '${h.name} (${h.id})',
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (v) => setState(
+                                  () => _selectedTestHiveId = v,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 12),
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.redAccent,
+                                foregroundColor: Colors.white,
+                                minimumSize: const Size(double.infinity, 46),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed: _simulateLocalTheftAlarm,
+                              icon: const Icon(
+                                Icons.warning_amber_rounded,
+                                size: 20,
+                              ),
+                              label: const Text(
+                                'Lopásriasztás szimulálása (P5 + villogás)',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.redAccent,
+                                side: const BorderSide(color: Colors.redAccent),
+                                minimumSize: const Size(double.infinity, 44),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed: _simulateDeviceTheftAlarms,
+                              icon: const Icon(Icons.sensors_off, size: 19),
+                              label: const Text(
+                                'Eszközök teszt: adagoló, itató, időjárás',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.greenAccent,
+                                side: const BorderSide(
+                                  color: Colors.greenAccent,
+                                ),
+                                minimumSize: const Size(double.infinity, 44),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed: _clearTestAlarms,
+                              icon: const Icon(
+                                Icons.check_circle_outline,
+                                size: 19,
+                              ),
+                              label: const Text(
+                                'Tesztriasztás törlése / visszaállítás',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            const Divider(color: Colors.white12, height: 1),
+                            const SizedBox(height: 12),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.tealAccent,
+                                side: const BorderSide(
+                                  color: Colors.tealAccent,
+                                ),
+                                minimumSize: const Size(double.infinity, 44),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed: _isSendingNtfyTest
+                                  ? null
+                                  : _sendNtfyTestMessage,
+                              icon: const Icon(Icons.notifications, size: 18),
+                              label: const Text(
+                                'Kommunikáció teszt: ntfy P4',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.orangeAccent,
+                                side: const BorderSide(
+                                  color: Colors.orangeAccent,
+                                ),
+                                minimumSize: const Size(double.infinity, 44),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed: _sendingP5Test
+                                  ? null
+                                  : _sendNtfyP5TheftTestMessage,
+                              icon: const Icon(Icons.crisis_alert, size: 18),
+                              label: Text(
+                                _sendingP5Test
+                                    ? 'P5 vészteszt küldése...'
+                                    : 'Kommunikáció teszt: ntfy P5 lopás',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.lightBlueAccent,
+                                side: const BorderSide(
+                                  color: Colors.lightBlueAccent,
+                                ),
+                                minimumSize: const Size(double.infinity, 44),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed:
+                                  _runningTestSync ? null : _runTestSync,
+                              icon: const Icon(Icons.sync, size: 18),
+                              label: Text(
+                                _runningTestSync
+                                    ? 'Szinkronizálás...'
+                                    : 'Supabase szinkron teszt',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+
                 // --- PUSH ÜZENETEK (NTFY TELEPHELYI CSATORNÁK POPUP + TESZT) ---
                 ListenableBuilder(
                   listenable: NtfyService.instance,

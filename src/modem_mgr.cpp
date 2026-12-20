@@ -452,7 +452,7 @@ void hangUp() {
 void monitorCall() {
   if(!gModem.callActive) return;
 
-  String line = "";
+  static String line = "";
   while(modemSerial.available()) {
     char c = modemSerial.read();
     if(c == '\n') {
@@ -460,7 +460,7 @@ void monitorCall() {
       if(line.length() > 0) {
         if(line == "RING") {
           gModem.ringCount++;
-          if(gModem.ringCount >= 3) { hangUp(); return; }
+          if(gModem.ringCount >= 3) { line = ""; hangUp(); return; }
         }
         else if(line.startsWith("NO CARRIER") || line.startsWith("BUSY") ||
                 line.startsWith("NO ANSWER")  || line.startsWith("ERROR")) {

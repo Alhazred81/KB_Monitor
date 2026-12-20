@@ -7,6 +7,7 @@
 #include "ble_comm.h"
 #include "stolen_beacon.h"
 #include "sensors.h"
+#include "sensor_ring_buffer.h"
 #include "spectrum_analysis.h"
 #include "ultrasonic_feeder.h"
 #include <ArduinoJson.h>
@@ -92,20 +93,55 @@ bool isStolenAirtagModeActive() {
 
 static uint16_t readMonitorBatteryMv() {
 #ifdef PIN_BAT_ADC
+    // Terepre optimalizált, tüskeszűrt (trimmed mean) akkufeszültség-mérés:
+    // • Bemelegítő (eldobott) olvasások a nagyimpedanciás osztó S&H kondijának beállásához
+    // • 32 gyári eFuse kalibrált mV mérés ~64 ms alatt (bőven belefér a 10–15 mp hallgatózásba)
+    // • Sorba rendezés + alsó/felső 6 szélsőérték eldobása (RF tüske / kontakthiba szűrés)
+    // • Középső 20 minta átlaga × 2 (1:2 osztó) + plauzibilitás-védelem RTC visszaeséssel
     pinMode(PIN_BAT_ADC, INPUT);
-    uint32_t sum = 0;
-    for (int i = 0; i < 8; i++) {
-        sum += analogRead(PIN_BAT_ADC);
-        delayMicroseconds(60);
+    analogSetPinAttenuation(PIN_BAT_ADC, ADC_11db);
+
+    for (int i = 0; i < 4; i++) {
+        (void)analogReadMilliVolts(PIN_BAT_ADC);
+        delay(2);
     }
-    uint32_t avgRaw = sum / 8;
-    // Tipikus 1:2 feszültségosztó 3.3V ADC-vel (~2 * 3300 mV / 4095)
-    uint32_t mv = (avgRaw * 6600UL) / 4095UL;
-    if (mv >= 2800UL && mv <= 4450UL) {
+
+    constexpr int kSamples = 32;
+    constexpr int kTrim = 6;
+    uint32_t samples[kSamples];
+    for (int i = 0; i < kSamples; i++) {
+        samples[i] = analogReadMilliVolts(PIN_BAT_ADC);
+        delay(2);
+    }
+
+    // Egyszerű helyben rendezés (32 elem -> elhanyagolható CPU idő)
+    for (int i = 0; i < kSamples - 1; i++) {
+        for (int j = i + 1; j < kSamples; j++) {
+            if (samples[j] < samples[i]) {
+                uint32_t tmp = samples[i];
+                samples[i] = samples[j];
+                samples[j] = tmp;
+            }
+        }
+    }
+
+    uint32_t sumMv = 0;
+    for (int i = kTrim; i < kSamples - kTrim; i++) {
+        sumMv += samples[i];
+    }
+    const uint32_t count = static_cast<uint32_t>(kSamples - 2 * kTrim);
+    const uint32_t mv = ((sumMv + (count / 2)) / count) * 2UL;
+
+    // Csak érvényes Li-ion / LiFePO4 tartományt fogadunk el
+    if (mv >= 2500UL && mv <= 4500UL) {
         return static_cast<uint16_t>(mv);
     }
+    // Ha hibás/lebegő mérést kapunk, ne okozzon fals riasztást: maradjunk az utolsó jó RTC értéknél
+    if (sRtcLastBattMv >= 2500U && sRtcLastBattMv <= 4500U) {
+        return sRtcLastBattMv;
+    }
 #endif
-    return 4100;
+    return (sRtcLastBattMv >= 2500U && sRtcLastBattMv <= 4500U) ? sRtcLastBattMv : 4100;
 }
 
 void onReceive(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
@@ -753,6 +789,17 @@ void runMonitorWakeCycle() {
     float tempC = gAht20.lastReadOk ? gAht20.tempC : (gMpu.lastReadOk ? gMpu.tempC : 34.0f);
     float humPct = gAht20.lastReadOk ? gAht20.humidityPct : 58.0f;
     float presHpa = gBmp280.lastReadOk ? gBmp280.pressureHpa : 1013.0f;
+
+    // Helyi körpuffer (RTC RAM -> 24 mérésenként LittleFS, ~7000 mérés / ~98 KB)
+    sensorRingPush(
+        tempC,
+        humPct,
+        0.0f,
+        zcr,
+        battMv,
+        static_cast<uint32_t>(time(nullptr)),
+        (movementPending && !alarmDisarmed) ? 0x02 : 0x00
+    );
 
     WakeupReason wakeReason = movementPending ? WAKE_ALARM_TILT : WAKE_TIMER;
     bool serverReachable = sendTelemetry(

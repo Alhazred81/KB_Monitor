@@ -191,6 +191,47 @@ class HiveRepository extends ChangeNotifier {
   List<HistoryLogEntry> get historyLogs =>
       _historyLogs ??= <HistoryLogEntry>[];
 
+  /// Visszaadja egy kaptár idősoros szenzoradatait (Supabase `hive_meters` +
+  /// későbbi monitor BLE körpuffer bejegyzések alapján) növekvő időrendben.
+  List<SensorHistoryPoint> getSensorHistoryForHive(String hiveId) {
+    final String normId = hiveId.trim().toLowerCase();
+    final List<SensorHistoryPoint> points = [];
+    for (final entry in historyLogs) {
+      if (entry.monitorMac.trim().toLowerCase() != normId) continue;
+      final meta = entry.metadata;
+      if (meta == null) continue;
+      final double? temp =
+          (meta['inner_temp'] as num?)?.toDouble() ??
+          (meta['temp'] as num?)?.toDouble();
+      final double? hum = (meta['humidity'] as num?)?.toDouble();
+      final double? weight = (meta['weight'] as num?)?.toDouble();
+      final double? zcr =
+          (meta['noise'] as num?)?.toDouble() ??
+          (meta['zcr'] as num?)?.toDouble();
+      final double? bat = (meta['battery_voltage'] as num?)?.toDouble();
+      if (temp == null &&
+          hum == null &&
+          weight == null &&
+          zcr == null &&
+          bat == null) {
+        continue;
+      }
+      points.add(
+        SensorHistoryPoint(
+          timestamp: entry.createdAt,
+          temp: temp,
+          humidity: hum,
+          weight: weight,
+          zcr: zcr,
+          batteryVoltage: bat,
+          source: (meta['source'] ?? 'hive_meters').toString(),
+        ),
+      );
+    }
+    points.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    return points;
+  }
+
   List<WeatherLogPoint>? _weatherLogs;
   List<WeatherLogPoint> get weatherLogs =>
       _weatherLogs ??= <WeatherLogPoint>[];
@@ -3000,17 +3041,8 @@ class HiveRepository extends ChangeNotifier {
   }
 
   void addHive(HiveData hive) {
-    if (!hive.boxes.any((b) => b.type == 'bottom')) {
-      final bottomBox = BoxElement(
-        name: 'Aljdeszka',
-        code: '${hive.id}_BOT',
-        type: 'bottom',
-        size: 'bottom',
-        isActive: false,
-      );
-      hive.boxes.insert(0, bottomBox);
-    } else {
-      hive.boxes.removeWhere((b) => b.type == 'bottom');
+    final int botIdx = hive.boxes.indexWhere((b) => b.type == 'bottom');
+    if (botIdx == -1) {
       hive.boxes.insert(
         0,
         BoxElement(
@@ -3021,6 +3053,19 @@ class HiveRepository extends ChangeNotifier {
           isActive: false,
         ),
       );
+    } else {
+      // Beolvasott aljdeszka QR-kód megőrzése; csak akkor adunk alapértelmezett kódot, ha üres
+      final existingBot = hive.boxes.removeAt(botIdx);
+      if (existingBot.code.trim().isEmpty) {
+        existingBot.code = '${hive.id}_BOT';
+      }
+      if (existingBot.size.trim().isEmpty) {
+        existingBot.size = 'bottom';
+      }
+      if (existingBot.name.trim().isEmpty) {
+        existingBot.name = 'Aljdeszka';
+      }
+      hive.boxes.insert(0, existingBot);
     }
 
     sortHiveBoxes(hive.boxes);
@@ -3945,7 +3990,7 @@ class HiveRepository extends ChangeNotifier {
         detachFramesFromBox(
           hiveId: hive.id,
           boxCode: removed.code,
-          newStatus: 'raktarban_szaraz',
+          newStatus: 'raktar',
         );
       }
       if (removed.dbId != null) {
@@ -7716,6 +7761,13 @@ class HiveRepository extends ChangeNotifier {
                   f.contains('feszek')) {
                 bFunc = 'brood_box';
                 bName = 'Fészekfiók';
+              } else if (f == 'wet_cleaning' ||
+                  f == 'cleaning_super' ||
+                  f.contains('kinyalat') ||
+                  f.contains('kitakarít') ||
+                  f.contains('kitakarit')) {
+                bFunc = 'wet_cleaning';
+                bName = 'Kinyalatandó fiók';
               } else if (f == 'comb_builder' ||
                   f.contains('lépépít') ||
                   f.contains('lepepit')) {
@@ -8584,20 +8636,12 @@ class HiveRepository extends ChangeNotifier {
       if (forceDbSync &&
           _supabaseUrl.isNotEmpty &&
           _supabaseAnonKey.isNotEmpty) {
-        _deleteFromSupabase('bodies', 'monitor_mac=eq.${hive.id}');
-        for (int bi = 0; bi < hive.boxes.length; bi++) {
-          final box = hive.boxes[bi];
-          _postToSupabase(
-            'bodies',
-            _buildBodyPayload(hive.id, box, bi + 1),
-          ).then((inserted) {
-            final int? newId = (inserted?['id'] as num?)?.toInt();
-            if (newId != null && box.dbId == null) {
-              box.dbId = newId;
-              saveHivesBoxesLocally();
-            }
-          });
-        }
+        final DateTime nowUtc = DateTime.now().toUtc();
+        hive.towerUpdatedAt = nowUtc;
+        hive.updatedAt = nowUtc;
+        _userTowerAt[hive.id] = nowUtc;
+        _towerDirtyHives.add(hive.id);
+        await _syncHiveTowerToSupabase(hive);
         logHistoryEvent(
           hive.id,
           'torony_szabvanyositas',
@@ -8800,4 +8844,24 @@ class HiveRepository extends ChangeNotifier {
     closeNetworkConnections();
     super.dispose();
   }
+}
+
+class SensorHistoryPoint {
+  final DateTime timestamp;
+  final double? temp;
+  final double? humidity;
+  final double? weight;
+  final double? zcr;
+  final double? batteryVoltage;
+  final String source;
+
+  const SensorHistoryPoint({
+    required this.timestamp,
+    this.temp,
+    this.humidity,
+    this.weight,
+    this.zcr,
+    this.batteryVoltage,
+    this.source = 'hive_meters',
+  });
 }

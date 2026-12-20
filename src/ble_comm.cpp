@@ -159,13 +159,13 @@ bool applyAuthorizedBleKeysJsonPayload(const String& jsonBody) {
     return true;
 }
 
-// Maximum 2 kulcs / oldal a 250 bájtos ESP-NOW keretméret biztonságos betartásához!
+// Maximum 1 kulcs / oldal a 250 bájtos ESP-NOW keretméret biztonságos betartásához!
 String exportCompactBleKeyChunkJson(uint32_t clientKnownVer, uint8_t pageIndex, uint8_t* outTotalPages) {
     if (gBleKeyringVersion == 0 || clientKnownVer == gBleKeyringVersion) {
         if (outTotalPages) *outTotalPages = 0;
         return "";
     }
-    const uint8_t perPage = 2;
+    const uint8_t perPage = 1;
     uint8_t totalPages = (gBleKeyCount == 0) ? 1 : static_cast<uint8_t>((gBleKeyCount + perPage - 1) / perPage);
     if (outTotalPages) *outTotalPages = totalPages;
     uint8_t page = pageIndex % totalPages;
@@ -194,12 +194,19 @@ String exportCompactBleKeyChunkJson(uint32_t clientKnownVer, uint8_t pageIndex, 
     return out;
 }
 
+// RTC RAM-ban tartott staging buffer, hogy deep sleep ciklusok között ne vesszen el a többoldalas BLE kulcsszinkron
+RTC_DATA_ATTR static uint32_t s_bleStagingVer = 0;
+RTC_DATA_ATTR static uint16_t s_bleStagingPagesMask = 0;
+RTC_DATA_ATTR static AuthBleKeyEntry s_bleStagingRing[MAX_AUTH_BLE_KEYS];
+RTC_DATA_ATTR static int s_bleStagingCount = 0;
+
 // Monitoroldali kulcsoldal-befogadás a szerver comm_ack nyugtájából
 bool ingestMonitorBleKeyChunkJson(const String& ackJson) {
-    static uint32_t stagingVer = 0;
-    static uint8_t stagingPagesMask = 0;
-    static AuthBleKeyEntry stagingRing[MAX_AUTH_BLE_KEYS];
-    static int stagingCount = 0;
+    if (s_bleStagingCount < 0 || s_bleStagingCount > MAX_AUTH_BLE_KEYS) {
+        s_bleStagingVer = 0;
+        s_bleStagingPagesMask = 0;
+        s_bleStagingCount = 0;
+    }
 
     JsonDocument doc;
     if (deserializeJson(doc, ackJson)) return false;
@@ -208,13 +215,13 @@ bool ingestMonitorBleKeyChunkJson(const String& ackJson) {
     uint32_t kv = doc["kv"] | 0;
     uint8_t kp = doc["kp"] | 0;
     uint8_t kt = doc["kt"] | 1;
-    if (kv == 0 || kv == gBleKeyringVersion || kt == 0 || kt > 8) return false;
+    if (kv == 0 || kv == gBleKeyringVersion || kt == 0 || kt > MAX_AUTH_BLE_KEYS) return false;
 
-    if (stagingVer != kv) {
-        stagingVer = kv;
-        stagingPagesMask = 0;
-        stagingCount = 0;
-        memset(stagingRing, 0, sizeof(stagingRing));
+    if (s_bleStagingVer != kv) {
+        s_bleStagingVer = kv;
+        s_bleStagingPagesMask = 0;
+        s_bleStagingCount = 0;
+        memset(s_bleStagingRing, 0, sizeof(s_bleStagingRing));
     }
 
     JsonArray arr = doc["k"].as<JsonArray>();
@@ -230,14 +237,14 @@ bool ingestMonitorBleKeyChunkJson(const String& ackJson) {
         if (!parseHexBytes(sHex.c_str(), 32, sBytes, 16)) continue;
 
         bool exists = false;
-        for (int i = 0; i < stagingCount; i++) {
-            if (memcmp(stagingRing[i].tagBytes, tBytes, 4) == 0) {
+        for (int i = 0; i < s_bleStagingCount; i++) {
+            if (memcmp(s_bleStagingRing[i].tagBytes, tBytes, 4) == 0) {
                 exists = true;
                 break;
             }
         }
-        if (!exists && stagingCount < MAX_AUTH_BLE_KEYS) {
-            AuthBleKeyEntry& e = stagingRing[stagingCount++];
+        if (!exists && s_bleStagingCount < MAX_AUTH_BLE_KEYS) {
+            AuthBleKeyEntry& e = s_bleStagingRing[s_bleStagingCount++];
             strncpy(e.tagHex, tHex.c_str(), 8);
             e.tagHex[8] = '\0';
             memcpy(e.tagBytes, tBytes, 4);
@@ -248,16 +255,19 @@ bool ingestMonitorBleKeyChunkJson(const String& ackJson) {
         }
     }
 
-    if (kt == 0 || kt > 8 || kp >= kt || kp >= 8) {
+    if (kp >= kt || kp >= 16 || kt > 16) {
         return false;
     }
-    stagingPagesMask |= static_cast<uint8_t>(1U << kp);
-    uint8_t expectedMask = static_cast<uint8_t>((1U << kt) - 1U);
-    if ((stagingPagesMask & expectedMask) == expectedMask) {
-        memcpy(gBleKeyring, stagingRing, sizeof(stagingRing));
-        gBleKeyCount = stagingCount;
+    s_bleStagingPagesMask |= static_cast<uint16_t>(1U << kp);
+    uint16_t expectedMask = static_cast<uint16_t>((1U << kt) - 1U);
+    if ((s_bleStagingPagesMask & expectedMask) == expectedMask) {
+        memcpy(gBleKeyring, s_bleStagingRing, sizeof(s_bleStagingRing));
+        gBleKeyCount = s_bleStagingCount;
         gBleKeyringVersion = kv;
         saveBleKeyringToNvs();
+        s_bleStagingVer = 0;
+        s_bleStagingPagesMask = 0;
+        s_bleStagingCount = 0;
         return true;
     }
     return false;

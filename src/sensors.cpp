@@ -669,6 +669,14 @@ void getBatTempCalibration(float& outGain, float& outOffset) {
 
 float readBatteryTemperature() {
 #if defined(PIN_BAT_TEMP_ADC)
+  if (PIN_BAT_TEMP_ADC == SENS_I2C1_SDA_DEFAULT ||
+      PIN_BAT_TEMP_ADC == SENS_I2C1_SCL_DEFAULT ||
+      digitalPinToAnalogChannel(PIN_BAT_TEMP_ADC) < 0) {
+    gBatTemp.enabled = false;
+    gBatTemp.lastReadOk = false;
+    gBatTemp.lastError = "PIN_BAT_TEMP_ADC ütközik az I2C lábbal vagy nem ADC láb";
+    return 0.0f;
+  }
   // 10 mintás átlagolás az analóg zaj kiszűrésére
   uint32_t sum = 0;
   const int samples = 10;
@@ -700,7 +708,13 @@ void batTempPoll() {
 
 void sensorsApplyEnabled() {
 #if defined(PIN_BAT_TEMP_ADC)
-  pinMode(PIN_BAT_TEMP_ADC, INPUT);
+  if (PIN_BAT_TEMP_ADC != SENS_I2C1_SDA_DEFAULT &&
+      PIN_BAT_TEMP_ADC != SENS_I2C1_SCL_DEFAULT &&
+      digitalPinToAnalogChannel(PIN_BAT_TEMP_ADC) >= 0) {
+    pinMode(PIN_BAT_TEMP_ADC, INPUT);
+  } else {
+    gBatTemp.enabled = false;
+  }
 #endif
   bool anyRs485 = sensEnabled(SENS_BIT_WINDSPEED) || sensEnabled(SENS_BIT_WINDDIR) ||
                   sensEnabled(SENS_BIT_SHT) || (sensEnabled(SENS_BIT_RAIN) && gRain.isModbus);

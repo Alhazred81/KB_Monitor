@@ -99,6 +99,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         ],
       ),
     );
+    Future<void>.delayed(const Duration(milliseconds: 350), ctrl.dispose);
     if (newPin != null && newPin.length == 4) {
       await _auth.setFieldPin(
         newPin,

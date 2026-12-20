@@ -446,7 +446,11 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
                       const SizedBox(height: 10),
                       DropdownButtonFormField<String>(
                         isExpanded: true,
-                        initialValue: status,
+                        initialValue: BeeFrame.statusOptions.any(
+                          (o) => o['code'] == status,
+                        )
+                            ? status
+                            : 'raktar',
                         dropdownColor: const Color(0xFF0F172A),
                         style: const TextStyle(color: Colors.white, fontSize: 13),
                         decoration: InputDecoration(

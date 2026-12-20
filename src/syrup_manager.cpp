@@ -26,6 +26,7 @@ static SyrupPairingEntry* findOrCreateEntry(const char* monitorId) {
         e->state = SYRUP_GREEN;
         e->isAutoPaired = false;
         e->isRefilling = false;
+        e->isValveOpen = false;
         e->isPumpInterlocked = false;
         return e;
     }
@@ -104,11 +105,13 @@ bool syrupRequestRefill(const char* monitorId, const char* preferredTankId) {
         return false;
     }
 
-    // 2. SZTOJ ELLENŐRZÉS: Ha a monitor még SZTOJ várakozási idő alatt van
-    if (entry->sztojUntilTime > now) {
+    // 2. SZTOJ ELLENŐRZÉS: millis() átfordulás-biztos várakozási idő ellenőrzés
+    if (entry->isSztojActive && (int32_t)(entry->sztojUntilTime - now) > 0) {
         uint32_t remSec = (entry->sztojUntilTime - now) / 1000;
         diagAdd("[SZIRUP SZTOJ] " + String(monitorId) + " még várakozóban (" + String(remSec) + " mp van hátra).");
         return false;
+    } else if (entry->isSztojActive) {
+        entry->isSztojActive = false;
     }
 
     // 3. ÜTKÖZÉSVIZSGÁLAT (COLLISION DETECTION):
@@ -117,6 +120,7 @@ bool syrupRequestRefill(const char* monitorId, const char* preferredTankId) {
         if (&s_entries[i] != entry && s_entries[i].isRefilling) {
             // Ütközés van! Küldünk egy SZTOJ jelet a kérelmező monitornak (5 perc várakozás)
             entry->sztojUntilTime = now + (SYRUP_SZTOJ_DURATION_SEC * 1000UL);
+            entry->isSztojActive = true;
             entry->state = SYRUP_ORANGE; // Narancs állapot: utántöltésre vár, várakoztatva
             strncpy(entry->errorMessage, "SZTOJ: Várakozás másik kaptár feltöltésére", sizeof(entry->errorMessage) - 1);
             entry->errorMessage[sizeof(entry->errorMessage) - 1] = '\0';
@@ -142,11 +146,15 @@ bool syrupRequestRefill(const char* monitorId, const char* preferredTankId) {
     }
 
     // 5. SZIVATTYÚZÁS ÉS SZINTFIGYELÉS INDÍTÁSA
+    entry->isValveOpen = true;
     entry->isRefilling = true;
     entry->refillStartTime = now;
+    entry->lastRiseCheckTime = now;
     entry->initialDistanceMm = (entry->currentDistanceMm > 0) ? entry->currentDistanceMm : FEEDER_DEFAULT_EMPTY_MM;
+    entry->lastRiseDistanceMm = entry->initialDistanceMm;
     entry->state = SYRUP_ORANGE; // Narancs = folyamatban lévő utántöltés
     entry->sztojUntilTime = 0;
+    entry->isSztojActive = false;
     entry->errorMessage[0] = '\0';
 
     diagAdd("[SZIRUP START] " + String(monitorId) + " utántöltés elindult -> Tartály: " +
@@ -172,8 +180,16 @@ void syrupReportFeederLevel(const char* monitorId, uint16_t distanceMm) {
         else pct = (int)(((float)(emptyMm - distanceMm) / (float)(emptyMm - fullMm)) * 100.0f);
     }
 
+    // Ha elérte a tele szintet töltés közben, AZONNAL leállítjuk (első 60 mp-en belül is!)
+    if (entry->isRefilling && distanceMm > 0 && distanceMm <= (fullMm + 5)) {
+        syrupStopRefill(monitorId, false);
+        return;
+    }
+
     // Ha nincs reteszben és nem töltődik éppen, állapot frissítése szint szerint
-    if (!entry->isPumpInterlocked && !entry->isRefilling && entry->sztojUntilTime <= millis()) {
+    const bool sztojActive = entry->isSztojActive && ((int32_t)(entry->sztojUntilTime - millis()) > 0);
+    if (!entry->isPumpInterlocked && !entry->isRefilling && !sztojActive) {
+        entry->isSztojActive = false;
         if (pct >= 50) {
             entry->state = SYRUP_GREEN;
         } else if (pct >= 20) {
@@ -186,12 +202,86 @@ void syrupReportFeederLevel(const char* monitorId, uint16_t distanceMm) {
     }
 }
 
+void syrupReportValveState(const char* monitorId, bool isOpen) {
+    if (!monitorId) return;
+    SyrupPairingEntry* entry = findOrCreateEntry(monitorId);
+    if (!entry) return;
+    entry->isValveOpen = isOpen;
+    if (!isOpen && entry->isRefilling && !syrupHasAnyOpenValveForTank(entry->tankId)) {
+        syrupEmergencyStopPumpNoValve(entry->tankId, "Minden szelep zárva futó szivattyúnál");
+    }
+}
+
+bool syrupHasAnyOpenValveForTank(const char* tankId) {
+    for (int i = 0; i < s_entryCount; i++) {
+        const bool sameTank = (!tankId || strlen(tankId) == 0) ||
+                              (strcmp(s_entries[i].tankId, tankId) == 0);
+        if (sameTank && s_entries[i].isValveOpen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool syrupEmergencyStopPumpNoValve(const char* tankId, const char* reason) {
+    const char* safeTank = (tankId && strlen(tankId) > 0) ? tankId : "ABC";
+    const char* err = (reason && strlen(reason) > 0)
+        ? reason
+        : "Szivattyu jar, de egyetlen szelep sincs nyitva!";
+
+    bool updatedAny = false;
+    for (int i = 0; i < s_entryCount; i++) {
+        const bool sameTank = (!tankId || strlen(tankId) == 0) ||
+                              (strcmp(s_entries[i].tankId, safeTank) == 0);
+        if (sameTank) {
+            s_entries[i].isRefilling = false;
+            s_entries[i].isPumpInterlocked = true;
+            s_entries[i].state = SYRUP_BLINKING_RED;
+            strncpy(s_entries[i].errorMessage, err, sizeof(s_entries[i].errorMessage) - 1);
+            s_entries[i].errorMessage[sizeof(s_entries[i].errorMessage) - 1] = '\0';
+            updatedAny = true;
+        }
+    }
+
+    if (!updatedAny) {
+        SyrupPairingEntry* e = findOrCreateEntry(safeTank);
+        if (e) {
+            strncpy(e->tankId, safeTank, sizeof(e->tankId) - 1);
+            e->isRefilling = false;
+            e->isPumpInterlocked = true;
+            e->state = SYRUP_BLINKING_RED;
+            strncpy(e->errorMessage, err, sizeof(e->errorMessage) - 1);
+            e->errorMessage[sizeof(e->errorMessage) - 1] = '\0';
+        }
+    }
+
+    diagAdd("[SZIRUP VÉSZLEÁLLÍTÁS - NINCS NYITOTT SZELEP] Tartály: " + String(safeTank) +
+            " -> Szivattyú leállítva és reteszelve (VILLOGÓ PIROS).");
+
+    String ntfyTitle = "SZIRUP VESZLEALLITAS: Nincs nyitott szelep";
+    String ntfyBody = "VESZLEALLITAS! A szirupszivattyu (" + String(safeTank) +
+                      ") ugy ment, hogy egyetlen kaptar szelepe sem volt nyitva! " +
+                      "A szivattyu azonnal leallitva es VILLOGO PIROS retesszel letiltva.";
+    ntfy.send(ntfyBody.c_str(), ntfyTitle.c_str(), NtfyPriority::High);
+
+    savePairsToFs();
+    return true;
+}
+
+void syrupReportPumpRunningState(const char* tankId, bool isRunning) {
+    if (!isRunning) return;
+    if (!syrupHasAnyOpenValveForTank(tankId)) {
+        syrupEmergencyStopPumpNoValve(tankId, "Szivattyu jar nyitott szelep nelkul");
+    }
+}
+
 void syrupStopRefill(const char* monitorId, bool emergencyTimeout, const char* reason) {
     if (!monitorId) return;
     SyrupPairingEntry* entry = findOrCreateEntry(monitorId);
     if (!entry) return;
 
     entry->isRefilling = false;
+    entry->isValveOpen = false;
 
     if (emergencyTimeout) {
         // VÉSZLEÁLLÍTÁS (TIMEOUT): Átlépés VILLOGÓ PIROSBA!
@@ -252,19 +342,32 @@ void syrupManagerLoop() {
     for (int i = 0; i < s_entryCount; i++) {
         SyrupPairingEntry* e = &s_entries[i];
 
-        // 1. TIMEOUT VIZSGÁLAT AKTÍV TÖLTÉS ALATT
+        // 1. TIMEOUT, TELE-SZINT ÉS NYITOTT SZELEP VIZSGÁLAT AKTÍV TÖLTÉS ALATT
         if (e->isRefilling) {
-            unsigned long elapsedSec = (now - e->refillStartTime) / 1000;
-
-            if (elapsedSec >= SYRUP_REFILL_TIMEOUT_SEC) {
-                // Ellenőrizzük, hogy csökkent-e az ultrahang távolság (azaz emelkedett-e a szint)
-                // Kisebb távolság = magasabb szint
-                int riseMm = (int)e->initialDistanceMm - (int)e->currentDistanceMm;
-
+            if (!syrupHasAnyOpenValveForTank(e->tankId)) {
+                syrupEmergencyStopPumpNoValve(e->tankId, "Nincs nyitott szelep aktív szivattyúzáskor");
+                continue;
+            }
+            // Azonnali tele-szint leállítás (első 60 mp-ben is!)
+            if (e->currentDistanceMm > 0 && e->currentDistanceMm <= (FEEDER_DEFAULT_FULL_MM + 5)) {
+                syrupStopRefill(e->monitorId, false);
+                continue;
+            }
+            const unsigned long elapsedSec = (now - e->refillStartTime) / 1000;
+            // Abszolút max. töltési idő védelem (végtelen szivattyúzás ellen)
+            if (elapsedSec >= SYRUP_MAX_REFILL_SEC) {
+                syrupStopRefill(e->monitorId, true, "Maximális töltési idő túllépve (5 perc)");
+                continue;
+            }
+            // Gördülő 60 mp-es szintemelkedés-ellenőrzés
+            if ((now - e->lastRiseCheckTime) >= (SYRUP_REFILL_TIMEOUT_SEC * 1000UL)) {
+                const int riseMm = (int)e->lastRiseDistanceMm - (int)e->currentDistanceMm;
                 if (riseMm < SYRUP_MIN_RISE_MM) {
                     // NEM EMELKEDETT A SZIRUP SZINTJE -> VÉSZLEÁLLÍTÁS!
                     syrupStopRefill(e->monitorId, true, "Nem emelkedik a szirup szintje (Timeout)");
                 } else {
+                    e->lastRiseCheckTime = now;
+                    e->lastRiseDistanceMm = e->currentDistanceMm;
                     // EMELKEDIK! -> Auto-párosítás sikeres megerősítése
                     if (!e->isAutoPaired) {
                         e->isAutoPaired = true;
@@ -274,11 +377,6 @@ void syrupManagerLoop() {
                                      String(e->tankId) + " tartály összerendelve!";
                         ntfy.send(msg.c_str(), "Szirup Párosítás OK", NtfyPriority::Default);
                         savePairsToFs();
-                    }
-
-                    // Ha elérte a tele szintet (pl. <= FULL_MM + 5mm), leállítjuk
-                    if (e->currentDistanceMm <= (FEEDER_DEFAULT_FULL_MM + 5)) {
-                        syrupStopRefill(e->monitorId, false);
                     }
                 }
             }
@@ -336,12 +434,13 @@ bool syrupIsMonitorInSztoj(const char* monitorId, uint32_t* remainingSec) {
     uint32_t now = millis();
     for (int i = 0; i < s_entryCount; i++) {
         if (strcmp(s_entries[i].monitorId, monitorId) == 0) {
-            if (s_entries[i].sztojUntilTime > now) {
+            if (s_entries[i].isSztojActive && (int32_t)(s_entries[i].sztojUntilTime - now) > 0) {
                 if (remainingSec) {
                     *remainingSec = (s_entries[i].sztojUntilTime - now) / 1000;
                 }
                 return true;
             }
+            s_entries[i].isSztojActive = false;
         }
     }
     return false;
@@ -358,10 +457,13 @@ String syrupGetStatusJson() {
         obj["tank_id"] = s_entries[i].tankId;
         obj["state"] = (int)s_entries[i].state;
         obj["is_refilling"] = s_entries[i].isRefilling;
+        obj["valve_open"] = s_entries[i].isValveOpen;
         obj["auto_paired"] = s_entries[i].isAutoPaired;
         obj["interlocked"] = s_entries[i].isPumpInterlocked;
-        obj["sztoj_active"] = (s_entries[i].sztojUntilTime > now);
-        obj["sztoj_remaining_sec"] = (s_entries[i].sztojUntilTime > now) ? (s_entries[i].sztojUntilTime - now) / 1000 : 0;
+        const bool sztojNow = s_entries[i].isSztojActive &&
+                              ((int32_t)(s_entries[i].sztojUntilTime - now) > 0);
+        obj["sztoj_active"] = sztojNow;
+        obj["sztoj_remaining_sec"] = sztojNow ? (s_entries[i].sztojUntilTime - now) / 1000 : 0;
         obj["error"] = s_entries[i].errorMessage;
     }
 

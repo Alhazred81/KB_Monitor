@@ -366,6 +366,8 @@ bool isFrameBoxType(String type, {String name = ''}) {
       t.contains('lepepit') ||
       t == 'demaree' ||
       t.contains('szaporit') ||
+      t == 'wet_cleaning' ||
+      t == 'cleaning_super' ||
       t == 'honey' ||
       t == '9' ||
       t.contains('mez') ||
@@ -377,6 +379,8 @@ bool isFrameBoxType(String type, {String name = ''}) {
       n.contains('lepepit') ||
       n.contains('szaporit') ||
       n.contains('demaree') ||
+      n.contains('kinyalat') ||
+      n.contains('kitakarit') ||
       n.contains('mez');
 }
 
@@ -2045,6 +2049,9 @@ class StationData {
   final double rainAmount;
   final double batteryVoltage;
   String status; // 'green': Supabase kapcsolat OK, 'red': Nincs kapcsolat
+  bool? _isTheftAlarm;
+  bool get isTheftAlarm => _isTheftAlarm ?? false;
+  set isTheftAlarm(bool v) => _isTheftAlarm = v;
 
   bool get isOnline => status == 'green';
 
@@ -2075,9 +2082,12 @@ class WatererData {
   bool isInterlocked; // Vészleállítás / kézi vagy automata reteszelés
   String? emergencyStopReason;
   String _customStatus;
+  bool? _isTheftAlarm;
+  bool get isTheftAlarm => _isTheftAlarm ?? false;
+  set isTheftAlarm(bool v) => _isTheftAlarm = v;
 
   String get status {
-    if (isInterlocked || _customStatus == 'blinking_red') {
+    if (isTheftAlarm || isInterlocked || _customStatus == 'blinking_red') {
       return 'blinking_red';
     }
     // Fagyveszély: 1.0 °C vagy alatti vízhőmérséklet esetén azonnali vészleállítás és fagyvédelmi jelzés
@@ -2126,8 +2136,12 @@ class SyrupPumpData {
   bool get isEnabled => _isEnabled ?? true;
   set isEnabled(bool v) => _isEnabled = v;
   String _customStatus;
+  bool? _isTheftAlarm;
+  bool get isTheftAlarm => _isTheftAlarm ?? false;
+  set isTheftAlarm(bool v) => _isTheftAlarm = v;
 
   String get status {
+    if (isTheftAlarm) return 'blinking_red';
     if (!isEnabled) return 'off';
     if (isPumpInterlocked || _customStatus == 'blinking_red') {
       return 'blinking_red';

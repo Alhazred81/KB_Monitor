@@ -239,17 +239,14 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
              mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5]);
 
     JsonDocument ackDoc;
-    ackDoc["comm_type"] = "comm_ack";
+    ackDoc["t"] = "comm_ack";
     ackDoc["sleep_sec"] = 300;
     ackDoc["timestamp"] = getCurrentSyncedUnixTimestamp();
     ackDoc["server_rssi"] = rssi;
     ackDoc["boss_present"] = isBossMaintenanceActive();
     ackDoc["kv"] = getAuthorizedBleKeysVersion();
-    String staticBleKey = getBossSecret();
-    if (staticBleKey.length() >= 6) {
-        ackDoc["static_ble_key"] = staticBleKey;
-    }
 
+    bool sentKeyChunk = false;
     RadioNodeState* nodeSt = findNodeInRamCache(String(macStr));
     uint32_t nodeKv = nodeSt ? nodeSt->knownBleKeyVer : 0;
     if (getAuthorizedBleKeysVersion() > 0 && nodeKv != getAuthorizedBleKeysVersion()) {
@@ -262,10 +259,19 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
                 ackDoc["kp"] = chunkDoc["kp"];
                 ackDoc["kt"] = chunkDoc["kt"];
                 ackDoc["k"] = chunkDoc["k"];
+                sentKeyChunk = true;
                 if (nodeSt && totalPages > 0) {
                     nodeSt->nextKeyChunkPage = (page + 1) % totalPages;
                 }
             }
+        }
+    }
+
+    // Statikus BLE kulcsot csak akkor küldünk, ha nincs éppen kulcsoldal a 250B ESP-NOW keretben
+    if (!sentKeyChunk) {
+        String staticBleKey = getBossSecret();
+        if (staticBleKey.length() >= 6) {
+            ackDoc["static_ble_key"] = staticBleKey;
         }
     }
 
@@ -286,6 +292,22 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
 
     String ackPayload;
     serializeJson(ackDoc, ackPayload);
+
+    // Kemény ESP-NOW 250 bájtos keretkorlát védelem: ha mégis túllépné, dobjuk az opcionális mezőket
+    if (ackPayload.length() > 250) {
+        ackDoc.remove("static_ble_key");
+        ackDoc.remove("locked");
+        ackDoc.remove("acoustic_min");
+        ackPayload = "";
+        serializeJson(ackDoc, ackPayload);
+    }
+    if (ackPayload.length() > 250) {
+        ackDoc.remove("k");
+        ackDoc.remove("kp");
+        ackDoc.remove("kt");
+        ackPayload = "";
+        serializeJson(ackDoc, ackPayload);
+    }
 
     if (!esp_now_is_peer_exist(mac_addr)) {
         esp_now_peer_num_t pn = {};
@@ -477,6 +499,22 @@ bool sendLoraAck(const String& targetMac, int rssi) {
 
     String ackPayload;
     serializeJson(ackDoc, ackPayload);
+
+    // Kemény ESP-NOW 250 bájtos keretkorlát védelem: ha mégis túllépné, dobjuk az opcionális mezőket
+    if (ackPayload.length() > 250) {
+        ackDoc.remove("static_ble_key");
+        ackDoc.remove("locked");
+        ackDoc.remove("acoustic_min");
+        ackPayload = "";
+        serializeJson(ackDoc, ackPayload);
+    }
+    if (ackPayload.length() > 250) {
+        ackDoc.remove("k");
+        ackDoc.remove("kp");
+        ackDoc.remove("kt");
+        ackPayload = "";
+        serializeJson(ackDoc, ackPayload);
+    }
 
     int state = radio.transmit(ackPayload);
     radio.startReceive();

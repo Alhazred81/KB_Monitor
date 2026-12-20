@@ -381,8 +381,10 @@ void loop() {
   wifiStaLoop();
   wifiStaWatchdog();
   sensorsLoop();
+#if CURRENT_DEVICE_ROLE == ROLE_SERVER
   bleLoop();
   syrupManagerLoop();
+#endif
 
   delay(2);
 }

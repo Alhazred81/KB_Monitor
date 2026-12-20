@@ -10,6 +10,7 @@ import 'candy_icon.dart';
 import 'help_bubble.dart';
 import 'hive_tower_icon.dart';
 import 'queen_replacement_dialog.dart';
+import 'sensor_history_chart_sheet.dart';
 import 'weak_colony_warning_dialog.dart';
 
 class HiveDetailSheet extends StatefulWidget {
@@ -38,11 +39,43 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
   bool? _isQueenExpanded;
   bool? _isFeederExpanded;
   bool? _isTowerExpanded;
+  bool? _uselessSwitchOn;
+  int? _uselessPressCount;
+  Timer? _uselessResetTimer;
   bool get _tasksExpanded => _isTasksExpanded ?? false;
   bool get _actionsExpanded => _isActionsExpanded ?? false;
   bool get _queenExpanded => _isQueenExpanded ?? false;
   bool get _feederExpanded => _isFeederExpanded ?? false;
   bool get _towerExpanded => _isTowerExpanded ?? false;
+  bool get _uselessOn => _uselessSwitchOn ?? false;
+  int get _uselessCount => _uselessPressCount ?? 0;
+
+  static const List<String> _uselessMessages = [
+    'Nem csinál semmit.',
+    'Ne piszkáld!',
+    'Tényleg nem.',
+    'A méhek is nézik…',
+    'Ez még mindig haszontalan.',
+    'Propoliszos lett tőle a kezem.',
+    'Oké, most már hagyj békén.',
+    '…de tényleg vissza fogom kapcsolni.',
+  ];
+
+  void _triggerUselessButton(bool nextValue) {
+    if (!nextValue) return;
+    _uselessResetTimer?.cancel();
+    setState(() {
+      _uselessSwitchOn = true;
+      _uselessPressCount = _uselessCount + 1;
+    });
+    final int delayMs = 450 + ((_uselessCount % 4) * 140);
+    _uselessResetTimer = Timer(Duration(milliseconds: delayMs), () {
+      if (!mounted) return;
+      setState(() {
+        _uselessSwitchOn = false;
+      });
+    });
+  }
 
   bool get _hasAnyExpandedSection =>
       _tasksExpanded ||
@@ -106,6 +139,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
 
   @override
   void dispose() {
+    _uselessResetTimer?.cancel();
     _softPulseController.dispose();
     super.dispose();
   }
@@ -2528,36 +2562,147 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                                     MainAxisAlignment
                                                         .spaceBetween,
                                                 children: [
-                                                  _buildSensorBadge(
-                                                    Icons.thermostat,
-                                                    '${widget.hive.temp.toStringAsFixed(1)} °C',
-                                                    Colors.amber,
+                                                  InkWell(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          6,
+                                                        ),
+                                                    onTap: () =>
+                                                        SensorHistoryChartSheet.open(
+                                                          context,
+                                                          widget.hive,
+                                                          repository,
+                                                          initialMetric:
+                                                              SensorChartMetric
+                                                                  .temp,
+                                                        ),
+                                                    child: _buildSensorBadge(
+                                                      Icons.thermostat,
+                                                      '${widget.hive.temp.toStringAsFixed(1)} °C',
+                                                      Colors.amber,
+                                                    ),
                                                   ),
                                                   const SizedBox(width: 6),
-                                                  _buildSensorBadge(
-                                                    Icons.water_drop,
-                                                    '${widget.hive.humidity.toStringAsFixed(0)} %',
-                                                    Colors.lightBlueAccent,
+                                                  InkWell(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          6,
+                                                        ),
+                                                    onTap: () =>
+                                                        SensorHistoryChartSheet.open(
+                                                          context,
+                                                          widget.hive,
+                                                          repository,
+                                                          initialMetric:
+                                                              SensorChartMetric
+                                                                  .humidity,
+                                                        ),
+                                                    child: _buildSensorBadge(
+                                                      Icons.water_drop,
+                                                      '${widget.hive.humidity.toStringAsFixed(0)} %',
+                                                      Colors.lightBlueAccent,
+                                                    ),
                                                   ),
                                                   const SizedBox(width: 6),
-                                                  _buildSensorBadge(
-                                                    Icons.mic,
-                                                    '${widget.hive.zcr.toStringAsFixed(0)} Hz',
-                                                    Colors.purpleAccent,
+                                                  InkWell(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          6,
+                                                        ),
+                                                    onTap: () =>
+                                                        SensorHistoryChartSheet.open(
+                                                          context,
+                                                          widget.hive,
+                                                          repository,
+                                                          initialMetric:
+                                                              SensorChartMetric
+                                                                  .zcr,
+                                                        ),
+                                                    child: _buildSensorBadge(
+                                                      Icons.mic,
+                                                      '${widget.hive.zcr.toStringAsFixed(0)} Hz',
+                                                      Colors.purpleAccent,
+                                                    ),
                                                   ),
                                                   const SizedBox(width: 6),
-                                                  _buildSensorBadge(
-                                                    Icons.battery_full,
-                                                    '${widget.hive.batteryVoltage.toStringAsFixed(2)} V',
-                                                    Colors.tealAccent,
+                                                  InkWell(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          6,
+                                                        ),
+                                                    onTap: () =>
+                                                        SensorHistoryChartSheet.open(
+                                                          context,
+                                                          widget.hive,
+                                                          repository,
+                                                          initialMetric:
+                                                              SensorChartMetric
+                                                                  .battery,
+                                                        ),
+                                                    child: _buildSensorBadge(
+                                                      Icons.battery_full,
+                                                      '${widget.hive.batteryVoltage.toStringAsFixed(2)} V',
+                                                      Colors.tealAccent,
+                                                    ),
                                                   ),
                                                   const SizedBox(width: 6),
-                                                  _buildSensorBadge(
-                                                    Icons.scale,
-                                                    '${widget.hive.weight.toStringAsFixed(1)} kg',
-                                                    Colors.greenAccent,
+                                                  InkWell(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          6,
+                                                        ),
+                                                    onTap: () =>
+                                                        SensorHistoryChartSheet.open(
+                                                          context,
+                                                          widget.hive,
+                                                          repository,
+                                                          initialMetric:
+                                                              SensorChartMetric
+                                                                  .weight,
+                                                        ),
+                                                    child: _buildSensorBadge(
+                                                      Icons.scale,
+                                                      '${widget.hive.weight.toStringAsFixed(1)} kg',
+                                                      Colors.greenAccent,
+                                                    ),
                                                   ),
                                                 ],
+                                              ),
+                                            ),
+                                            const SizedBox(height: 6),
+                                            Align(
+                                              alignment: Alignment.centerRight,
+                                              child: TextButton.icon(
+                                                style: TextButton.styleFrom(
+                                                  foregroundColor:
+                                                      Colors.amberAccent,
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 10,
+                                                        vertical: 4,
+                                                      ),
+                                                  minimumSize: const Size(0, 32),
+                                                  tapTargetSize:
+                                                      MaterialTapTargetSize
+                                                          .shrinkWrap,
+                                                ),
+                                                onPressed: () =>
+                                                    SensorHistoryChartSheet.open(
+                                                      context,
+                                                      widget.hive,
+                                                      repository,
+                                                    ),
+                                                icon: const Icon(
+                                                  Icons.show_chart_rounded,
+                                                  size: 16,
+                                                ),
+                                                label: const Text(
+                                                  'Szenzor grafikonok',
+                                                  style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.bold,
+                                                  ),
+                                                ),
                                               ),
                                             ),
                                           ] else if (isFeeder) ...[
@@ -2709,6 +2854,69 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                               }
                             }),
 
+
+                          if (!_hasAnyExpandedSection) ...[
+                            const SizedBox(height: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1E293B),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: _uselessOn
+                                      ? Colors.pinkAccent
+                                      : Colors.white12,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.smart_button_outlined,
+                                    color: _uselessOn
+                                        ? Colors.pinkAccent
+                                        : Colors.white54,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        const Text(
+                                          'Useless button',
+                                          style: TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        Text(
+                                          _uselessCount == 0
+                                              ? 'Ne kapcsold be.'
+                                              : _uselessMessages[
+                                                  (_uselessCount - 1) %
+                                                      _uselessMessages.length],
+                                          style: const TextStyle(
+                                            color: Colors.white54,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Switch(
+                                    value: _uselessOn,
+                                    activeThumbColor: Colors.pinkAccent,
+                                    onChanged: _triggerUselessButton,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
 
                           const SizedBox(height: 20),
                         ],

@@ -74,6 +74,8 @@ BEGIN
   INTO rec
   FROM public.apiary_presence
   WHERE valid_until > now()
+    AND device_id <> 'STATIC_BLE_KEY'
+    AND COALESCE(auth_source, '') <> 'static_ble_key'
     AND (
       auth_source IN ('ble_verified', 'wifi_ap_verified', 'hall_magnet', 'manual_pre_arm')
       OR distance_meters IS NULL

@@ -302,12 +302,16 @@ String xteaLoadPref(const char* ns, const char* key) {
 
   String out = "";
   for (size_t i = 0; i < len; i++) {
-    if (buf[i] == 0) break;
-    if (buf[i] < 0x20 || buf[i] > 0x7E) { // Ha nem nyomtatható ASCII karakter, akkor sérült
+    const uint8_t c = buf[i];
+    if (c == 0) break;
+    // Engedélyezzük a nyomtatható ASCII-t, a szóköz/sortörés karaktereket és az érvényes UTF-8 ékezetes bájtokat (0x80..0xF4)
+    const bool okAscii = (c >= 0x20 && c <= 0x7E) || c == '\t' || c == '\r' || c == '\n';
+    const bool okUtf8  = (c >= 0x80 && c <= 0xF4);
+    if (!okAscii && !okUtf8) {
       free(buf);
       return "";
     }
-    out += (char)buf[i];
+    out += (char)c;
   }
 
   free(buf);

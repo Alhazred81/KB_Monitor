@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
+import '../services/boss_presence_service.dart';
 import '../services/hive_repository.dart';
 
 class AuthGateScreen extends StatefulWidget {
@@ -54,6 +55,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       HiveRepository.instance.setAppLifecycleActive(true);
+      BossPresenceService.instance.setForegroundState(true);
       _auth.onAppLifecycleChanged(true);
       if (_auth.isSessionLocked && !_didAutoPromptBio) {
         _triggerAutoBiometricOnce();
@@ -65,6 +67,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
         state == AppLifecycleState.detached) {
       _didAutoPromptBio = false;
       HiveRepository.instance.setAppLifecycleActive(false);
+      BossPresenceService.instance.setForegroundState(false);
       _auth.onAppLifecycleChanged(false);
     }
   }

@@ -267,19 +267,25 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
 
   void _initSensors() {
     _locationCompass.initCompass((heading, accuracy) {
-      if (mounted) {
-        final bool poorNow = LocationCompassService.isAccuracyPoor(accuracy);
-        setState(() {
-          _currentHeading = heading;
-          _compassAccuracy = accuracy;
-          if (!poorNow) {
-            _compassCalibrationBannerDismissed = false;
-          }
-          if (_followCompassHeading && heading != null) {
-            _applyMapRotation(-heading);
-          }
-        });
+      if (!mounted) return;
+      final bool wasPoor = LocationCompassService.isAccuracyPoor(
+        _compassAccuracy,
+      );
+      final bool poorNow = LocationCompassService.isAccuracyPoor(accuracy);
+      _currentHeading = heading;
+      _compassAccuracy = accuracy;
+      if (!poorNow) {
+        _compassCalibrationBannerDismissed = false;
       }
+      // Felesleges ~3 Hz teljes térkép-újraépítés elkerülése, ha nincs forgatás/haladó kijelzés
+      if (!_followCompassHeading && !_isAdvancedMode && poorNow == wasPoor) {
+        return;
+      }
+      setState(() {
+        if (_followCompassHeading && heading != null) {
+          _applyMapRotation(-heading);
+        }
+      });
     });
     _updateGpsLocation();
   }
@@ -308,9 +314,100 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
         ? 'ntfy_critical'
         : 'ntfy_high';
 
+    String? matchedHiveId;
+    final String combinedLower =
+        '${alert.title} ${alert.message}'.toLowerCase();
+    final bool isTheftOrCriticalAlarm =
+        alert.priority >= 5 ||
+        (alert.priority >= 4 &&
+            (combinedLower.contains('szirup') ||
+                combinedLower.contains('szivattyu') ||
+                combinedLower.contains('szivattyú') ||
+                combinedLower.contains('szelep'))) ||
+        combinedLower.contains('lopas') ||
+        combinedLower.contains('lopás') ||
+        combinedLower.contains('riasztas') ||
+        combinedLower.contains('riasztás') ||
+        combinedLower.contains('kaptarmozgas') ||
+        combinedLower.contains('mozgas') ||
+        combinedLower.contains('doles');
+
+    if (isTheftOrCriticalAlarm) {
+      final RegExp macRegex = RegExp(
+        r'[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}',
+      );
+      final List<String> matchedMacs = macRegex
+          .allMatches('${alert.title} ${alert.message}')
+          .map((m) => (m.group(0) ?? '').toUpperCase())
+          .where((s) => s.isNotEmpty)
+          .toSet()
+          .toList();
+
+      for (final mac in matchedMacs) {
+        final HiveData? h = _repository.getHiveById(mac);
+        if (h != null) {
+          matchedHiveId ??= h.id;
+          if (h.status != 'flashing_red') {
+            h.status = 'flashing_red';
+            _repository.updateHive(
+              h,
+              historyEventType: 'lopas_riasztas',
+              historyDescription:
+                  'Lopás-/mozgásriasztás (P${alert.priority}): a kaptár pirosan villog a térképen.',
+              skipRelapseCheck: true,
+            );
+          }
+        }
+      }
+
+      final bool hitsSyrup =
+          combinedLower.contains('szirup') ||
+          combinedLower.contains('adagolo') ||
+          combinedLower.contains('adagoló') ||
+          combinedLower.contains('tartaly') ||
+          combinedLower.contains('tartály') ||
+          combinedLower.contains('pumpa') ||
+          combinedLower.contains('pump') ||
+          combinedLower.contains(_repository.syrupPump.id.toLowerCase());
+      if (hitsSyrup) {
+        for (final p in _repository.allSyrupPumps) {
+          p.isTheftAlarm = true;
+          p.status = 'blinking_red';
+        }
+      }
+
+      final bool hitsWaterer =
+          combinedLower.contains('itato') ||
+          combinedLower.contains('itató') ||
+          combinedLower.contains('waterer') ||
+          combinedLower.contains(_repository.waterer.id.toLowerCase());
+      if (hitsWaterer) {
+        _repository.waterer.isTheftAlarm = true;
+        _repository.waterer.status = 'blinking_red';
+      }
+
+      final bool hitsWeather =
+          combinedLower.contains('idojaras') ||
+          combinedLower.contains('időjárás') ||
+          combinedLower.contains('allomas') ||
+          combinedLower.contains('állomás') ||
+          combinedLower.contains('weather') ||
+          combinedLower.contains('station') ||
+          combinedLower.contains('szerver') ||
+          combinedLower.contains(_repository.weatherStation.id.toLowerCase());
+      if (hitsWeather) {
+        _repository.weatherStation.isTheftAlarm = true;
+        _repository.weatherStation.status = 'flashing_red';
+      }
+      if (hitsSyrup || hitsWaterer || hitsWeather) {
+        setState(() {});
+      }
+    }
+
     _repository.triggerEmergencyAlert(
       id: 'NTFY_${alert.id}',
       category: category,
+      hiveId: matchedHiveId,
       title: alert.title,
       message:
           'Telephely: ${alert.siteName} (${alert.topic}) • P${alert.priority}\n\n'
@@ -1182,6 +1279,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
         markerStates = {};
     bool anyHivePulses = false;
     bool anyBlinkingRedFeeder = false;
+    bool anyFlashingRedHive = false;
 
     for (final h in hives) {
       final tasks = _repository.getOpenTasksOverviewForHive(h);
@@ -1202,7 +1300,10 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
           }
         }
       }
+      final bool isFlashingRedHive =
+          h.status == 'flashing_red' || h.isQuarantined;
       final bool shouldPulseRed =
+          isFlashingRedHive ||
           hasAnyPendingTask ||
           _repository.hasActivePollenTrapForHive(h) ||
           _repository.hasActiveEscapement(h);
@@ -1210,6 +1311,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
       final String feederStatus = showActiveFeeder
           ? _effectiveFeederMarkerStatus(h)
           : 'green';
+      if (isFlashingRedHive) anyFlashingRedHive = true;
       if (shouldPulseRed) anyHivePulses = true;
       if (showActiveFeeder && feederStatus == 'blinking_red') {
         anyBlinkingRedFeeder = true;
@@ -1222,8 +1324,19 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
       );
     }
 
+    final bool anyDeviceFlashingRed =
+        _repository.syrupPump.isTheftAlarm ||
+        _repository.syrupPump.status == 'blinking_red' ||
+        _repository.waterer.isTheftAlarm ||
+        _repository.waterer.status == 'blinking_red' ||
+        _repository.weatherStation.isTheftAlarm ||
+        _repository.weatherStation.status == 'flashing_red';
+
     final bool flashNeeded =
-        _isDetailSheetOpen || _isCompassRedFlashing || anyBlinkingRedFeeder;
+        _isCompassRedFlashing ||
+        anyBlinkingRedFeeder ||
+        anyFlashingRedHive ||
+        anyDeviceFlashingRed;
     final bool pulseNeeded = anyHivePulses;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -1290,10 +1403,31 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                       child: GestureDetector(
                         onTap: _showSyrupPumpSheet,
                         child: Center(
-                          child: CandyIcon(
-                            size: 40,
-                            status: _repository.syrupPump.status,
-                          ),
+                          child: (_repository.syrupPump.isTheftAlarm ||
+                                  _repository.syrupPump.status ==
+                                      'blinking_red')
+                              ? FadeTransition(
+                                  opacity: _redFlashOpacityAnim,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xCC450A0A),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Colors.redAccent,
+                                        width: 2.4,
+                                      ),
+                                    ),
+                                    child: CandyIcon(
+                                      size: 38,
+                                      status: _repository.syrupPump.status,
+                                    ),
+                                  ),
+                                )
+                              : CandyIcon(
+                                  size: 40,
+                                  status: _repository.syrupPump.status,
+                                ),
                         ),
                       ),
                     ),
@@ -1305,10 +1439,30 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                       child: GestureDetector(
                         onTap: _showWatererSheet,
                         child: Center(
-                          child: WatererIcon(
-                            size: 38,
-                            status: _repository.waterer.status,
-                          ),
+                          child: (_repository.waterer.isTheftAlarm ||
+                                  _repository.waterer.status == 'blinking_red')
+                              ? FadeTransition(
+                                  opacity: _redFlashOpacityAnim,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(5),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xCC450A0A),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Colors.redAccent,
+                                        width: 2.4,
+                                      ),
+                                    ),
+                                    child: WatererIcon(
+                                      size: 36,
+                                      status: _repository.waterer.status,
+                                    ),
+                                  ),
+                                )
+                              : WatererIcon(
+                                  size: 38,
+                                  status: _repository.waterer.status,
+                                ),
                         ),
                       ),
                     ),
@@ -1319,21 +1473,54 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                       rotate: true,
                       child: GestureDetector(
                         onTap: _showWeatherStationSheet,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: const Color(0xCC0F172A),
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: Colors.amberAccent,
-                              width: 1.8,
-                            ),
-                          ),
-                          child: const Icon(
-                            Icons.wb_sunny,
-                            color: Colors.amberAccent,
-                            size: 28,
-                          ),
-                        ),
+                        child: (_repository.weatherStation.isTheftAlarm ||
+                                _repository.weatherStation.status ==
+                                    'flashing_red')
+                            ? AnimatedBuilder(
+                                animation: _redFlashOpacityAnim,
+                                builder: (context, _) {
+                                  final double t = _redFlashOpacityAnim.value;
+                                  return Container(
+                                    decoration: BoxDecoration(
+                                      color: Color.lerp(
+                                        const Color(0xCC450A0A),
+                                        const Color(0xFFEF4444),
+                                        t,
+                                      ),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Color.lerp(
+                                              Colors.red.shade900,
+                                              const Color(0xFFFCA5A5),
+                                              t,
+                                            ) ??
+                                            Colors.redAccent,
+                                        width: 2.6,
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.wb_sunny,
+                                      color: Colors.white,
+                                      size: 28,
+                                    ),
+                                  );
+                                },
+                              )
+                            : Container(
+                                decoration: BoxDecoration(
+                                  color: const Color(0xCC0F172A),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Colors.amberAccent,
+                                    width: 1.8,
+                                  ),
+                                ),
+                                child: const Icon(
+                                  Icons.wb_sunny,
+                                  color: Colors.amberAccent,
+                                  size: 28,
+                                ),
+                              ),
                       ),
                     ),
                   ],
@@ -1688,6 +1875,24 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                   ],
                 ),
                 child: Center(child: _buildHiveFunctionIcon(h)),
+              );
+            }
+
+            if (h.status == 'flashing_red' || h.isQuarantined) {
+              const Color alarmFill = Color(0xFFEF4444);
+              const Color alarmBorder = Color(0xFFFCA5A5);
+              return AnimatedBuilder(
+                animation: _redFlashOpacityAnim,
+                builder: (context, _) {
+                  final double t = _redFlashOpacityAnim.value;
+                  final Color blendedFill =
+                      Color.lerp(const Color(0xFF450A0A), alarmFill, t) ??
+                      alarmFill;
+                  final Color blendedBorder =
+                      Color.lerp(const Color(0xFF7F1D1D), alarmBorder, t) ??
+                      alarmBorder;
+                  return buildCardWithColor(blendedFill, blendedBorder);
+                },
               );
             }
 
