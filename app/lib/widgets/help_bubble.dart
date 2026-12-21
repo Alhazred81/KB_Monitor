@@ -284,7 +284,20 @@ class BoxInfoButton extends StatelessWidget {
         ? box.secondaryCode!
         : 'Nincs párosítva';
     final db = box.dbId != null ? '#${box.dbId}' : 'Helyi azonosító';
-    final sizeStr = box.size.trim().isNotEmpty ? box.size.toUpperCase() : 'Standard';
+    final String rawSize = box.size.trim().toLowerCase();
+    final String sizeStr = switch (rawSize) {
+      'fel_dadant' || 'half_dadant' || 'dadant_fel' || '1/2_dadant' =>
+        '1/2 Dadant',
+      'dadant' => 'Dadant',
+      'hunor' => 'Hunor',
+      'nb' || 'nagy_boconadi' => 'NB (Nagy Boconádi)',
+      'nb_fel' || 'half_nb' || 'fel_nb' => '1/2 NB',
+      'langstroth' || 'lang' => 'Langstroth',
+      'lang_shal' || 'half_lang' => '1/2 Langstroth',
+      'bottom' => 'Aljdeszka',
+      '' => 'Standard',
+      _ => box.size.trim().replaceAll('_', ' '),
+    };
     final double eq = box.fullBoxEquivalent;
     final String eqLine = eq > 0.0
         ? '\n⚖️ Magassági egyenérték: ${eq == 0.5 ? "0.5 (1/2 fiók)" : "1.0 (teljes fiók)"}'

@@ -1108,6 +1108,41 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     );
 
     _repository.addBoxToHive(_activeHive!, newBox);
+
+    // Tartalék / raj család automatikus funkcióváltása a jóváhagyott új fióknak/kelléknek megfelelően
+    // (anyanevelő / törzs / stb. szándékosan változatlan marad).
+    String? autoSwitchedLabel;
+    final String prevCat =
+        normalizeHiveFamilyFunctionCategory(_activeHive!.familyFunction);
+    if (prevCat == 'reserve') {
+      String? nextFn;
+      switch (resolvedType) {
+        case 'honey':
+          nextFn = 'méz';
+          break;
+        case 'propolis_grid':
+          nextFn = 'propolisz';
+          break;
+        case 'pollen_trap':
+          nextFn = 'pollen';
+          break;
+        case 'demaree':
+          nextFn = 'szaporitas_demaree';
+          break;
+      }
+      if (nextFn != null && _activeHive!.familyFunction != nextFn) {
+        _activeHive!.familyFunction = nextFn;
+        autoSwitchedLabel = getHiveFamilyFunctionLabel(nextFn);
+        _repository.updateHive(
+          _activeHive!,
+          historyEventType: 'funkcio_valtozas',
+          historyDescription:
+              'Tartalék család automatikusan átállítva ($boxName felrakása után): $autoSwitchedLabel.',
+          skipRelapseCheck: true,
+        );
+      }
+    }
+
     if (_newBoxType == 'queen_excluder') {
       // Anyarács felhelyezése után automatikusan fiók-módra váltunk, hogy 1 érintéssel mehessen rá a méztér!
       _addCategory = 'box';
@@ -1119,7 +1154,11 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     setState(() {});
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('$boxName hozzáadva a toronyhoz.'),
+        content: Text(
+          autoSwitchedLabel != null
+              ? '$boxName hozzáadva – a család funkciója átállt: $autoSwitchedLabel.'
+              : '$boxName hozzáadva a toronyhoz.',
+        ),
         backgroundColor: Colors.green.shade700,
       ),
     );
