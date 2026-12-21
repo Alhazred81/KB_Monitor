@@ -2556,43 +2556,92 @@ class _ColonyStrengtheningScreenState
               ],
 
               const SizedBox(height: 20),
-              const Text(
-                '2. Donor család (opcionális):',
-                style: TextStyle(
+              Text(
+                '2. Donor család (opcionális • ${eligibleDonors.length} választható):',
+                style: const TextStyle(
                   color: Colors.white70,
                   fontSize: 14,
                   fontWeight: FontWeight.bold,
                 ),
               ),
               const SizedBox(height: 10),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  _buildDonorChip(
-                    label: 'Nincs megadva',
-                    isSelected: _selectedDonorHive == null,
-                    borderColor: Colors.white38,
-                    onTap: () => setState(() => _selectedDonorHive = null),
+              InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => _openDonorPickerSheet(eligibleDonors),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 14,
                   ),
-                  for (final donor in eligibleDonors)
-                    _buildDonorChip(
-                      label: donor.isRelapsedAfterStrengthening
-                          ? '❗ ${donor.name}'
-                          : (donor.isTopPerformer
-                                ? '⭐ ${donor.name}'
-                                : ((donor.isWeakOrSick || donor.isPoorPerformer)
-                                      ? '⚠️ ${donor.name}'
-                                      : donor.name)),
-                      isSelected: _selectedDonorHive == donor,
-                      borderColor: donor.isRelapsedAfterStrengthening
-                          ? Colors.redAccent
-                          : ((donor.isWeakOrSick || donor.isPoorPerformer)
-                                ? Colors.orangeAccent
-                                : Colors.lightGreenAccent),
-                      onTap: () => setState(() => _selectedDonorHive = donor),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E293B),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _selectedDonorHive == null
+                          ? Colors.white24
+                          : Colors.amberAccent,
+                      width: _selectedDonorHive == null ? 1.2 : 1.8,
                     ),
-                ],
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _selectedDonorHive == null
+                            ? Icons.search_rounded
+                            : Icons.hive_outlined,
+                        color: _selectedDonorHive == null
+                            ? Colors.white60
+                            : Colors.amberAccent,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _selectedDonorHive == null
+                                  ? 'Nincs kiválasztva — koppints a kereséshez'
+                                  : _selectedDonorHive!.name,
+                              style: TextStyle(
+                                color: _selectedDonorHive == null
+                                    ? Colors.white70
+                                    : Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (_selectedDonorHive != null)
+                              Text(
+                                '${getHiveFamilyFunctionLabel(_selectedDonorHive!.familyFunction)} • ${_selectedDonorHive!.weight.toStringAsFixed(1)} kg',
+                                style: const TextStyle(
+                                  color: Colors.white54,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (_selectedDonorHive != null)
+                        IconButton(
+                          tooltip: 'Törlés',
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: Colors.white60,
+                            size: 20,
+                          ),
+                          onPressed: () =>
+                              setState(() => _selectedDonorHive = null),
+                        )
+                      else
+                        const Icon(
+                          Icons.chevron_right_rounded,
+                          color: Colors.white54,
+                        ),
+                    ],
+                  ),
+                ),
               ),
 
               const SizedBox(height: 28),
@@ -2670,38 +2719,249 @@ class _ColonyStrengtheningScreenState
     );
   }
 
-  Widget _buildDonorChip({
-    required String label,
-    required bool isSelected,
-    required Color borderColor,
-    required VoidCallback onTap,
-  }) {
-    return SizedBox(
-      height: 48,
-      child: ElevatedButton(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: isSelected ? Colors.amber : const Color(0xFF1E293B),
-          foregroundColor: isSelected ? Colors.black : Colors.white,
-          side: BorderSide(
-            color: isSelected ? Colors.amberAccent : borderColor,
-            width: isSelected ? 2.5 : 1.5,
-          ),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-        ),
-        onPressed: onTap,
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 13.5,
-            fontWeight: FontWeight.w800,
-            color: isSelected ? Colors.black : Colors.white,
-          ),
-        ),
+  Future<void> _openDonorPickerSheet(List<HiveData> eligibleDonors) async {
+    final searchCtrl = TextEditingController();
+    String filter = 'recommended'; // recommended | all | donor | honey | reserve
+
+    int donorRank(HiveData d) {
+      final cat = normalizeHiveFamilyFunctionCategory(d.familyFunction);
+      if (d.isRelapsedAfterStrengthening) return 5;
+      if (d.isWeakOrSick || d.isPoorPerformer) return 4;
+      if (cat == 'donor') return 0;
+      if (d.isTopPerformer) return 1;
+      if (cat == 'honey') return 2;
+      return 3;
+    }
+
+    final sorted = List<HiveData>.from(eligibleDonors)
+      ..sort((a, b) {
+        final r = donorRank(a).compareTo(donorRank(b));
+        if (r != 0) return r;
+        final w = b.weight.compareTo(a.weight);
+        if (w != 0) return w;
+        return a.name.compareTo(b.name);
+      });
+
+    final picked = await showModalBottomSheet<HiveData?>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0F172A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          final q = searchCtrl.text.trim().toLowerCase();
+          final filtered = sorted.where((d) {
+            final cat = normalizeHiveFamilyFunctionCategory(d.familyFunction);
+            final bool matchFilter = switch (filter) {
+              'recommended' =>
+                !d.isRelapsedAfterStrengthening &&
+                    !d.isWeakOrSick &&
+                    !d.isPoorPerformer,
+              'donor' => cat == 'donor',
+              'honey' => cat == 'honey',
+              'reserve' => cat == 'reserve',
+              _ => true,
+            };
+            if (!matchFilter) return false;
+            if (q.isEmpty) return true;
+            return d.name.toLowerCase().contains(q) ||
+                d.id.toLowerCase().contains(q) ||
+                getHiveFamilyFunctionLabel(
+                  d.familyFunction,
+                ).toLowerCase().contains(q);
+          }).toList();
+
+          Widget fChip(String id, String label) {
+            final bool sel = filter == id;
+            return Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: ChoiceChip(
+                selected: sel,
+                onSelected: (_) => setSheetState(() => filter = id),
+                label: Text(label),
+                selectedColor: Colors.amberAccent,
+                backgroundColor: const Color(0xFF1E293B),
+                labelStyle: TextStyle(
+                  color: sel ? Colors.black : Colors.white70,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
+              ),
+            );
+          }
+
+          return SizedBox(
+            height: MediaQuery.of(sheetCtx).size.height * 0.78,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                14,
+                12,
+                14,
+                MediaQuery.of(sheetCtx).viewInsets.bottom + 12,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.white24,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Donor család kiválasztása',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.pop(sheetCtx, null),
+                        child: const Text('Nincs donor'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: searchCtrl,
+                    onChanged: (_) => setSheetState(() {}),
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(
+                      hintText: 'Keresés név, funkció vagy ID alapján...',
+                      hintStyle: const TextStyle(color: Colors.white38),
+                      prefixIcon: const Icon(
+                        Icons.search,
+                        color: Colors.white54,
+                      ),
+                      suffixIcon: searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(
+                                Icons.clear,
+                                color: Colors.white54,
+                              ),
+                              onPressed: () {
+                                searchCtrl.clear();
+                                setSheetState(() {});
+                              },
+                            )
+                          : null,
+                      filled: true,
+                      fillColor: const Color(0xFF1E293B),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        fChip('recommended', 'Ajánlott'),
+                        fChip('all', 'Mind (${sorted.length})'),
+                        fChip('donor', 'Donor'),
+                        fChip('honey', 'Méz'),
+                        fChip('reserve', 'Tartalék'),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? const Center(
+                            child: Text(
+                              'Nincs találat a szűrésre.',
+                              style: TextStyle(color: Colors.white54),
+                            ),
+                          )
+                        : ListView.builder(
+                            itemCount: filtered.length,
+                            itemBuilder: (_, idx) {
+                              final d = filtered[idx];
+                              final bool sel = _selectedDonorHive == d;
+                              final bool weak =
+                                  d.isWeakOrSick || d.isPoorPerformer;
+                              final Color accent = d.isRelapsedAfterStrengthening
+                                  ? Colors.redAccent
+                                  : (weak
+                                        ? Colors.orangeAccent
+                                        : (d.isTopPerformer
+                                              ? Colors.amberAccent
+                                              : Colors.lightGreenAccent));
+                              return Card(
+                                color: sel
+                                    ? Colors.amberAccent.withAlpha(45)
+                                    : const Color(0xFF1E293B),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  side: BorderSide(
+                                    color: sel
+                                        ? Colors.amberAccent
+                                        : accent.withAlpha(90),
+                                  ),
+                                ),
+                                child: ListTile(
+                                  dense: true,
+                                  onTap: () => Navigator.pop(sheetCtx, d),
+                                  leading: Icon(
+                                    d.isRelapsedAfterStrengthening
+                                        ? Icons.error_outline
+                                        : (weak
+                                              ? Icons.warning_amber_rounded
+                                              : (d.isTopPerformer
+                                                    ? Icons.star
+                                                    : Icons.hive_outlined)),
+                                    color: accent,
+                                  ),
+                                  title: Text(
+                                    d.name,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    '${getHiveFamilyFunctionLabel(d.familyFunction)} • ${d.weight.toStringAsFixed(1)} kg',
+                                    style: const TextStyle(
+                                      color: Colors.white60,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  trailing: sel
+                                      ? const Icon(
+                                          Icons.check_circle,
+                                          color: Colors.amberAccent,
+                                        )
+                                      : null,
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
+    Future<void>.delayed(const Duration(milliseconds: 350), searchCtrl.dispose);
+    if (mounted) {
+      setState(() => _selectedDonorHive = picked);
+    }
   }
 }
 

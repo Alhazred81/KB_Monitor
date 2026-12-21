@@ -1763,13 +1763,6 @@ class HiveRepository extends ChangeNotifier {
 
   bool _ensureSyrupPumpNearHives({bool syncDb = false}) {
     if (_hives.isEmpty) return false;
-    final bool isAtLegacyDefault =
-        (_syrupPump.location.latitude - 37.422200).abs() < 0.00006 &&
-        (_syrupPump.location.longitude - (-122.083800)).abs() < 0.00006;
-    if (_pumpMigratedInPrefs == true && !isAtLegacyDefault) {
-      return false;
-    }
-
     final validHives = _hives
         .where(
           (h) =>
@@ -1778,6 +1771,28 @@ class HiveRepository extends ChangeNotifier {
         )
         .toList();
     if (validHives.isEmpty) return false;
+
+    final LatLng ref = validHives.first.location;
+    final bool pumpFarAway =
+        (_syrupPump.location.latitude - ref.latitude).abs() > 0.02 ||
+        (_syrupPump.location.longitude - ref.longitude).abs() > 0.02;
+    final bool watererFarAway =
+        (_waterer.location.latitude - ref.latitude).abs() > 0.02 ||
+        (_waterer.location.longitude - ref.longitude).abs() > 0.02;
+    final bool weatherFarAway =
+        (_weatherStation.location.latitude - ref.latitude).abs() > 0.02 ||
+        (_weatherStation.location.longitude - ref.longitude).abs() > 0.02;
+    final bool isAtLegacyDefault =
+        (_syrupPump.location.latitude - 37.422200).abs() < 0.001 &&
+        (_syrupPump.location.longitude - (-122.084200)).abs() < 0.001;
+
+    if (_pumpMigratedInPrefs == true &&
+        !isAtLegacyDefault &&
+        !pumpFarAway &&
+        !watererFarAway &&
+        !weatherFarAway) {
+      return false;
+    }
 
     double maxLng = validHives.first.location.longitude;
     for (final h in validHives) {
@@ -1812,7 +1827,15 @@ class HiveRepository extends ChangeNotifier {
       targetLoc = LatLng(targetLat, maxLng + 0.00013 + tries * 0.00008);
     }
 
-    _syrupPump.location = targetLoc;
+    if (pumpFarAway || isAtLegacyDefault || _pumpMigratedInPrefs != true) {
+      _syrupPump.location = targetLoc;
+    }
+    if (watererFarAway) {
+      _waterer.location = LatLng(targetLoc.latitude + 0.00012, targetLoc.longitude);
+    }
+    if (weatherFarAway) {
+      _weatherStation.location = LatLng(targetLoc.latitude - 0.00012, targetLoc.longitude);
+    }
     _pumpMigratedInPrefs = true;
     getPrefs().then((prefs) {
       prefs.setBool('pump_placed_near_hives_v1', true);
@@ -4486,6 +4509,13 @@ class HiveRepository extends ChangeNotifier {
       hive.status = 'green';
     }
     hive.name = sanitizeHiveDisplayName(hive.name);
+
+    // Felerősítés után 3 napos nyugalom (lakat), hogy a család összeszokjon és ne zavarjuk meg
+    final DateTime lockUntil = DateTime.now().add(const Duration(days: 3));
+    if (hive.lockedUntil == null || hive.lockedUntil!.isBefore(lockUntil)) {
+      hive.lockedUntil = lockUntil;
+      hive.lockReason = 'Felerősítés utáni 3 napos nyugalom ($methodDesc)';
+    }
 
     final String fnLower = hive.familyFunction.toLowerCase();
     if (fnLower.contains('selejt') ||

@@ -1684,12 +1684,6 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                                     ),
                                                     const SizedBox(width: 6),
                                                     BoxInfoButton(box: box),
-                                                    const SizedBox(width: 6),
-                                                    const Icon(
-                                                      Icons.tune,
-                                                      color: Colors.amberAccent,
-                                                      size: 16,
-                                                    ),
                                                   ],
                                                 ),
                                               if (box.isActive) ...[
@@ -1755,6 +1749,45 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                                             },
                                           ),
                                         ],
+                                        Container(
+                                          margin: const EdgeInsets.only(right: 4),
+                                          decoration: BoxDecoration(
+                                            color: Colors.amberAccent
+                                                .withAlpha(32),
+                                            borderRadius: BorderRadius.circular(
+                                              10,
+                                            ),
+                                            border: Border.all(
+                                              color: Colors.amberAccent
+                                                  .withAlpha(140),
+                                            ),
+                                          ),
+                                          child: IconButton(
+                                            constraints: const BoxConstraints(
+                                              minWidth: 40,
+                                              minHeight: 40,
+                                            ),
+                                            padding: EdgeInsets.zero,
+                                            icon: const Icon(
+                                              Icons.settings_rounded,
+                                              color: Colors.amberAccent,
+                                              size: 22,
+                                            ),
+                                            tooltip:
+                                                'Torony konfigurálása (NFC / QR / kézi)',
+                                            onPressed: () async {
+                                              await Future.sync(
+                                                widget.onConfigurePressed,
+                                              );
+                                              if (mounted) {
+                                                repository.resolveLiveHive(
+                                                  widget.hive,
+                                                );
+                                                setState(() {});
+                                              }
+                                            },
+                                          ),
+                                        ),
                                         Switch(
                                           value: box.isActive,
                                           activeThumbColor: Colors.deepOrange,
