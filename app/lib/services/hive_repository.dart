@@ -497,7 +497,7 @@ class HiveRepository extends ChangeNotifier {
 
   Future<void> _loadConfig({bool notify = true}) async {
     final prefs = await getPrefs();
-    _supabaseUrl = prefs.getString('supabase_url') ?? '';
+    _supabaseUrl = normalizeSupabaseUrl(prefs.getString('supabase_url') ?? '');
     _supabaseAnonKey = prefs.getString('supabase_anon_key') ?? '';
     lastTomorrowPopupDay = prefs.getString('last_tomorrow_popup_day');
     _pumpMigratedInPrefs = prefs.getBool('pump_placed_near_hives_v1') == true;
@@ -1244,8 +1244,26 @@ class HiveRepository extends ChangeNotifier {
     }
   }
 
+  static String normalizeSupabaseUrl(String raw) {
+    String clean = raw.trim();
+    while (clean.endsWith('/')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    final lower = clean.toLowerCase();
+    for (final suffix in const ['/rest/v1', '/auth/v1', '/storage/v1', '/rest']) {
+      if (lower.endsWith(suffix)) {
+        clean = clean.substring(0, clean.length - suffix.length);
+        while (clean.endsWith('/')) {
+          clean = clean.substring(0, clean.length - 1);
+        }
+        break;
+      }
+    }
+    return clean;
+  }
+
   Future<void> setSupabaseConfig(String url, String anonKey) async {
-    _supabaseUrl = url.trim().replaceAll(RegExp(r'/$'), '');
+    _supabaseUrl = normalizeSupabaseUrl(url);
     _supabaseAnonKey = anonKey.trim();
     resetUnsupportedColumnsCache();
     final prefs = await getPrefs();

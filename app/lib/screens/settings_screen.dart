@@ -66,10 +66,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool? _isSendingP5Test;
   bool? _isRunningTestSync;
   String? _selectedTestHiveId;
+  GlobalKey? _supabaseConfigKeyField;
 
   bool get _testModeExpanded => _isTestModeExpanded ?? false;
   bool get _sendingP5Test => _isSendingP5Test ?? false;
   bool get _runningTestSync => _isRunningTestSync ?? false;
+  GlobalKey get _supabaseConfigKey => _supabaseConfigKeyField ??= GlobalKey();
+
+  void _jumpToSupabaseConfig() {
+    setState(() {
+      _isSupabaseConfigExpanded = true;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _supabaseConfigKey.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeOutCubic,
+          alignment: 0.1,
+        );
+      }
+    });
+  }
 
   // OTA / Firmware állapotok
   late bool _apEnabled;
@@ -1216,6 +1235,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                             ),
                           ),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.amberAccent,
+                                side: const BorderSide(
+                                  color: Colors.amberAccent,
+                                  width: 1.4,
+                                ),
+                                minimumSize: const Size(double.infinity, 44),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed: _jumpToSupabaseConfig,
+                              icon: const Icon(
+                                Icons.storage_rounded,
+                                size: 18,
+                              ),
+                              label: const Text(
+                                'Adatbázis-beállítások megnyitása',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ),
+                          ),
                         ],
                       ],
                     ],
@@ -1811,6 +1859,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 // --- SUPABASE BEÁLLÍTÁSOK ---
                 Container(
+                  key: _supabaseConfigKey,
                   margin: const EdgeInsets.only(bottom: 14),
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
@@ -1897,7 +1946,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           setState(() => _isTesting = true);
                                           await widget.repository
                                               .setSupabaseConfig(
-                                                _urlController.text,
+                                                HiveRepository.normalizeSupabaseUrl(
+                                                  _urlController.text,
+                                                ),
                                                 _keyController.text,
                                               );
                                           final result = await widget.repository
@@ -1951,8 +2002,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     ),
                                   ),
                                   onPressed: () async {
-                                    final trimmedUrl = _urlController.text
-                                        .trim();
+                                    final trimmedUrl =
+                                        HiveRepository.normalizeSupabaseUrl(
+                                          _urlController.text,
+                                        );
+                                    _urlController.text = trimmedUrl;
                                     final trimmedKey = _keyController.text
                                         .trim();
 
