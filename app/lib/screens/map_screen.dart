@@ -13,6 +13,7 @@ import '../services/hive_repository.dart';
 import '../services/location_compass_service.dart';
 import '../services/nfc_frame_service.dart';
 import '../services/ntfy_service.dart';
+import '../services/scan_input_validator.dart';
 import '../widgets/alert_dialogs.dart';
 import '../widgets/candy_icon.dart';
 import '../widgets/hive_config_dialog.dart';
@@ -1126,8 +1127,21 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
   }
 
   void _handleScannedCode(String code) {
-    final clean = code.trim();
-    if (clean.isEmpty) return;
+    final check = ScanInputValidator.validateAssetCode(code);
+    if (!check.isValid) {
+      if (ScanInputValidator.canShowRejectionFeedback()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Biztonsági szűrő: ${check.errorReason ?? 'Érvénytelen kód'}',
+            ),
+            backgroundColor: Colors.red.shade900,
+          ),
+        );
+      }
+      return;
+    }
+    final clean = check.sanitizedValue;
     HapticFeedback.mediumImpact();
 
     final found = _repository.findElementByCode(clean);

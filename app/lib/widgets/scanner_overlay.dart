@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import '../services/scan_input_validator.dart';
 import 'safe_camera_controller.dart';
 export 'safe_camera_controller.dart';
 
@@ -75,9 +76,24 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
             if (_hasDetected) return;
             final List<Barcode> barcodes = capture.barcodes;
             for (final barcode in barcodes) {
-              if (barcode.rawValue != null && barcode.rawValue!.isNotEmpty) {
+              final raw = barcode.rawValue;
+              if (raw != null && raw.isNotEmpty) {
+                final check = ScanInputValidator.validateAssetCode(raw);
+                if (!check.isValid) {
+                  if (mounted && ScanInputValidator.canShowRejectionFeedback()) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Biztonsági szűrő: ${check.errorReason ?? 'Érvénytelen QR-kód'}',
+                        ),
+                        backgroundColor: Colors.red.shade900,
+                      ),
+                    );
+                  }
+                  continue;
+                }
                 _hasDetected = true;
-                widget.onDetect(barcode.rawValue!);
+                widget.onDetect(check.sanitizedValue);
                 break;
               }
             }

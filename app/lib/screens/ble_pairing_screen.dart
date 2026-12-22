@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import '../services/scan_input_validator.dart';
 
 import '../services/boss_presence_service.dart';
 import '../widgets/safe_camera_controller.dart';
@@ -42,12 +43,28 @@ class _BlePairingScreenState extends State<BlePairingScreen> {
     final String raw = barcodes.first.rawValue ?? '';
     if (raw.isEmpty) return;
 
+    final check = ScanInputValidator.validateBlePairingQr(raw);
+    if (!check.isValid) {
+      if (ScanInputValidator.canShowRejectionFeedback()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Biztonsági szűrő: ${check.errorReason ?? 'Érvénytelen BLE QR-kód'}',
+            ),
+            backgroundColor: Colors.red.shade900,
+          ),
+        );
+      }
+      return;
+    }
+    final String safeRaw = check.sanitizedValue;
+
     // QR formátum ellenőrzés: pl. "KB_BLE:A1B2:PIN_123456" vagy egyszerű szerver név
     String serverName = 'BeeServer';
     String pin = '123456';
 
-    if (raw.contains('KB_BLE')) {
-      final parts = raw.split(':');
+    if (safeRaw.contains('KB_BLE')) {
+      final parts = safeRaw.split(':');
       if (parts.length >= 2) serverName = 'BeeServer_${parts[1]}';
       if (parts.length >= 3) pin = parts[2].replaceAll('PIN_', '');
     } else {

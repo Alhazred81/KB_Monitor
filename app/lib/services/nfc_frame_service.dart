@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'scan_input_validator.dart';
 
 class NfcTagReadEvent {
   final String uid;
@@ -111,9 +112,17 @@ class NfcFrameService {
             if (event is Map) {
               final String rawUid = (event['rawUid'] ?? event['uid'] ?? '')
                   .toString();
-              final String uid = normalizeSlixUid(
-                (event['uid'] ?? rawUid).toString(),
-              );
+              final String candidate = (event['uid'] ?? rawUid).toString();
+              final uidCheck = ScanInputValidator.validateNfcUid(candidate);
+              if (!uidCheck.isValid) {
+                if (ScanInputValidator.canShowRejectionFeedback()) {
+                  debugPrint(
+                    '[NFC BIZTONSÁGI SZŰRŐ] Elutasított tag: ${uidCheck.errorReason}',
+                  );
+                }
+                return;
+              }
+              final String uid = normalizeSlixUid(uidCheck.sanitizedValue);
               if (uid.isEmpty) return;
               final bool isIso = event['isIso15693'] == true;
               final String tech = (event['tech'] ?? '').toString().trim();
