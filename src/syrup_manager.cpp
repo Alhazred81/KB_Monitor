@@ -408,7 +408,7 @@ SyrupState syrupGetTankState(const char* tankId) {
 }
 
 bool syrupIsPumpAllowed(const char* tankId) {
-    if (!tankId) return true;
+    if (!tankId || tankId[0] == '\0') return false; // Fail-closed: ismeretlen tartálynál tiltva
     for (int i = 0; i < s_entryCount; i++) {
         if (strcmp(s_entries[i].tankId, tankId) == 0) {
             if (s_entries[i].state == SYRUP_BLINKING_RED || s_entries[i].isPumpInterlocked) {

@@ -175,13 +175,17 @@ class NfcFrameService {
     String? tagType,
     bool isSimulated = false,
   }) {
-    final String uid = normalizeSlixUid(rawUid);
-    if (uid.isEmpty) return false;
+    final check = ScanInputValidator.validateNfcUid(rawUid);
+    if (!check.isValid) {
+      debugPrint('NfcFrameService elutasított kézi/HID UID: ${check.errorReason}');
+      return false;
+    }
+    final String uid = check.sanitizedValue;
     final bool isIso = uid.length == 16 && uid.startsWith('E0');
     return _emitIfNotDuplicate(
       NfcTagReadEvent(
         uid: uid,
-        rawUid: rawUid.trim().toUpperCase(),
+        rawUid: uid,
         tagType: tagType ?? detectTagTypeFromUid(uid, isIso15693: isIso),
         isIso15693: isIso,
         readAt: DateTime.now(),

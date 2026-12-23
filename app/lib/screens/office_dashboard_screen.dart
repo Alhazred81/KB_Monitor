@@ -8,6 +8,7 @@ import 'package:printing/printing.dart';
 
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
+import '../services/scan_input_validator.dart';
 import '../widgets/hive_tower_icon.dart';
 import '../widgets/honey_pot_icon.dart';
 import '../widgets/safe_camera_controller.dart';
@@ -657,8 +658,24 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
                                 final barcodes = capture.barcodes;
                                 if (barcodes.isNotEmpty &&
                                     barcodes.first.rawValue != null) {
-                                  final scanned = barcodes.first.rawValue!;
-                                  executePrint(scanned);
+                                  final raw = barcodes.first.rawValue!;
+                                  final check =
+                                      ScanInputValidator.validateAssetCode(raw);
+                                  if (!check.isValid) {
+                                    if (ScanInputValidator.canShowRejectionFeedback() &&
+                                        mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Biztonsági szűrő: ${check.errorReason ?? 'Érvénytelen QR-kód'}',
+                                          ),
+                                          backgroundColor: Colors.red.shade900,
+                                        ),
+                                      );
+                                    }
+                                    return;
+                                  }
+                                  executePrint(check.sanitizedValue);
                                 }
                               },
                             ),

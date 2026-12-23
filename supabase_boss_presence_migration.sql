@@ -34,20 +34,36 @@ CREATE INDEX IF NOT EXISTS idx_apiary_presence_valid_until
 -- RLS engedélyezése anon / authenticated klienseknek (Flutter app + SIM7000G modem)
 ALTER TABLE public.apiary_presence ENABLE ROW LEVEL SECURITY;
 
+-- Korábbi túlságosan engedékeny policy eltávolítása; a szigorítást a supabase_enable_rls_all_tables.sql végzi
+DROP POLICY IF EXISTS allow_all_apiary_access ON public.apiary_presence;
+DROP POLICY IF EXISTS "allow_all_apiary_access" ON public.apiary_presence;
+
 DO $$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_policies
     WHERE schemaname = 'public'
       AND tablename = 'apiary_presence'
-      AND policyname = 'allow_all_apiary_access'
+      AND policyname = 'apiary_presence_read_policy'
   ) THEN
-    CREATE POLICY allow_all_apiary_access
+    CREATE POLICY apiary_presence_read_policy
+      ON public.apiary_presence
+      FOR SELECT
+      TO anon, authenticated
+      USING (public.can_read_apiary_data());
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = 'apiary_presence'
+      AND policyname = 'apiary_presence_write_policy'
+  ) THEN
+    CREATE POLICY apiary_presence_write_policy
       ON public.apiary_presence
       FOR ALL
       TO anon, authenticated
-      USING (true)
-      WITH CHECK (true);
+      USING (public.can_write_apiary_data())
+      WITH CHECK (public.can_write_apiary_data());
   END IF;
 END $$;
 
@@ -59,6 +75,7 @@ CREATE OR REPLACE FUNCTION public.is_boss_present(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
   rec RECORD;

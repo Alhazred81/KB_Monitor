@@ -120,7 +120,8 @@ COMMENT ON TABLE public.hive_workflows IS
 -- 4. ÁTLÁTHATÓ ÖSSZESÍTŐ NÉZET EMBERI OLVASÁSRA (public.v_workflow_steps_overview)
 -- (A Supabase Table Editor -> Views alatt egyetlen táblázatban látszik minden!)
 -- ----------------------------------------------------------------------------
-CREATE OR REPLACE VIEW public.v_workflow_steps_overview AS
+CREATE OR REPLACE VIEW public.v_workflow_steps_overview
+WITH (security_invoker = true) AS
 SELECT
   wt.sort_order AS folyamat_sorrend,
   wt.category AS kategoria,

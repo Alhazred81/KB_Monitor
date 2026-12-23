@@ -5,6 +5,7 @@
 #include "server_comm.h"
 #include "hive_msg.h"
 #include "ble_comm.h"
+#include "radio_crypto.h"
 #include "stolen_beacon.h"
 #include "sensors.h"
 #include "sensor_ring_buffer.h"
@@ -147,9 +148,32 @@ static uint16_t readMonitorBatteryMv() {
 void onReceive(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
     if (!mac_addr || !data || data_len <= 0) return;
 
-    // 1. Hagyományos bináris PairingData csomag kezelése
-    if (data_len == static_cast<int>(sizeof(PairingData)) && data[0] != '{') {
-        const PairingData* packet = reinterpret_cast<const PairingData*>(data);
+    uint8_t openedBuf[250];
+    const uint8_t* activeData = data;
+    int activeLen = data_len;
+    if (radioCryptoIsEnvelope(data, static_cast<size_t>(data_len))) {
+        size_t decLen = radioCryptoOpen(
+            mac_addr,
+            data,
+            static_cast<size_t>(data_len),
+            openedBuf,
+            sizeof(openedBuf)
+        );
+        if (decLen == 0) {
+            Serial.println("[RCRYPT] Elutasított/hamisított vagy replay szerver válasz!");
+            return;
+        }
+        activeData = openedBuf;
+        activeLen = static_cast<int>(decLen);
+    } else if (radioCryptoIsCustomKey()) {
+        Serial.println("[RCRYPT] Titkosítatlan szerver válasz elutasítva (egyedi kulcs aktív)!");
+        return;
+    }
+
+    // 1. Hagyományos bináris PairingData csomag kezelése (csak egyedi rádiókulcs nélkül!)
+    if (!radioCryptoIsCustomKey() &&
+        activeLen == static_cast<int>(sizeof(PairingData)) && activeData[0] != '{') {
+        const PairingData* packet = reinterpret_cast<const PairingData*>(activeData);
         if (packet->magic == 0x42454553 && packet->msgType == 0x01) {
             uint8_t primaryChan;
             wifi_second_chan_t secondChan;
@@ -178,8 +202,8 @@ void onReceive(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
     }
 
     // 2. JSON comm_ack / knock_ack feldolgozása a Szervertől
-    if (data[0] == '{') {
-        String ackStr(reinterpret_cast<const char*>(data), static_cast<unsigned int>(data_len));
+    if (activeData[0] == '{') {
+        String ackStr(reinterpret_cast<const char*>(activeData), static_cast<unsigned int>(activeLen));
         JsonDocument ackDoc;
         if (!deserializeJson(ackDoc, ackStr)) {
             String cType = ackDoc["comm_type"] | ackDoc["t"] | "";
@@ -262,11 +286,23 @@ static bool probeServerAcrossAllChannels() {
     }
     esp_now_register_recv_cb(onReceive);
 
+    radioCryptoInit();
     String myMac = WiFi.macAddress();
     char pingPayload[96];
     snprintf(pingPayload, sizeof(pingPayload),
              "{\"t\":\"server_ping\",\"m\":\"%s\",\"kv\":%lu}",
              myMac.c_str(), static_cast<unsigned long>(getAuthorizedBleKeysVersion()));
+    uint8_t sealedPing[250];
+    size_t sealedPingLen = radioCryptoSeal(
+        reinterpret_cast<const uint8_t*>(pingPayload),
+        strlen(pingPayload),
+        sealedPing,
+        sizeof(sealedPing)
+    );
+    if (sealedPingLen == 0) {
+        esp_now_deinit();
+        return false;
+    }
 
     for (uint8_t ch = 1; ch <= 13; ch++) {
         sAckReceived = false;
@@ -285,7 +321,7 @@ static bool probeServerAcrossAllChannels() {
             esp_now_add_peer(&p);
         }
 
-        esp_now_send(targetPeer, reinterpret_cast<const uint8_t*>(pingPayload), strlen(pingPayload));
+        esp_now_send(targetPeer, sealedPing, sealedPingLen);
 
         unsigned long t0 = millis();
         while ((millis() - t0) < 55UL) {
@@ -348,12 +384,20 @@ static bool quickSingleChannelServerCheck() {
 
     sAckReceived = false;
     if (esp_now_add_peer(&p) == ESP_OK) {
+        radioCryptoInit();
         String myMac = WiFi.macAddress();
         char pingPayload[96];
         snprintf(pingPayload, sizeof(pingPayload),
                  "{\"t\":\"server_ping\",\"m\":\"%s\",\"kv\":%lu}",
                  myMac.c_str(), static_cast<unsigned long>(getAuthorizedBleKeysVersion()));
-        if (esp_now_send(serverMac, reinterpret_cast<const uint8_t*>(pingPayload), strlen(pingPayload)) == ESP_OK) {
+        uint8_t sealedPing[250];
+        size_t sealedPingLen = radioCryptoSeal(
+            reinterpret_cast<const uint8_t*>(pingPayload),
+            strlen(pingPayload),
+            sealedPing,
+            sizeof(sealedPing)
+        );
+        if (sealedPingLen > 0 && esp_now_send(serverMac, sealedPing, sealedPingLen) == ESP_OK) {
             unsigned long t0 = millis();
             while ((millis() - t0) < 48UL) {
                 if (sAckReceived) break;
@@ -453,9 +497,22 @@ bool sendTelemetry(
 
     bool gotAck = false;
     if (esp_now_add_peer(&peerInfo) == ESP_OK) {
+        radioCryptoInit();
+        uint8_t sealedTel[250];
+        size_t sealedTelLen = radioCryptoSeal(
+            reinterpret_cast<const uint8_t*>(payload.c_str()),
+            payload.length(),
+            sealedTel,
+            sizeof(sealedTel)
+        );
+        if (sealedTelLen == 0) {
+            Serial.println("[RCRYPT] Hiba a telemetria titkosításakor (túl nagy csomag?)!");
+            esp_now_deinit();
+            return false;
+        }
         for (int attempt = 0; attempt < 2 && !gotAck; attempt++) {
             sAckReceived = false;
-            if (esp_now_send(serverMac, reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length()) == ESP_OK) {
+            if (esp_now_send(serverMac, sealedTel, sealedTelLen) == ESP_OK) {
                 unsigned long waitStart = millis();
                 while ((millis() - waitStart) < 180UL) {
                     if (sAckReceived) {

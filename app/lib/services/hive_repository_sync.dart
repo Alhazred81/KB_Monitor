@@ -2608,7 +2608,7 @@ extension HiveRepositorySync on HiveRepository {
     } catch (_) {}
     await _patchToSupabase(
       'apiary_presence',
-      'device_id=eq.$deviceId',
+      'device_id=eq.${Uri.encodeQueryComponent(deviceId)}',
       payload,
     );
   }
@@ -2619,7 +2619,10 @@ extension HiveRepositorySync on HiveRepository {
         .toUtc()
         .subtract(const Duration(minutes: 1))
         .toIso8601String();
-    await _patchToSupabase('apiary_presence', 'device_id=eq.$deviceId', {
+    await _patchToSupabase(
+      'apiary_presence',
+      'device_id=eq.${Uri.encodeQueryComponent(deviceId)}',
+      {
       'valid_until': expiredIso,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
     });

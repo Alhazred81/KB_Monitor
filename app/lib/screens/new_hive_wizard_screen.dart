@@ -9,6 +9,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
 import '../services/location_compass_service.dart';
+import '../services/scan_input_validator.dart';
 import '../widgets/safe_camera_controller.dart';
 import '../widgets/slix_box_frame_scanner_dialog.dart';
 
@@ -1182,9 +1183,25 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
                       if (barcodes.isNotEmpty &&
                           barcodes.first.rawValue != null &&
                           _activeScannerTarget != null) {
+                        final raw = barcodes.first.rawValue!;
+                        final check = ScanInputValidator.validateAssetCode(raw);
+                        if (!check.isValid) {
+                          if (ScanInputValidator.canShowRejectionFeedback() &&
+                              mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Biztonsági szűrő: ${check.errorReason ?? 'Érvénytelen QR-kód'}',
+                                ),
+                                backgroundColor: Colors.red.shade900,
+                              ),
+                            );
+                          }
+                          return;
+                        }
                         _assignScannedCode(
                           _activeScannerTarget!,
-                          barcodes.first.rawValue!,
+                          check.sanitizedValue,
                         );
                       }
                     },

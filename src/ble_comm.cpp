@@ -323,7 +323,9 @@ static bool verifyBleManufacturerPacket(const std::string& mfgData, String* outW
             if (diff < -6 || diff > 6) {
                 return false;
             }
-        } else if (prevStep > 0 && step30s < prevStep) {
+        }
+        // Szigorú replay-védelem óraszinkronnal és anélkül is: csak növekvő 30 mp-es ablak fogadható el
+        if (prevStep > 0 && step30s <= prevStep) {
             return false;
         }
 
@@ -671,10 +673,21 @@ String buildDataMuleJson() {
     return out;
 }
 
+static String sanitizeMacHex(const String& rawMac) {
+    String out;
+    out.reserve(16);
+    for (size_t i = 0; i < rawMac.length() && out.length() < 16; i++) {
+        char c = rawMac[i];
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) {
+            out += static_cast<char>(toupper(c));
+        }
+    }
+    return out;
+}
+
 bool applyMuleHiveConfigJson(const String& mac, bool locked, uint16_t acousticMin, const String& feedingMode) {
-    if (mac.length() < 4) return false;
-    String cleanMac = mac;
-    cleanMac.replace(":", "");
+    String cleanMac = sanitizeMacHex(mac);
+    if (cleanMac.length() < 4) return false;
     String fn = "/cfg_" + cleanMac + ".json";
 
     JsonDocument doc;
@@ -693,8 +706,8 @@ bool applyMuleHiveConfigJson(const String& mac, bool locked, uint16_t acousticMi
 }
 
 bool getMuleHiveConfig(const String& mac, bool* outLocked, uint16_t* outAcousticMin) {
-    String cleanMac = mac;
-    cleanMac.replace(":", "");
+    String cleanMac = sanitizeMacHex(mac);
+    if (cleanMac.length() < 4) return false;
     String fn = "/cfg_" + cleanMac + ".json";
     if (!LittleFS.exists(fn)) return false;
     File f = LittleFS.open(fn, FILE_READ);
@@ -874,9 +887,8 @@ class RxCallbacks : public NimBLECharacteristicCallbacks {
             resp["type"] = "airtag_key";
             resp["slot"] = slot;
             resp["pub_hex"] = pubHex;
-            if (privHex.length() > 0) {
-                resp["auto_priv_hex"] = privHex;
-            }
+            // Biztonság: a privát kulcs (auto_priv_hex) titkosítatlan BLE GATT-on soha nem kerül kiadásra!
+            (void)privHex;
             String out;
             serializeJson(resp, out);
             sendBleResponse(out);
@@ -904,7 +916,8 @@ class RxCallbacks : public NimBLECharacteristicCallbacks {
 
 // ─── Inicializálás ──────────────────────────────────────────
 void initBleServer() {
-    pinMode(PIN_HALL, INPUT_PULLUP);
+    // GPIO 34 (PIN_HALL) input-only láb belső felhúzó ellenállás nélkül -> külső 10k pull-up ajánlott!
+    pinMode(PIN_HALL, INPUT);
 
     String storedSecret = xteaLoadPref("boss_cfg", "secret_enc");
     storedSecret.trim();

@@ -704,12 +704,13 @@ extension HiveRepositoryWorkflows on HiveRepository {
   Future<int> syncPendingFramesAndCleanup() async {
     int processedCount = 0;
 
-    final unsyncedFrames = _pendingFrameAnalyses
-        .where((r) => !r.isSyncedWithCloud)
+    // Biztonsági őr: valódi felhős feltöltés nélkül nem töröljük a helyi fotókat,
+    // csak azokat takarítjuk el, amelyek már korábban igazoltan szinkronizálva lettek.
+    final syncedFrames = _pendingFrameAnalyses
+        .where((r) => r.isSyncedWithCloud)
         .toList();
-    for (var record in unsyncedFrames) {
+    for (var record in syncedFrames) {
       try {
-        record.isSyncedWithCloud = true;
         if (record.localImagePath.isNotEmpty &&
             !record.localImagePath.startsWith('camera://')) {
           final file = File(record.localImagePath);
@@ -719,20 +720,22 @@ extension HiveRepositoryWorkflows on HiveRepository {
         }
         processedCount++;
       } catch (e) {
-        debugPrint('Hiba a keret szinkronizálásakor: $e');
+        debugPrint('Hiba a keret fotó törlésekor: $e');
       }
     }
     _pendingFrameAnalyses.removeWhere((r) => r.isSyncedWithCloud);
 
-    final unsyncedVarroa = _pendingVarroaAnalyses
-        .where((r) => !r.isSyncedWithCloud)
+    final syncedVarroa = _pendingVarroaAnalyses
+        .where((r) => r.isSyncedWithCloud)
         .toList();
-    for (var record in unsyncedVarroa) {
+    for (var record in syncedVarroa) {
       try {
-        record.isSyncedWithCloud = true;
-        final file = File(record.localImagePath);
-        if (await file.exists()) {
-          await file.delete();
+        if (record.localImagePath.isNotEmpty &&
+            !record.localImagePath.startsWith('camera://')) {
+          final file = File(record.localImagePath);
+          if (await file.exists()) {
+            await file.delete();
+          }
         }
         processedCount++;
       } catch (e) {
@@ -740,6 +743,14 @@ extension HiveRepositoryWorkflows on HiveRepository {
       }
     }
     _pendingVarroaAnalyses.removeWhere((r) => r.isSyncedWithCloud);
+
+    final remainingPending =
+        _pendingFrameAnalyses.length + _pendingVarroaAnalyses.length;
+    if (remainingPending > 0) {
+      debugPrint(
+        'syncPendingFramesAndCleanup: $remainingPending db fotó helyben megtartva (még nincs felhős feltöltés).',
+      );
+    }
 
     _notifyListeners();
     return processedCount;

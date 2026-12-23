@@ -37,6 +37,10 @@ class NtfySiteChannel {
     if (!u.startsWith('http://') && !u.startsWith('https://')) {
       u = 'https://$u';
     }
+    // Ha auth token van megadva, nem engedünk titkosítatlan http:// kapcsolatot
+    if ((authToken ?? '').trim().isNotEmpty && u.startsWith('http://')) {
+      u = 'https://${u.substring(7)}';
+    }
     while (u.endsWith('/')) {
       u = u.substring(0, u.length - 1);
     }
@@ -46,7 +50,7 @@ class NtfySiteChannel {
   Uri get wsUri {
     final base = Uri.parse(normalizedBaseUrl);
     final wsScheme = base.scheme == 'http' ? 'ws' : 'wss';
-    final cleanTopic = topic.trim().replaceAll('/', '');
+    final cleanTopic = topic.trim().replaceAll(RegExp(r'[^A-Za-z0-9_\-]'), '');
     return base.replace(
       scheme: wsScheme,
       pathSegments: [

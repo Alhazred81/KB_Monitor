@@ -3,6 +3,7 @@
 #include "diag_log.h"
 #include "syrup_manager.h"
 #include "ble_comm.h"
+#include "radio_crypto.h"
 #include <WiFi.h>
 #include <ArduinoJson.h>
 #include <LittleFS.h>
@@ -219,9 +220,24 @@ void processIncomingJson(const String& payload, const String& protocol, const St
 
     addLogEntry(protocol, deviceMac, info);
 
-    String cleanMac = deviceMac;
-    cleanMac.replace(":", "");
-    String filename = "/" + commType + "_" + cleanMac + ".json";
+    String cleanMac;
+    cleanMac.reserve(16);
+    for (size_t i = 0; i < deviceMac.length() && cleanMac.length() < 16; i++) {
+        char c = deviceMac[i];
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) {
+            cleanMac += static_cast<char>(toupper(c));
+        }
+    }
+    if (cleanMac.length() < 4) {
+        Serial.println("[FS] Érvénytelen eszköz MAC – fájlírás elutasítva!");
+        return;
+    }
+    String safeType = "comm_misc";
+    if (commType == "comm_tel" || commType == "comm_audio" || commType == "comm_hb" ||
+        commType == "tel" || commType == "audio" || commType == "hb") {
+        safeType = commType;
+    }
+    String filename = "/" + safeType + "_" + cleanMac + ".json";
 
     File file = LittleFS.open(filename, FILE_WRITE);
     if (!file) {
@@ -293,15 +309,16 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
     String ackPayload;
     serializeJson(ackDoc, ackPayload);
 
-    // Kemény ESP-NOW 250 bájtos keretkorlát védelem: ha mégis túllépné, dobjuk az opcionális mezőket
-    if (ackPayload.length() > 250) {
+    // Kemény ESP-NOW 250 bájtos keretkorlát védelem (20B KBR1 AES-256-GCM overhead -> max 230B plaintext)
+    static constexpr size_t kMaxEspNowPlain = 250 - RADIO_CRYPTO_OVERHEAD;
+    if (ackPayload.length() > kMaxEspNowPlain) {
         ackDoc.remove("static_ble_key");
         ackDoc.remove("locked");
         ackDoc.remove("acoustic_min");
         ackPayload = "";
         serializeJson(ackDoc, ackPayload);
     }
-    if (ackPayload.length() > 250) {
+    if (ackPayload.length() > kMaxEspNowPlain) {
         ackDoc.remove("k");
         ackDoc.remove("kp");
         ackDoc.remove("kt");
@@ -324,10 +341,23 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
         esp_now_add_peer(&peerInfo);
     }
 
-    if (esp_now_send(mac_addr, (uint8_t *)ackPayload.c_str(), ackPayload.length()) != ESP_OK) {
+    uint8_t sealed[250];
+    size_t sealedLen = radioCryptoSeal(
+        reinterpret_cast<const uint8_t*>(ackPayload.c_str()),
+        ackPayload.length(),
+        sealed,
+        sizeof(sealed)
+    );
+    if (sealedLen == 0) {
+        Serial.println("[RCRYPT] Hiba az ESP-NOW nyugta titkosításakor!");
+        return;
+    }
+
+    if (esp_now_send(mac_addr, sealed, sealedLen) != ESP_OK) {
         Serial.println("[ESP-NOW] Hiba a nyugta küldésekor!");
     } else {
-        Serial.printf("[ESP-NOW] Válasz elküldve (Alvás: %ds)\n", (int)ackDoc["sleep_sec"]);
+        Serial.printf("[ESP-NOW] Titkosított válasz elküldve (%uB, Alvás: %ds)\n",
+                      static_cast<unsigned>(sealedLen), (int)ackDoc["sleep_sec"]);
     }
 }
 
@@ -354,8 +384,30 @@ static void handleEspNowPacket(const uint8_t *mac_addr, const uint8_t *incomingD
 
     int rssi = -65;
 
-    if (len == sizeof(HiveDataMsg) && incomingData[0] != '{') {
-        const HiveDataMsg* bin = reinterpret_cast<const HiveDataMsg*>(incomingData);
+    uint8_t openedBuf[ESPNOW_MAX_FRAME_LEN];
+    const uint8_t* activeData = incomingData;
+    int activeLen = len;
+    if (radioCryptoIsEnvelope(incomingData, static_cast<size_t>(len))) {
+        size_t decLen = radioCryptoOpen(
+            mac_addr,
+            incomingData,
+            static_cast<size_t>(len),
+            openedBuf,
+            sizeof(openedBuf)
+        );
+        if (decLen == 0) {
+            Serial.printf("[RCRYPT] Elutasított/hamisított vagy replay ESP-NOW csomag: %s\n", macStr);
+            return;
+        }
+        activeData = openedBuf;
+        activeLen = static_cast<int>(decLen);
+    } else if (radioCryptoIsCustomKey()) {
+        Serial.printf("[RCRYPT] Titkosítatlan ESP-NOW csomag elutasítva (egyedi kulcs aktív): %s\n", macStr);
+        return;
+    }
+
+    if (activeLen == sizeof(HiveDataMsg) && activeData[0] != '{') {
+        const HiveDataMsg* bin = reinterpret_cast<const HiveDataMsg*>(activeData);
         float vbat = bin->battery_mv / 1000.0f;
         updateNodeRamCache(String(macStr), bin->temp_c, bin->humidity_pct, vbat);
         if (bin->feed_distance_mm > 0) {
@@ -371,10 +423,10 @@ static void handleEspNowPacket(const uint8_t *mac_addr, const uint8_t *incomingD
         return;
     }
 
-    String payload = String((char*)incomingData, len);
+    String payload = String((char*)activeData, activeLen);
     Serial.printf("[ESP-NOW DIAG] Bejövő tőle: %s | Tartalom: %s\n", macStr, payload.c_str());
 
-    addEspNowLog(String(macStr), "Méret: " + String(len) + "b");
+    addEspNowLog(String(macStr), "Méret: " + String(activeLen) + "b");
 
     JsonDocument tempDoc;
     DeserializationError jsonErr = deserializeJson(tempDoc, payload);
@@ -397,7 +449,16 @@ static void handleEspNowPacket(const uint8_t *mac_addr, const uint8_t *incomingD
                     esp_now_add_peer(&peerInfo);
                 }
 
-                esp_now_send(mac_addr, (uint8_t*)ackPayload.c_str(), ackPayload.length());
+                uint8_t sealedAck[250];
+                size_t sealedAckLen = radioCryptoSeal(
+                    reinterpret_cast<const uint8_t*>(ackPayload.c_str()),
+                    ackPayload.length(),
+                    sealedAck,
+                    sizeof(sealedAck)
+                );
+                if (sealedAckLen > 0) {
+                    esp_now_send(mac_addr, sealedAck, sealedAckLen);
+                }
 
                 gRegMacAddress = String(macStr);
                 gNewlyPairedMonitorId = 99;
@@ -442,6 +503,7 @@ void processEspNowQueue() {
 }
 
 void initServerEspNow() {
+    radioCryptoInit();
     Serial.printf("[WIFI/ESP-NOW] Indítás a szinkronizált %d. csatornán...\n", gApChannel);
 
     if (!sEspNowRxQueue) {
@@ -516,7 +578,19 @@ bool sendLoraAck(const String& targetMac, int rssi) {
         serializeJson(ackDoc, ackPayload);
     }
 
-    int state = radio.transmit(ackPayload);
+    uint8_t sealedLora[255];
+    size_t sealedLoraLen = radioCryptoSeal(
+        reinterpret_cast<const uint8_t*>(ackPayload.c_str()),
+        ackPayload.length(),
+        sealedLora,
+        sizeof(sealedLora)
+    );
+    if (sealedLoraLen == 0) {
+        Serial.println("[RCRYPT] Hiba a LoRa nyugta titkosításakor!");
+        return false;
+    }
+
+    int state = radio.transmit(sealedLora, sealedLoraLen);
     radio.startReceive();
 
     if (state == RADIOLIB_ERR_NONE) {
@@ -528,6 +602,7 @@ bool sendLoraAck(const String& targetMac, int rssi) {
 }
 
 bool initServerLoRa() {
+    radioCryptoInit();
     if (!LittleFS.begin(true)) {
         Serial.println("[FS] LittleFS hiba!");
     }
@@ -554,10 +629,29 @@ bool initServerLoRa() {
 void handleLoRaReceive() {
     if (loraReceivedFlag) {
         loraReceivedFlag = false;
-        String payload;
-        int state = radio.readData(payload);
+        uint8_t rawLora[256];
+        size_t rxLen = radio.getPacketLength();
+        if (rxLen > sizeof(rawLora)) rxLen = sizeof(rawLora);
+        int state = (rxLen > 0) ? radio.readData(rawLora, rxLen) : RADIOLIB_ERR_RX_TIMEOUT;
 
-        if (state == RADIOLIB_ERR_NONE) {
+        if (state == RADIOLIB_ERR_NONE && rxLen > 0) {
+            uint8_t openedLora[256];
+            String payload;
+            if (radioCryptoIsEnvelope(rawLora, rxLen)) {
+                size_t decLen = radioCryptoOpen(nullptr, rawLora, rxLen, openedLora, sizeof(openedLora));
+                if (decLen == 0) {
+                    Serial.println("[RCRYPT] Elutasított/hamisított LoRa csomag!");
+                    radio.startReceive();
+                    return;
+                }
+                payload = String(reinterpret_cast<const char*>(openedLora), decLen);
+            } else if (radioCryptoIsCustomKey()) {
+                Serial.println("[RCRYPT] Titkosítatlan LoRa csomag elutasítva (egyedi kulcs aktív)!");
+                radio.startReceive();
+                return;
+            } else {
+                payload = String(reinterpret_cast<const char*>(rawLora), rxLen);
+            }
             JsonDocument tempDoc;
             if (!deserializeJson(tempDoc, payload)) {
                 String deviceMac = tempDoc["device_mac"] | "UNKNOWN";

@@ -21,6 +21,7 @@
 #include "wifi_sta.h"
 #include "syrup_manager.h"
 #include "ble_comm.h"
+#include "radio_crypto.h"
 
 #if IS_WIRED_CAN
 #include "can_comm.h"
@@ -222,12 +223,38 @@ void handleSerial() {
     while (modemSerial.available()) Serial.write(modemSerial.read());
     Serial.println();
   }
+  else if (cmd == "rkey") {
+    Serial.print("Rádió kulcs státusz: ");
+    Serial.println(radioCryptoIsCustomKey() ? "EGYEDI (szigorú AES-256-GCM)" : "IDEIGLENES ALAP (figyelem!)");
+    Serial.println("Ujjlenyomat (SHA-256): " + radioCryptoGetKeyFingerprint());
+  }
+  else if (cmd == "rkey gen") {
+    String gen = radioCryptoGenerateRandomKeyHex();
+    if (radioCryptoSetKeyHex(gen)) {
+      Serial.println("[RCRYPT] Új 256-bites rádió kulcs generálva és NVS-be mentve!");
+      Serial.println("Másold be a monitorokon (rkey <kulcs>): " + gen);
+      Serial.println("Ujjlenyomat: " + radioCryptoGetKeyFingerprint());
+    } else {
+      Serial.println("[RCRYPT] Hiba a kulcs mentésekor!");
+    }
+  }
+  else if (cmd.startsWith("rkey ")) {
+    String hex = cmd.substring(5);
+    hex.trim();
+    if (radioCryptoSetKeyHex(hex)) {
+      Serial.println("[RCRYPT] Közös rádió kulcs elmentve! Szigorú AES-256-GCM mód aktív.");
+      Serial.println("Ujjlenyomat: " + radioCryptoGetKeyFingerprint());
+    } else {
+      Serial.println("[RCRYPT] Hiba: pontosan 64 hexadecimális karakter kell!");
+    }
+  }
   else if (cmd == "help") {
     Serial.println("Parancsok:");
     Serial.println("  status   - modem/halozat allapot");
     Serial.println("  reinit   - modem ujraindit");
     Serial.println("  diag     - esemenynaplo");
     Serial.println("  ble      - BLE ablak nyitasa (180s)");
+    Serial.println("  rkey     - radio AES-256-GCM kulcs allapot (rkey gen / rkey <64hex>)");
     Serial.println("  at <cmd> - AT parancs kuldese (pl: at +CSQ)");
     Serial.println("  help     - ez a lista");
   }

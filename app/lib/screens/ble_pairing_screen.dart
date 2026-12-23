@@ -68,7 +68,7 @@ class _BlePairingScreenState extends State<BlePairingScreen> {
       if (parts.length >= 2) serverName = 'BeeServer_${parts[1]}';
       if (parts.length >= 3) pin = parts[2].replaceAll('PIN_', '');
     } else {
-      serverName = raw;
+      serverName = safeRaw;
     }
 
     // STEALTH VISSZAJELZÉS: A telefon vibrál egy erőset a kézben!

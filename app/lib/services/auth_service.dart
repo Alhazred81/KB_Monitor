@@ -200,10 +200,20 @@ class AuthService extends ChangeNotifier {
   // Helyi biztonsági feloldás (Arc / Ujjlenyomat + Kesztyűbarát 4-jegyű PIN + Terepi műszak)
   bool _isSessionLocked = false;
   String? _pinHash;
+  int _failedPinAttempts = 0;
+  DateTime? _pinLockoutUntil;
   bool _biometricEnabled = true;
   bool _deviceSupportsBiometrics = false;
   DateTime? _fieldShiftUntil;
   DateTime? _backgroundedAt;
+
+  int get failedPinAttempts => _failedPinAttempts;
+  int get pinLockoutRemainingSeconds {
+    if (_pinLockoutUntil == null) return 0;
+    final rem = _pinLockoutUntil!.difference(DateTime.now()).inSeconds;
+    return rem > 0 ? rem : 0;
+  }
+  bool get isPinLockedOut => pinLockoutRemainingSeconds > 0;
 
   // Telefon egyedi BLE kriptográfiai azonosítója (Supabase -> Szerver -> Monitorok)
   String _deviceId = '';
@@ -370,6 +380,14 @@ class AuthService extends ChangeNotifier {
     _tokenExpiresAt = expRaw != null ? DateTime.tryParse(expRaw) : null;
 
     _pinHash = prefs.getString('auth_pin_sha256');
+    _failedPinAttempts = prefs.getInt('auth_pin_failed_attempts') ?? 0;
+    final String? lockoutRaw = prefs.getString('auth_pin_lockout_until');
+    if (lockoutRaw != null) {
+      final parsedLockout = DateTime.tryParse(lockoutRaw);
+      if (parsedLockout != null && parsedLockout.isAfter(DateTime.now())) {
+        _pinLockoutUntil = parsedLockout;
+      }
+    }
     _biometricEnabled = prefs.getBool('auth_biometric_enabled') ?? true;
     final String? shiftRaw = prefs.getString('auth_field_shift_until');
     if (shiftRaw != null) {
@@ -797,16 +815,19 @@ class AuthService extends ChangeNotifier {
     try {
       final res = await _http
           .get(
-            Uri.parse('$base/rest/v1/user_profiles?id=eq.$_userId&select=*'),
+            Uri.parse(
+              '$base/rest/v1/user_profiles?id=eq.${Uri.encodeQueryComponent(_userId ?? '')}&select=*',
+            ),
             headers: _authedRestHeaders(),
           )
           .timeout(const Duration(seconds: 6));
 
       if (res.statusCode == 404) {
-        // A migráció még nem futott le: az első belépőt Főniként kezeljük helyben, és jelezzük az SQL futtatását!
+        // Biztonságos (fail-closed) viselkedés: ha a migráció még nem futott le,
+        // nem adunk automatikusan admin jogot, csak figyelmeztetjük a felhasználót.
         _migrationMissingWarning = true;
-        _role = 'admin';
-        _isApproved = true;
+        _role = 'viewer';
+        _isApproved = false;
         _isAccountActive = true;
         await _persistAuthState();
         notifyListeners();
@@ -910,7 +931,7 @@ class AuthService extends ChangeNotifier {
         await _http
             .patch(
               Uri.parse(
-                '$base/rest/v1/authorized_ble_devices?device_id=eq.$_deviceId',
+                '$base/rest/v1/authorized_ble_devices?device_id=eq.${Uri.encodeQueryComponent(_deviceId)}',
               ),
               headers: _authedRestHeaders(),
               body: jsonEncode({
@@ -954,19 +975,61 @@ class AuthService extends ChangeNotifier {
   // 2. BIOMETRIA (ARC / UJJLENYOMAT) + KESZTYŰBARÁT PIN + TEREPI MŰSZAK (3 ÓRA)
   // ==========================================================================
 
-  String _hashPin(String pin) {
+  bool _constantTimeEquals(String a, String b) {
+    if (a.length != b.length) return false;
+    int diff = 0;
+    for (int i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
+  String _legacyHashPin(String pin) {
     final bytes = utf8.encode('KB_BEE_PIN_2026::$pin');
     return sha256.convert(bytes).toString();
+  }
+
+  String _derivePinHashV2(String pin, String saltHex) {
+    final hmac = Hmac(sha256, utf8.encode(saltHex));
+    List<int> digest = hmac.convert(utf8.encode(pin)).bytes;
+    for (int i = 0; i < 10000; i++) {
+      digest = hmac.convert(digest).bytes;
+    }
+    return digest.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  String _hashPin(String pin) {
+    final rnd = math.Random.secure();
+    final saltHex = List.generate(
+      16,
+      (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    final derived = _derivePinHashV2(pin, saltHex);
+    return 'v2:$saltHex:$derived';
+  }
+
+  bool _verifyPinHash(String candidatePin, String storedHash) {
+    if (storedHash.startsWith('v2:')) {
+      final parts = storedHash.split(':');
+      if (parts.length != 3) return false;
+      final candidate = _derivePinHashV2(candidatePin, parts[1]);
+      return _constantTimeEquals(candidate, parts[2]);
+    }
+    return _constantTimeEquals(_legacyHashPin(candidatePin), storedHash);
   }
 
   Future<void> setFieldPin(String pin, {bool enableBiometrics = true}) async {
     final clean = pin.trim();
     if (clean.length < 4) return;
     _pinHash = _hashPin(clean);
+    _failedPinAttempts = 0;
+    _pinLockoutUntil = null;
     _biometricEnabled = enableBiometrics;
     _isSessionLocked = false;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('auth_pin_sha256', _pinHash!);
+    await prefs.remove('auth_pin_failed_attempts');
+    await prefs.remove('auth_pin_lockout_until');
     await prefs.setBool('auth_biometric_enabled', _biometricEnabled);
     unawaited(_syncBleBeaconAdvertising());
     notifyListeners();
@@ -980,8 +1043,23 @@ class AuthService extends ChangeNotifier {
   }
 
   bool unlockWithPin(String candidatePin, {bool activateFieldShift = false}) {
-    if (_pinHash == null) return false;
-    if (_hashPin(candidatePin.trim()) == _pinHash) {
+    if (_pinHash == null || isPinLockedOut) return false;
+    final clean = candidatePin.trim();
+    if (_verifyPinHash(clean, _pinHash!)) {
+      _failedPinAttempts = 0;
+      _pinLockoutUntil = null;
+      // Régi SHA-256 hash automatikus frissítése v2-re sikeres belépéskor
+      final bool needsUpgrade = !_pinHash!.startsWith('v2:');
+      if (needsUpgrade) {
+        _pinHash = _hashPin(clean);
+      }
+      SharedPreferences.getInstance().then((prefs) async {
+        await prefs.remove('auth_pin_failed_attempts');
+        await prefs.remove('auth_pin_lockout_until');
+        if (needsUpgrade && _pinHash != null) {
+          await prefs.setString('auth_pin_sha256', _pinHash!);
+        }
+      });
       _isSessionLocked = false;
       if (activateFieldShift) {
         unawaited(startFieldShift());
@@ -991,6 +1069,22 @@ class AuthService extends ChangeNotifier {
       notifyListeners();
       return true;
     }
+
+    _failedPinAttempts++;
+    if (_failedPinAttempts >= 5) {
+      final int shift = (_failedPinAttempts - 5).clamp(0, 4);
+      final int lockoutSec = (30 * (1 << shift)).clamp(30, 300);
+      _pinLockoutUntil = DateTime.now().add(Duration(seconds: lockoutSec));
+    }
+    final attemptsSnapshot = _failedPinAttempts;
+    final lockoutSnapshot = _pinLockoutUntil?.toIso8601String();
+    SharedPreferences.getInstance().then((prefs) async {
+      await prefs.setInt('auth_pin_failed_attempts', attemptsSnapshot);
+      if (lockoutSnapshot != null) {
+        await prefs.setString('auth_pin_lockout_until', lockoutSnapshot);
+      }
+    });
+    notifyListeners();
     return false;
   }
 
@@ -1217,7 +1311,9 @@ class AuthService extends ChangeNotifier {
 
       final res = await _http
           .patch(
-            Uri.parse('$base/rest/v1/user_profiles?id=eq.$targetUserId'),
+            Uri.parse(
+              '$base/rest/v1/user_profiles?id=eq.${Uri.encodeQueryComponent(targetUserId)}',
+            ),
             headers: _authedRestHeaders(),
             body: jsonEncode(patch),
           )
@@ -1247,7 +1343,7 @@ class AuthService extends ChangeNotifier {
       final res = await _http
           .patch(
             Uri.parse(
-              '$base/rest/v1/authorized_ble_devices?device_id=eq.$targetDeviceId',
+              '$base/rest/v1/authorized_ble_devices?device_id=eq.${Uri.encodeQueryComponent(targetDeviceId)}',
             ),
             headers: _authedRestHeaders(),
             body: jsonEncode({

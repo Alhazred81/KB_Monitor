@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
@@ -95,6 +97,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _serverFwPath;
   String? _monitorFwPath;
   HttpServer? _localOtaServer;
+  String? _otaServerToken;
 
   @override
   void initState() {
@@ -404,28 +407,82 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  bool _constantTimeEquals(String a, String b) {
+    if (a.length != b.length) return false;
+    int diff = 0;
+    for (int i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
+  String _generateOtaToken() {
+    final rnd = math.Random.secure();
+    return List.generate(
+      16,
+      (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+  }
+
   Future<void> _manageLocalOtaServer(bool enable) async {
     await _localOtaServer?.close(force: true);
     _localOtaServer = null;
+    _otaServerToken = null;
 
     if (!enable) return;
 
+    final String token = _generateOtaToken();
+    _otaServerToken = token;
+
     try {
       _localOtaServer = await HttpServer.bind(InternetAddress.anyIPv4, 8080);
+      if (kDebugMode) {
+        debugPrint(
+          'Helyi OTA HTTP szerver elindítva: http://<IP>:8080/ota/$token/{server,monitor}.bin',
+        );
+      }
       _localOtaServer!.listen((HttpRequest request) async {
-        final String path = request.uri.path;
-        String? targetFile;
+        final List<String> segments = request.uri.pathSegments;
+        final String? expectedToken = _otaServerToken;
 
-        if (path == '/server.bin') {
-          targetFile = _serverFwPath;
-        } else {
-          targetFile = _monitorFwPath ?? _serverFwPath;
+        // Szigorú útvonal- és token-ellenőrzés: csak GET /ota/<token>/server.bin vagy monitor.bin
+        if (request.method != 'GET' ||
+            expectedToken == null ||
+            segments.length != 3 ||
+            segments[0] != 'ota' ||
+            !_constantTimeEquals(segments[1], expectedToken)) {
+          request.response.statusCode = HttpStatus.forbidden;
+          request.response.write('Tiltott hozzaferes.');
+          await request.response.close();
+          return;
         }
 
-        if (targetFile != null && await File(targetFile).exists()) {
-          final file = File(targetFile);
+        final String fileName = segments[2];
+        String? targetFile;
+        if (fileName == 'server.bin') {
+          targetFile = _serverFwPath;
+        } else if (fileName == 'monitor.bin') {
+          targetFile = _monitorFwPath;
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+          request.response.write('Ismeretlen firmware celpont.');
+          await request.response.close();
+          return;
+        }
+
+        if (targetFile == null ||
+            !targetFile.toLowerCase().endsWith('.bin')) {
+          request.response.statusCode = HttpStatus.notFound;
+          request.response.write('Csak .bin firmware fajl szolgalhato ki.');
+          await request.response.close();
+          return;
+        }
+
+        final file = File(targetFile);
+        final stat = await file.stat();
+        if (stat.type == FileSystemEntityType.file) {
           request.response.headers.contentType = ContentType.binary;
-          request.response.contentLength = await file.length();
+          request.response.contentLength = stat.size;
           await request.response.addStream(file.openRead());
           await request.response.close();
         } else {

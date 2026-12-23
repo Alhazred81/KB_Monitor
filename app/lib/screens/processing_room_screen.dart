@@ -3,6 +3,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
+import '../services/scan_input_validator.dart';
 import '../widgets/safe_camera_controller.dart';
 import 'frame_management_screen.dart';
 import 'processing_room_frames_screen.dart';
@@ -1675,9 +1676,30 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
                                     final barcodes = capture.barcodes;
                                     if (barcodes.isNotEmpty &&
                                         barcodes.first.rawValue != null) {
-                                      final scanned = barcodes.first.rawValue!;
+                                      final raw = barcodes.first.rawValue!;
+                                      final check =
+                                          ScanInputValidator.validateAssetCode(
+                                            raw,
+                                          );
+                                      if (!check.isValid) {
+                                        if (ScanInputValidator.canShowRejectionFeedback() &&
+                                            mounted) {
+                                          ScaffoldMessenger.of(
+                                            context,
+                                          ).showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                'Biztonsági szűrő: ${check.errorReason ?? 'Érvénytelen QR-kód'}',
+                                              ),
+                                              backgroundColor:
+                                                  Colors.red.shade900,
+                                            ),
+                                          );
+                                        }
+                                        return;
+                                      }
                                       Navigator.pop(ctx);
-                                      _searchBoxByCode(scanned);
+                                      _searchBoxByCode(check.sanitizedValue);
                                     }
                                   },
                                 ),

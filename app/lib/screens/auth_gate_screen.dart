@@ -236,6 +236,14 @@ class _AuthGateScreenState extends State<AuthGateScreen>
           });
         }
       } else {
+        if (_auth.isPinLockedOut) {
+          setState(() {
+            _enteredPin = '';
+            _pinError =
+                'Túl sok hibás próbálkozás! Próbáld újra ${_auth.pinLockoutRemainingSeconds} mp múlva.';
+          });
+          return;
+        }
         final ok = _auth.unlockWithPin(
           _enteredPin,
           activateFieldShift: _activateShiftOnUnlock,
@@ -243,7 +251,9 @@ class _AuthGateScreenState extends State<AuthGateScreen>
         if (!ok) {
           setState(() {
             _enteredPin = '';
-            _pinError = 'Hibás PIN-kód!';
+            _pinError = _auth.isPinLockedOut
+                ? 'Túl sok hibás próbálkozás! Zárolva ${_auth.pinLockoutRemainingSeconds} mp-re.'
+                : 'Hibás PIN-kód! (${_auth.failedPinAttempts}/5)';
           });
         } else {
           setState(() {
