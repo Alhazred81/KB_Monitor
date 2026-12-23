@@ -502,11 +502,7 @@ extension _HiveDetailCardsPart on _HiveDetailSheetState {
                     ),
                   ),
                   Text(
-                    _uselessCount == 0
-                        ? 'Ne kapcsold be.'
-                        : _HiveDetailSheetState._uselessMessages[
-                            (_uselessCount - 1) %
-                                _HiveDetailSheetState._uselessMessages.length],
+                    _uselessStatusText(),
                     style: const TextStyle(
                       color: Colors.white54,
                       fontSize: 11,

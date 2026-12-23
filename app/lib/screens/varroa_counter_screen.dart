@@ -853,8 +853,57 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
                         IconButton(
                           icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
                           tooltip: 'Fotó törlése',
-                          onPressed: () {
-                            setState(() => _photoSectors.removeAt(index));
+                          onPressed: () async {
+                            final bool? confirmed = await showDialog<bool>(
+                              context: context,
+                              builder: (ctx) => AlertDialog(
+                                backgroundColor: const Color(0xFF1E293B),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                title: const Text(
+                                  'Szektorfotó törlése?',
+                                  style: TextStyle(color: Colors.amberAccent),
+                                ),
+                                content: Text(
+                                  'Biztosan törlöd a(z) "${sec.label}" fotót és az atka-jelöléseit?',
+                                  style: const TextStyle(color: Colors.white70),
+                                ),
+                                actions: [
+                                  SizedBox(
+                                    height: 44,
+                                    child: TextButton(
+                                      onPressed: () => Navigator.pop(ctx, false),
+                                      child: const Text(
+                                        'Mégse',
+                                        style: TextStyle(color: Colors.white70),
+                                      ),
+                                    ),
+                                  ),
+                                  SizedBox(
+                                    height: 44,
+                                    child: ElevatedButton(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: Colors.redAccent,
+                                        foregroundColor: Colors.white,
+                                      ),
+                                      onPressed: () => Navigator.pop(ctx, true),
+                                      child: const Text('Törlés'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (confirmed != true) return;
+                            try {
+                              final f = File(sec.imagePath);
+                              if (await f.exists()) {
+                                await f.delete();
+                              }
+                            } catch (_) {}
+                            if (mounted) {
+                              setState(() => _photoSectors.removeAt(index));
+                            }
                           },
                         ),
                       ],

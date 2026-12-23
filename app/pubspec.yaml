@@ -29,7 +29,7 @@ dependencies:
   crypto: ^3.0.8
   flutter_blue_plus: ^2.3.16
 
-  web_socket_channel: any
+  web_socket_channel: ^3.0.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -29,6 +31,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
   String? _pinError;
   bool _activateShiftOnUnlock = true;
   bool _didAutoPromptBio = false;
+  Timer? _lockoutTicker;
 
   @override
   void initState() {
@@ -36,7 +39,9 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     WidgetsBinding.instance.addObserver(this);
     _auth.addListener(_onAuthChanged);
     _auth.init().then((_) {
-      if (mounted && _auth.isSessionLocked) {
+      if (!mounted) return;
+      _ensureLockoutTicker();
+      if (_auth.isSessionLocked) {
         _triggerAutoBiometricOnce();
       }
     });
@@ -44,6 +49,8 @@ class _AuthGateScreenState extends State<AuthGateScreen>
 
   @override
   void dispose() {
+    _lockoutTicker?.cancel();
+    _lockoutTicker = null;
     _auth.closeNetworkConnections();
     WidgetsBinding.instance.removeObserver(this);
     _auth.removeListener(_onAuthChanged);
@@ -85,8 +92,39 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     });
   }
 
+  void _ensureLockoutTicker() {
+    if (!_auth.isPinLockedOut) {
+      _lockoutTicker?.cancel();
+      _lockoutTicker = null;
+      return;
+    }
+    if (_lockoutTicker != null) return;
+    _lockoutTicker = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        _lockoutTicker = null;
+        return;
+      }
+      if (_auth.isPinLockedOut) {
+        setState(() {
+          _pinError =
+              'Túl sok hibás próbálkozás! Zárolva ${_auth.pinLockoutRemainingSeconds} mp-re.';
+        });
+      } else {
+        t.cancel();
+        _lockoutTicker = null;
+        setState(() {
+          _pinError = null;
+        });
+      }
+    });
+  }
+
   void _onAuthChanged() {
-    if (mounted) setState(() {});
+    if (mounted) {
+      _ensureLockoutTicker();
+      setState(() {});
+    }
   }
 
   Future<void> _showSupabaseQuickConfigDialog() async {
@@ -238,6 +276,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
         }
       } else {
         if (_auth.isPinLockedOut) {
+          _ensureLockoutTicker();
           setState(() {
             _enteredPin = '';
             _pinError =
@@ -250,6 +289,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
           activateFieldShift: _activateShiftOnUnlock,
         );
         if (!ok) {
+          _ensureLockoutTicker();
           setState(() {
             _enteredPin = '';
             _pinError = _auth.isPinLockedOut
@@ -257,6 +297,8 @@ class _AuthGateScreenState extends State<AuthGateScreen>
                 : 'Hibás PIN-kód! (${_auth.failedPinAttempts}/5)';
           });
         } else {
+          _lockoutTicker?.cancel();
+          _lockoutTicker = null;
           setState(() {
             _enteredPin = '';
             _pinError = null;

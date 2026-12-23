@@ -900,7 +900,14 @@ class RxCallbacks : public NimBLECharacteristicCallbacks {
             resp["comm_mode"] = IS_WIRED_CAN ? "wired_can" : "wireless";
             resp["uptime"] = millis() / 1000;
             resp["rssi"] = WiFi.RSSI();
-            resp["vbat"] = 4.15;
+            double realVbat = 0.0;
+#if defined(PIN_BAT_ADC) && (PIN_BAT_ADC < 6 || PIN_BAT_ADC > 11)
+            uint32_t mv = analogReadMilliVolts(PIN_BAT_ADC) * 2UL;
+            if (mv >= 2500UL && mv <= 4500UL) {
+                realVbat = mv / 1000.0;
+            }
+#endif
+            resp["vbat"] = serialized(String(realVbat, 2));
             resp["boss_present"] = isBossMaintenanceActive();
             resp["remaining_sec"] = getBossMaintenanceRemainingSec();
             resp["mule_nodes"] = gRadioNodeCount;

@@ -20,6 +20,7 @@ export 'hive_notifications.dart';
 export 'hive_tasks_calendar.dart';
 
 part 'hive_repository_sync.dart';
+part 'hive_repository_sync_queue.dart';
 part 'hive_repository_workflows.dart';
 part 'hive_repository_frames.dart';
 part 'hive_repository_boxes.dart';

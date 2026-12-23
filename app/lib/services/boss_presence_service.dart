@@ -334,11 +334,6 @@ class BossPresenceService extends ChangeNotifier {
     }
   }
 
-  void _startBleAutoWatchLoop() {
-    _bleScanTimer?.cancel();
-    _bleScanTimer = null;
-  }
-
   /// Riasztási eseménynél egyetlen célzott helyi kézfogási kísérlet indítása.
   Future<bool> triggerAlarmHandshake({int durationMinutes = 45}) async {
     return tryLocalServerHandshake(durationMinutes: durationMinutes);
@@ -641,6 +636,9 @@ class BossPresenceService extends ChangeNotifier {
       return false;
     } finally {
       await scanSub?.cancel();
+      try {
+        await FlutterBluePlus.stopScan();
+      } catch (_) {}
       await notifySub?.cancel();
       try {
         await foundDevice?.disconnect();

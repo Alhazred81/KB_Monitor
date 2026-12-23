@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../hive_model.dart';
 import '../screens/box_top_view_screen.dart';
@@ -75,16 +76,39 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
     '…de tényleg vissza fogom kapcsolni.',
   ];
 
+  String _uselessStatusText() {
+    if (_uselessCount == 0) return 'Ne kapcsold be.';
+    if (_uselessCount == 10) {
+      return '10× próbáltad! A méhek már fogadásokat kötnek rád.';
+    }
+    if (_uselessCount == 25) {
+      return '25×! Hivatalosan is kitartóbb vagy egy anyarácsnál.';
+    }
+    if (_uselessCount == 50) {
+      return '50×! Gratulálok, feloldottad a Semmi Arany Fokozatát 🏆';
+    }
+    return _uselessMessages[(_uselessCount - 1) % _uselessMessages.length];
+  }
+
   void _triggerUselessButton(bool nextValue) {
     if (!nextValue) return;
     _uselessResetTimer?.cancel();
+    HapticFeedback.lightImpact();
+    final int nextCount = _uselessCount + 1;
     setState(() {
       _uselessSwitchOn = true;
-      _uselessPressCount = _uselessCount + 1;
+      _uselessPressCount = nextCount;
     });
-    final int delayMs = 450 + ((_uselessCount % 4) * 140);
+    final bool isMilestone =
+        nextCount == 10 || nextCount == 25 || nextCount == 50;
+    final int delayMs = 450 + ((nextCount % 4) * 140);
     _uselessResetTimer = Timer(Duration(milliseconds: delayMs), () {
       if (!mounted) return;
+      if (isMilestone) {
+        HapticFeedback.vibrate();
+      } else {
+        HapticFeedback.heavyImpact();
+      }
       setState(() {
         _uselessSwitchOn = false;
       });
