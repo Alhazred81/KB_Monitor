@@ -128,11 +128,8 @@ class ScanInputValidator {
     }
     if (!_assetCodeAllowlist.hasMatch(val)) {
       return ScanValidationResult.reject(
-        'Érvénytelen karakterek az azonosítóban (csak A-Z, 0-9, :, _, -, ., / engedélyezett).',
+        'Érvénytelen karakterek az azonosítóban (csak A-Z, 0-9, :, _, -, . engedélyezett).',
       );
-    }
-    if (val.startsWith('/') || val.endsWith('/') || val.contains('//')) {
-      return ScanValidationResult.reject('Érvénytelen elválasztó forma a kódban.');
     }
     return ScanValidationResult.ok(val);
   }

@@ -2,6 +2,7 @@
 
 #include <LittleFS.h>
 #include "modem_mgr.h"
+#include "modem_tls.h"
 
 unsigned long gSmsTotalReceived = 0;
 unsigned long gLastSmsPoll = 0;
@@ -614,11 +615,7 @@ bool sendNtfyAlert(const String& message) {
   modemSerial.println("AT+SHDISC");
   diagAddWithTimestamp("STEP SHDISC: " + modemReadUntilFinal(1000));
 
-  modemSerial.println("AT+CSSLCFG=\"sslversion\",1,4");
-  diagAddWithTimestamp("STEP SSLVER: " + modemReadUntilFinal(1000));
-
-  modemSerial.println("AT+CSSLCFG=\"authmode\",1,0");
-  diagAddWithTimestamp("STEP AUTHMODE: " + modemReadUntilFinal(1000));
+  modemTlsConfigureHttps(1);
 
   modemSerial.println("AT+SHCONF=\"URL\",\"" + url + "\"");
   diagAddWithTimestamp("STEP CONF URL: " + modemReadUntilFinal(1500));

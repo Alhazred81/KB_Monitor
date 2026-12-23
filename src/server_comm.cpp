@@ -36,7 +36,9 @@ uint8_t gMonitorId = 1;
 // ─── ESP-NOW comm_ack Vételi Szinkron Állapot ──────────────────────────────
 static volatile bool     sAckReceived = false;
 static volatile bool     sAckBossPresent = false;
-static volatile uint32_t sAckSleepSec = 300;
+RTC_DATA_ATTR static uint32_t sAckSleepSec = 300;
+RTC_DATA_ATTR static bool     sRtcHiveLocked = false;
+RTC_DATA_ATTR static uint16_t sRtcAcousticMin = 60;
 static volatile uint8_t  sDiscoveredServerMac[6] = {0};
 static volatile bool     sDiscoveredMacValid = false;
 
@@ -221,6 +223,13 @@ void onReceive(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
                 uint32_t slp = ackDoc["sleep_sec"] | 0;
                 if (slp >= 5 && slp <= 7200) {
                     sAckSleepSec = slp;
+                }
+                if (ackDoc["locked"].is<bool>()) {
+                    sRtcHiveLocked = ackDoc["locked"].as<bool>();
+                }
+                uint16_t acMin = ackDoc["acoustic_min"] | 0;
+                if (acMin > 0) {
+                    sRtcAcousticMin = acMin;
                 }
 
                 // Valós UTC óra szinkronizálása a 0xBEE5 30 mp-es TOTP ellenőrzéshez
@@ -840,6 +849,9 @@ void runMonitorWakeCycle() {
     double bands[8] = {0};
     float zcr = 0.0f;
     if (!movementPending) {
+        i2c2Init();
+        gAht20.enabled = true;
+        gBmp280.enabled = true;
         aht20Poll();
         bmp280Poll();
     }

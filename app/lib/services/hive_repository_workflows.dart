@@ -69,7 +69,7 @@ extension HiveRepositoryWorkflows on HiveRepository {
     final Map<String, dynamic> payload = state.toJson(includeId: false);
     _deleteFromSupabase(
       'hive_workflows',
-      'monitor_mac=eq.$hiveId&workflow_code=eq.$workflowCode',
+      'monitor_mac=eq.${Uri.encodeQueryComponent(hiveId)}&workflow_code=eq.${Uri.encodeQueryComponent(workflowCode)}',
     );
     _postToSupabase('hive_workflows', payload).then((inserted) {
       final int? newId = (inserted?['id'] as num?)?.toInt();
@@ -84,7 +84,7 @@ extension HiveRepositoryWorkflows on HiveRepository {
     );
     _deleteFromSupabase(
       'hive_workflows',
-      'monitor_mac=eq.$hiveId&workflow_code=eq.$workflowCode',
+      'monitor_mac=eq.${Uri.encodeQueryComponent(hiveId)}&workflow_code=eq.${Uri.encodeQueryComponent(workflowCode)}',
     );
     saveHivesBoxesLocally(immediate: true);
   }
@@ -104,7 +104,10 @@ extension HiveRepositoryWorkflows on HiveRepository {
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       });
     } else {
-      _patchToSupabase('workflow_templates', 'code=eq.${template.code}', {
+      _patchToSupabase(
+        'workflow_templates',
+        'code=eq.${Uri.encodeQueryComponent(template.code)}',
+        {
         ...template.toJson(),
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       });
@@ -116,8 +119,14 @@ extension HiveRepositoryWorkflows on HiveRepository {
   void deleteWorkflowTemplate(String code) {
     workflowTemplates.removeWhere((t) => t.code == code);
     workflowSteps.removeWhere((s) => s.workflowCode == code);
-    _deleteFromSupabase('workflow_steps', 'workflow_code=eq.$code');
-    _deleteFromSupabase('workflow_templates', 'code=eq.$code');
+    _deleteFromSupabase(
+      'workflow_steps',
+      'workflow_code=eq.${Uri.encodeQueryComponent(code)}',
+    );
+    _deleteFromSupabase(
+      'workflow_templates',
+      'code=eq.${Uri.encodeQueryComponent(code)}',
+    );
     saveHivesBoxesLocally();
     _notifyListeners();
   }
@@ -130,7 +139,7 @@ extension HiveRepositoryWorkflows on HiveRepository {
     } else {
       _patchToSupabase(
         'workflow_steps',
-        'workflow_code=eq.${step.workflowCode}&step_order=eq.${step.stepOrder}',
+        'workflow_code=eq.${Uri.encodeQueryComponent(step.workflowCode)}&step_order=eq.${step.stepOrder}',
         payload,
       );
     }
@@ -167,7 +176,7 @@ extension HiveRepositoryWorkflows on HiveRepository {
     } else {
       _deleteFromSupabase(
         'workflow_steps',
-        'workflow_code=eq.${step.workflowCode}&step_order=eq.${step.stepOrder}',
+        'workflow_code=eq.${Uri.encodeQueryComponent(step.workflowCode)}&step_order=eq.${step.stepOrder}',
       );
     }
     saveHivesBoxesLocally();
@@ -552,8 +561,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _patchToSupabase(
       'treatments',
       onlyCageTasks
-          ? 'monitor_mac=eq.$hiveId&is_completed=eq.false&treatment_type=ilike.*Anyakalitka*'
-          : 'monitor_mac=eq.$hiveId&is_completed=eq.false&treatment_type=ilike.*Any*',
+          ? 'monitor_mac=eq.${Uri.encodeQueryComponent(hiveId)}&is_completed=eq.false&treatment_type=ilike.*Anyakalitka*'
+          : 'monitor_mac=eq.${Uri.encodeQueryComponent(hiveId)}&is_completed=eq.false&treatment_type=ilike.*Any*',
       {'is_completed': true, 'updated_at': nowUtcIso},
     );
 
@@ -666,7 +675,7 @@ extension HiveRepositoryWorkflows on HiveRepository {
           } else {
             _patchToSupabase(
               'bodies',
-              'monitor_mac=eq.${hive.id}&body_function=eq.bottom',
+              'monitor_mac=eq.${Uri.encodeQueryComponent(hive.id)}&body_function=eq.bottom',
               patchData,
             );
           }
@@ -677,7 +686,7 @@ extension HiveRepositoryWorkflows on HiveRepository {
     evaluateColonyRelapses(onlyHive: hive, notify: false);
     _patchToSupabase(
       'monitors',
-      'mac_address=eq.${hive.id}',
+      'mac_address=eq.${Uri.encodeQueryComponent(hive.id)}',
       _buildMonitorPayload(hive),
     );
 
@@ -730,9 +739,14 @@ extension HiveRepositoryWorkflows on HiveRepository {
         .toList();
     for (var record in syncedVarroa) {
       try {
-        if (record.localImagePath.isNotEmpty &&
-            !record.localImagePath.startsWith('camera://')) {
-          final file = File(record.localImagePath);
+        for (final rawPath in record.localImagePath.split(';')) {
+          final cleanPath = rawPath.trim();
+          if (cleanPath.isEmpty ||
+              cleanPath.startsWith('camera://') ||
+              cleanPath == 'live_ar_detection') {
+            continue;
+          }
+          final file = File(cleanPath);
           if (await file.exists()) {
             await file.delete();
           }

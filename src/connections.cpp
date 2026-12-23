@@ -233,8 +233,9 @@ void processIncomingJson(const String& payload, const String& protocol, const St
         return;
     }
     String safeType = "comm_misc";
-    if (commType == "comm_tel" || commType == "comm_audio" || commType == "comm_hb" ||
-        commType == "tel" || commType == "audio" || commType == "hb") {
+    if (commType == "comm_tel" || commType == "comm_aud" || commType == "comm_audio" ||
+        commType == "comm_hb" || commType == "tel" || commType == "aud" ||
+        commType == "audio" || commType == "hb") {
         safeType = commType;
     }
     String filename = "/" + safeType + "_" + cleanMac + ".json";
@@ -559,18 +560,33 @@ bool sendLoraAck(const String& targetMac, int rssi) {
         }
     }
 
+    bool cfgLocked = false;
+    uint16_t cfgAcousticMin = 60;
+    if (getMuleHiveConfig(targetMac, &cfgLocked, &cfgAcousticMin)) {
+        ackDoc["locked"] = cfgLocked;
+        ackDoc["acoustic_min"] = cfgAcousticMin;
+    }
+
+    uint32_t remSec = 0;
+    if (syrupIsMonitorInSztoj(targetMac.c_str(), &remSec)) {
+        ackDoc["cmd"] = "sztoj";
+        ackDoc["sztoj"] = true;
+        ackDoc["sleep_sec"] = remSec > 0 ? remSec : 300;
+    }
+
     String ackPayload;
     serializeJson(ackDoc, ackPayload);
 
-    // Kemény ESP-NOW 250 bájtos keretkorlát védelem: ha mégis túllépné, dobjuk az opcionális mezőket
-    if (ackPayload.length() > 250) {
+    uint8_t sealedLora[255];
+    static constexpr size_t kMaxLoraPlain = sizeof(sealedLora) - RADIO_CRYPTO_OVERHEAD;
+    if (ackPayload.length() > kMaxLoraPlain) {
         ackDoc.remove("static_ble_key");
         ackDoc.remove("locked");
         ackDoc.remove("acoustic_min");
         ackPayload = "";
         serializeJson(ackDoc, ackPayload);
     }
-    if (ackPayload.length() > 250) {
+    if (ackPayload.length() > kMaxLoraPlain) {
         ackDoc.remove("k");
         ackDoc.remove("kp");
         ackDoc.remove("kt");
@@ -578,7 +594,6 @@ bool sendLoraAck(const String& targetMac, int rssi) {
         serializeJson(ackDoc, ackPayload);
     }
 
-    uint8_t sealedLora[255];
     size_t sealedLoraLen = radioCryptoSeal(
         reinterpret_cast<const uint8_t*>(ackPayload.c_str()),
         ackPayload.length(),
@@ -654,7 +669,21 @@ void handleLoRaReceive() {
             }
             JsonDocument tempDoc;
             if (!deserializeJson(tempDoc, payload)) {
-                String deviceMac = tempDoc["device_mac"] | "UNKNOWN";
+                String deviceMac = tempDoc["device_mac"] | tempDoc["m"] | "UNKNOWN";
+                if (radioCryptoIsEnvelope(rawLora, rxLen) && deviceMac != "UNKNOWN") {
+                    unsigned int macVals[6] = {0};
+                    if (sscanf(deviceMac.c_str(), "%2x:%2x:%2x:%2x:%2x:%2x",
+                               &macVals[0], &macVals[1], &macVals[2],
+                               &macVals[3], &macVals[4], &macVals[5]) == 6) {
+                        uint8_t macBytes[6];
+                        for (int i = 0; i < 6; i++) macBytes[i] = static_cast<uint8_t>(macVals[i]);
+                        if (!radioCryptoCheckReplayForEnvelope(macBytes, rawLora, rxLen)) {
+                            Serial.printf("[RCRYPT] Replay LoRa csomag elutasítva: %s\n", deviceMac.c_str());
+                            radio.startReceive();
+                            return;
+                        }
+                    }
+                }
                 int rssi = radio.getRSSI();
                 processIncomingJson(payload, "LORA", deviceMac);
                 if (deviceMac != "UNKNOWN") sendLoraAck(deviceMac, rssi);

@@ -37,3 +37,10 @@ size_t radioCryptoOpen(
 
 // Gyors fejléc-ellenőrzés (KBR1 magic)
 bool radioCryptoIsEnvelope(const uint8_t* buf, size_t len);
+
+// Utólagos replay-ellenőrzés (pl. LoRa csomagnál, amikor a küldő MAC csak visszafejtés után ismert)
+bool radioCryptoCheckReplayForEnvelope(
+    const uint8_t senderMac[6],
+    const uint8_t* inBuf,
+    size_t inLen
+);

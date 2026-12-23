@@ -3,12 +3,12 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'alarm_sound_service.dart';
 import 'hive_repository.dart';
+import 'secure_kv_store.dart';
 
 class NtfySiteChannel {
   final String id;
@@ -237,8 +237,10 @@ class NtfyService extends ChangeNotifier {
   }
 
   Future<void> _loadCachedChannels() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_prefsKey);
+    final raw = await SecureKvStore.instance.read(
+      _prefsKey,
+      legacyPrefsKey: _prefsKey,
+    );
     _channels
       ..clear()
       ..addAll(NtfySiteChannel.decodeList(raw));
@@ -246,10 +248,10 @@ class NtfyService extends ChangeNotifier {
   }
 
   Future<void> _saveCachedChannels() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    await SecureKvStore.instance.write(
       _prefsKey,
       NtfySiteChannel.encodeList(List<NtfySiteChannel>.from(_channels)),
+      removeLegacyPrefsKey: _prefsKey,
     );
   }
 

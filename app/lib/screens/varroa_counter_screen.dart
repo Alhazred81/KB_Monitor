@@ -339,49 +339,71 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
 
                   // Nagyítható kép interaktív pontokkal
                   Expanded(
-                    child: InteractiveViewer(
-                      minScale: 1.0,
-                      maxScale: 5.0,
-                      child: GestureDetector(
-                        onTapDown: (details) {
-                          final RenderBox box = dialogCtx.findRenderObject() as RenderBox;
-                          final local = details.localPosition;
-                          final norm = Offset(
-                            (local.dx / box.size.width).clamp(0.02, 0.98),
-                            (local.dy / box.size.height).clamp(0.02, 0.98),
-                          );
+                    child: Builder(
+                      builder: (_) {
+                        final imageKey = GlobalKey();
+                        return InteractiveViewer(
+                          minScale: 1.0,
+                          maxScale: 5.0,
+                          child: GestureDetector(
+                            onTapDown: (details) {
+                              final renderObj =
+                                  imageKey.currentContext?.findRenderObject();
+                              if (renderObj is! RenderBox ||
+                                  !renderObj.hasSize ||
+                                  renderObj.size.width <= 0 ||
+                                  renderObj.size.height <= 0) {
+                                return;
+                              }
+                              final local = renderObj.globalToLocal(
+                                details.globalPosition,
+                              );
+                              final norm = Offset(
+                                (local.dx / renderObj.size.width)
+                                    .clamp(0.02, 0.98),
+                                (local.dy / renderObj.size.height)
+                                    .clamp(0.02, 0.98),
+                              );
 
-                          // Keressük, hogy meglévő pontra bökött-e
-                          int found = -1;
-                          for (int i = 0; i < sector.normalizedMitePoints.length; i++) {
-                            final p = sector.normalizedMitePoints[i];
-                            if ((p - norm).distance < 0.06) {
-                              found = i;
-                              break;
-                            }
-                          }
+                              // Keressük, hogy meglévő pontra bökött-e
+                              int found = -1;
+                              for (int i = 0;
+                                  i < sector.normalizedMitePoints.length;
+                                  i++) {
+                                final p = sector.normalizedMitePoints[i];
+                                if ((p - norm).distance < 0.06) {
+                                  found = i;
+                                  break;
+                                }
+                              }
 
-                          setSheetState(() {
-                            if (found != -1) {
-                              sector.normalizedMitePoints.removeAt(found);
-                            } else {
-                              sector.normalizedMitePoints.add(norm);
-                            }
-                          });
-                          setState(() {});
-                        },
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            Image.file(File(sector.imagePath), fit: BoxFit.contain),
-                            CustomPaint(
-                              painter: PhotoPointsPainter(
-                                points: sector.normalizedMitePoints,
-                              ),
+                              setSheetState(() {
+                                if (found != -1) {
+                                  sector.normalizedMitePoints.removeAt(found);
+                                } else {
+                                  sector.normalizedMitePoints.add(norm);
+                                }
+                              });
+                              setState(() {});
+                            },
+                            child: Stack(
+                              key: imageKey,
+                              fit: StackFit.expand,
+                              children: [
+                                Image.file(
+                                  File(sector.imagePath),
+                                  fit: BoxFit.contain,
+                                ),
+                                CustomPaint(
+                                  painter: PhotoPointsPainter(
+                                    points: sector.normalizedMitePoints,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
-                      ),
+                          ),
+                        );
+                      },
                     ),
                   ),
 

@@ -11,6 +11,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.nfc.NfcAdapter
+import android.nfc.Tag
+import android.nfc.tech.NfcV
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -21,12 +24,18 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
     private val alarmChannelName = "hive_monitor/alarm"
     private val bleBeaconChannelName = "hive_monitor/ble_beacon"
+    private val nfcMethodChannelName = "hive_monitor/nfc"
+    private val nfcEventChannelName = "hive_monitor/nfc_stream"
     private val reqCodeBleAdvertise = 4901
+
+    private var nfcEventSink: EventChannel.EventSink? = null
+    private var isNfcReaderActive = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var isSirenRunning = false
@@ -124,6 +133,78 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, nfcMethodChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isAvailable" -> {
+                        val adapter = NfcAdapter.getDefaultAdapter(this)
+                        result.success(adapter != null && adapter.isEnabled)
+                    }
+                    "startReaderMode" -> {
+                        result.success(startNativeNfcReaderMode())
+                    }
+                    "stopReaderMode" -> {
+                        stopNativeNfcReaderMode()
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, nfcEventChannelName)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    nfcEventSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    nfcEventSink = null
+                }
+            })
+    }
+
+    private fun startNativeNfcReaderMode(): Boolean {
+        val adapter = NfcAdapter.getDefaultAdapter(this) ?: return false
+        if (!adapter.isEnabled) return false
+        val flags = NfcAdapter.FLAG_READER_NFC_V or
+            NfcAdapter.FLAG_READER_NFC_A or
+            NfcAdapter.FLAG_READER_NFC_B or
+            NfcAdapter.FLAG_READER_NFC_F or
+            NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+        adapter.enableReaderMode(
+            this,
+            { tag: Tag? ->
+                if (tag == null) return@enableReaderMode
+                val idBytes = tag.id ?: return@enableReaderMode
+                val hex = idBytes.joinToString("") { "%02X".format(it) }
+                val isIso = NfcV.get(tag) != null
+                mainHandler.post {
+                    nfcEventSink?.success(
+                        mapOf(
+                            "uid" to hex,
+                            "rawUid" to hex,
+                            "isIso15693" to isIso,
+                            "tech" to if (isIso) "SLIX / ISO15693" else "NFC"
+                        )
+                    )
+                }
+            },
+            flags,
+            null
+        )
+        isNfcReaderActive = true
+        return true
+    }
+
+    private fun stopNativeNfcReaderMode() {
+        if (!isNfcReaderActive) return
+        try {
+            NfcAdapter.getDefaultAdapter(this)?.disableReaderMode(this)
+        } catch (_: Exception) {
+        } finally {
+            isNfcReaderActive = false
+        }
     }
 
     private fun hasBleAdvertisePermission(): Boolean {
@@ -203,7 +284,6 @@ class MainActivity : FlutterFragmentActivity() {
 
             activeAdvCallback = cb
             advertiser.startAdvertising(settings, data, cb)
-            isBleAdvertising = true
             lastBleAdvError = null
             return true
         } catch (se: SecurityException) {
@@ -336,7 +416,13 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun onPause() {
+        stopNativeNfcReaderMode()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        stopNativeNfcReaderMode()
         stopAlarmStream()
         stopBossBleAdvertising()
         super.onDestroy()

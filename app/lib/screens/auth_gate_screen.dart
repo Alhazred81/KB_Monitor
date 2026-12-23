@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
@@ -548,19 +549,21 @@ class _AuthGateScreenState extends State<AuthGateScreen>
                         ),
                       ),
                     ),
-                    const Divider(color: Colors.white12, height: 18),
-                    TextButton.icon(
-                      onPressed: () => _auth.setUserManagementEnabled(false),
-                      icon: const Icon(
-                        Icons.lock_open_rounded,
-                        color: Colors.white60,
-                        size: 17,
+                    if (kDebugMode) ...[
+                      const Divider(color: Colors.white12, height: 18),
+                      TextButton.icon(
+                        onPressed: () => _auth.setUserManagementEnabled(false),
+                        icon: const Icon(
+                          Icons.lock_open_rounded,
+                          color: Colors.white60,
+                          size: 17,
+                        ),
+                        label: const Text(
+                          'Felhasználókezelés kikapcsolása (belépés nélkül)',
+                          style: TextStyle(color: Colors.white60, fontSize: 12.5),
+                        ),
                       ),
-                      label: const Text(
-                        'Felhasználókezelés kikapcsolása (belépés nélkül)',
-                        style: TextStyle(color: Colors.white60, fontSize: 12.5),
-                      ),
-                    ),
+                    ],
                   ],
                 ),
               ),

@@ -12,6 +12,7 @@ import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'hive_repository.dart';
+import 'secure_kv_store.dart';
 
 class ManagedUserProfile {
   final String id;
@@ -347,7 +348,12 @@ class AuthService extends ChangeNotifier {
     // 1. Eszköz kriptográfiai BLE-azonosítójának betöltése vagy egyszeri generálása
     _deviceId = prefs.getString('auth_ble_device_id') ?? '';
     _bleTagId = prefs.getString('auth_ble_tag_id') ?? '';
-    _bleSecretHex = prefs.getString('auth_ble_secret_hex') ?? '';
+    _bleSecretHex =
+        await SecureKvStore.instance.read(
+          'auth_ble_secret_hex',
+          legacyPrefsKey: 'auth_ble_secret_hex',
+        ) ??
+        '';
     _deviceLabel =
         prefs.getString('auth_ble_device_label') ??
         (Platform.isAndroid ? 'Android Telefon' : 'Mobil eszköz');
@@ -364,7 +370,11 @@ class AuthService extends ChangeNotifier {
       _deviceId = 'DEV_$_bleTagId';
       await prefs.setString('auth_ble_device_id', _deviceId);
       await prefs.setString('auth_ble_tag_id', _bleTagId);
-      await prefs.setString('auth_ble_secret_hex', _bleSecretHex);
+      await SecureKvStore.instance.write(
+        'auth_ble_secret_hex',
+        _bleSecretHex,
+        removeLegacyPrefsKey: 'auth_ble_secret_hex',
+      );
     }
 
     // 2. Mentett munkamenet és PIN / Terepi műszak visszatöltése (offline pusztai induláshoz is!)
@@ -374,18 +384,33 @@ class AuthService extends ChangeNotifier {
     _role = prefs.getString('auth_user_role') ?? 'viewer';
     _isApproved = prefs.getBool('auth_account_approved') ?? (_role == 'admin');
     _isAccountActive = prefs.getBool('auth_account_active') ?? true;
-    _accessToken = prefs.getString('auth_access_token');
-    _refreshToken = prefs.getString('auth_refresh_token');
+    _accessToken = await SecureKvStore.instance.read(
+      'auth_access_token',
+      legacyPrefsKey: 'auth_access_token',
+    );
+    _refreshToken = await SecureKvStore.instance.read(
+      'auth_refresh_token',
+      legacyPrefsKey: 'auth_refresh_token',
+    );
     final String? expRaw = prefs.getString('auth_token_expires_at');
     _tokenExpiresAt = expRaw != null ? DateTime.tryParse(expRaw) : null;
 
-    _pinHash = prefs.getString('auth_pin_sha256');
+    _pinHash = await SecureKvStore.instance.read(
+      'auth_pin_sha256',
+      legacyPrefsKey: 'auth_pin_sha256',
+    );
     _failedPinAttempts = prefs.getInt('auth_pin_failed_attempts') ?? 0;
     final String? lockoutRaw = prefs.getString('auth_pin_lockout_until');
     if (lockoutRaw != null) {
       final parsedLockout = DateTime.tryParse(lockoutRaw);
       if (parsedLockout != null && parsedLockout.isAfter(DateTime.now())) {
         _pinLockoutUntil = parsedLockout;
+      } else {
+        // Lejárt zárolás esetén nullázzuk a számlálót, hogy ne azonnal zárjon vissza
+        _pinLockoutUntil = null;
+        _failedPinAttempts = 0;
+        await prefs.remove('auth_pin_lockout_until');
+        await prefs.remove('auth_pin_failed_attempts');
       }
     }
     _biometricEnabled = prefs.getBool('auth_biometric_enabled') ?? true;
@@ -737,14 +762,28 @@ class AuthService extends ChangeNotifier {
     await prefs.setBool('auth_account_approved', _isApproved);
     await prefs.setBool('auth_account_active', _isAccountActive);
     if (_accessToken != null) {
-      await prefs.setString('auth_access_token', _accessToken!);
+      await SecureKvStore.instance.write(
+        'auth_access_token',
+        _accessToken!,
+        removeLegacyPrefsKey: 'auth_access_token',
+      );
     } else {
-      await prefs.remove('auth_access_token');
+      await SecureKvStore.instance.delete(
+        'auth_access_token',
+        removeLegacyPrefsKey: 'auth_access_token',
+      );
     }
     if (_refreshToken != null) {
-      await prefs.setString('auth_refresh_token', _refreshToken!);
+      await SecureKvStore.instance.write(
+        'auth_refresh_token',
+        _refreshToken!,
+        removeLegacyPrefsKey: 'auth_refresh_token',
+      );
     } else {
-      await prefs.remove('auth_refresh_token');
+      await SecureKvStore.instance.delete(
+        'auth_refresh_token',
+        removeLegacyPrefsKey: 'auth_refresh_token',
+      );
     }
     if (_tokenExpiresAt != null) {
       await prefs.setString(
@@ -962,11 +1001,20 @@ class AuthService extends ChangeNotifier {
     _isAccountActive = true;
     _isSessionLocked = false;
     _fieldShiftUntil = null;
+    _pinHash = null;
+    _failedPinAttempts = 0;
+    _pinLockoutUntil = null;
     _allProfiles = [];
     _allDevices = [];
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('auth_field_shift_until');
+    await SecureKvStore.instance.delete(
+      'auth_pin_sha256',
+      removeLegacyPrefsKey: 'auth_pin_sha256',
+    );
+    await prefs.remove('auth_pin_failed_attempts');
+    await prefs.remove('auth_pin_lockout_until');
     await _persistAuthState();
     notifyListeners();
   }
@@ -1027,7 +1075,11 @@ class AuthService extends ChangeNotifier {
     _biometricEnabled = enableBiometrics;
     _isSessionLocked = false;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('auth_pin_sha256', _pinHash!);
+    await SecureKvStore.instance.write(
+      'auth_pin_sha256',
+      _pinHash!,
+      removeLegacyPrefsKey: 'auth_pin_sha256',
+    );
     await prefs.remove('auth_pin_failed_attempts');
     await prefs.remove('auth_pin_lockout_until');
     await prefs.setBool('auth_biometric_enabled', _biometricEnabled);
@@ -1057,7 +1109,11 @@ class AuthService extends ChangeNotifier {
         await prefs.remove('auth_pin_failed_attempts');
         await prefs.remove('auth_pin_lockout_until');
         if (needsUpgrade && _pinHash != null) {
-          await prefs.setString('auth_pin_sha256', _pinHash!);
+          await SecureKvStore.instance.write(
+            'auth_pin_sha256',
+            _pinHash!,
+            removeLegacyPrefsKey: 'auth_pin_sha256',
+          );
         }
       });
       _isSessionLocked = false;
@@ -1104,6 +1160,12 @@ class AuthService extends ChangeNotifier {
       );
       if (ok) {
         _isSessionLocked = false;
+        _failedPinAttempts = 0;
+        _pinLockoutUntil = null;
+        SharedPreferences.getInstance().then((prefs) async {
+          await prefs.remove('auth_pin_failed_attempts');
+          await prefs.remove('auth_pin_lockout_until');
+        });
         if (activateFieldShift) {
           await startFieldShift();
         } else {

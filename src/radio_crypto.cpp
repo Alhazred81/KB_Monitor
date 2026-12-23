@@ -10,13 +10,15 @@ namespace {
 static const uint8_t kMagic[RADIO_CRYPTO_MAGIC_LEN] = {'K', 'B', 'R', '1'};
 static const char* kNvsNs = "rk_cfg";
 static const char* kNvsKey = "mk";
+static const char* kNvsBootCnt = "bc";
 
 static uint8_t s_masterKey[32] = {0};
 static bool s_initialized = false;
 static bool s_isCustomKey = false;
 
-static uint32_t s_bootSalt = 0;
-static uint32_t s_txSeq = 0;
+// Monoton (bootEpoch, txSeq) nonce — deep sleep és áramkimaradás után sem ismétlődik!
+RTC_DATA_ATTR static uint32_t s_rtcBootEpoch = 0;
+RTC_DATA_ATTR static uint32_t s_rtcTxSeq = 0;
 
 struct ReplayEntry {
     bool used;
@@ -62,7 +64,7 @@ static void buildGcmIv(const uint8_t nonce8[RADIO_CRYPTO_NONCE_LEN], uint8_t iv1
     memcpy(iv12, nonce8, RADIO_CRYPTO_NONCE_LEN);
 }
 
-static bool checkAndRecordReplay(const uint8_t* senderMac, uint32_t bootSalt, uint32_t seq) {
+static bool checkAndRecordReplay(const uint8_t* senderMac, uint32_t bootEpoch, uint32_t seq) {
     if (!senderMac) return true;
     uint32_t now = millis();
     int freeIdx = -1;
@@ -71,10 +73,12 @@ static bool checkAndRecordReplay(const uint8_t* senderMac, uint32_t bootSalt, ui
 
     for (int i = 0; i < kReplaySlots; i++) {
         if (s_replay[i].used && memcmp(s_replay[i].mac, senderMac, 6) == 0) {
-            if (s_replay[i].bootSalt == bootSalt && seq <= s_replay[i].lastSeq) {
-                return false; // Replay vagy régi sorrend!
+            // Szigorúan növekvő (bootEpoch, seq) — véd az azonos és korábbi boot replay ellen is!
+            if (bootEpoch < s_replay[i].bootSalt ||
+                (bootEpoch == s_replay[i].bootSalt && seq <= s_replay[i].lastSeq)) {
+                return false;
             }
-            s_replay[i].bootSalt = bootSalt;
+            s_replay[i].bootSalt = bootEpoch;
             s_replay[i].lastSeq = seq;
             s_replay[i].lastSeenMs = now;
             return true;
@@ -91,19 +95,31 @@ static bool checkAndRecordReplay(const uint8_t* senderMac, uint32_t bootSalt, ui
     int slot = (freeIdx >= 0) ? freeIdx : oldestIdx;
     s_replay[slot].used = true;
     memcpy(s_replay[slot].mac, senderMac, 6);
-    s_replay[slot].bootSalt = bootSalt;
+    s_replay[slot].bootSalt = bootEpoch;
     s_replay[slot].lastSeq = seq;
     s_replay[slot].lastSeenMs = now;
     return true;
+}
+
+static void initMonotonicBootEpoch() {
+    if (s_rtcBootEpoch != 0) return; // Deep-sleep ébredés: megtartjuk az RTC számlálót
+    Preferences prefs;
+    uint32_t bc = 1;
+    if (prefs.begin(kNvsNs, false)) {
+        bc = prefs.getUInt(kNvsBootCnt, 0) + 1U;
+        if (bc == 0) bc = 1;
+        prefs.putUInt(kNvsBootCnt, bc);
+        prefs.end();
+    }
+    s_rtcBootEpoch = bc;
+    s_rtcTxSeq = 0;
 }
 
 } // namespace
 
 void radioCryptoInit() {
     if (s_initialized) return;
-    s_bootSalt = esp_random();
-    if (s_bootSalt == 0) s_bootSalt = 0xA5A55A5AUL;
-    s_txSeq = 0;
+    initMonotonicBootEpoch();
 
     Preferences prefs;
     if (prefs.begin(kNvsNs, true)) {
@@ -146,8 +162,8 @@ bool radioCryptoSetKeyHex(const String& hex64) {
     s_isCustomKey = true;
     s_initialized = true;
     memset(s_replay, 0, sizeof(s_replay));
-    s_bootSalt = esp_random();
-    s_txSeq = 0;
+    s_rtcBootEpoch = 0;
+    initMonotonicBootEpoch();
     return true;
 }
 
@@ -191,10 +207,10 @@ size_t radioCryptoSeal(
     const size_t totalLen = plainLen + RADIO_CRYPTO_OVERHEAD;
     if (outCap < totalLen) return 0;
 
-    s_txSeq++;
+    s_rtcTxSeq++;
     uint8_t nonce8[RADIO_CRYPTO_NONCE_LEN];
-    memcpy(nonce8, &s_bootSalt, 4);
-    memcpy(nonce8 + 4, &s_txSeq, 4);
+    memcpy(nonce8, &s_rtcBootEpoch, 4);
+    memcpy(nonce8 + 4, &s_rtcTxSeq, 4);
 
     uint8_t iv12[12];
     buildGcmIv(nonce8, iv12);
@@ -289,4 +305,18 @@ size_t radioCryptoOpen(
     }
 
     return plainLen;
+}
+
+bool radioCryptoCheckReplayForEnvelope(
+    const uint8_t senderMac[6],
+    const uint8_t* inBuf,
+    size_t inLen
+) {
+    if (!senderMac || !radioCryptoIsEnvelope(inBuf, inLen)) return true;
+    const uint8_t* nonce8 = inBuf + RADIO_CRYPTO_MAGIC_LEN;
+    uint32_t rxBootEpoch = 0;
+    uint32_t rxSeq = 0;
+    memcpy(&rxBootEpoch, nonce8, 4);
+    memcpy(&rxSeq, nonce8 + 4, 4);
+    return checkAndRecordReplay(senderMac, rxBootEpoch, rxSeq);
 }

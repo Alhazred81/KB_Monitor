@@ -8,6 +8,7 @@
 #include "crypto.h"
 #include "ble_comm.h"
 #include "connections.h"
+#include "modem_tls.h"
 #include <Preferences.h>
 #include <ArduinoJson.h>
 
@@ -85,10 +86,7 @@ bool sendTelemetryToSupabase(const char* monitorMac, float temp, float humidity,
     modemSerial.println("AT+SHDISC");
     modemReadUntilFinal(1000);
 
-    modemSerial.println("AT+CSSLCFG=\"sslversion\",1,4");
-    modemReadUntilFinal(1000);
-    modemSerial.println("AT+CSSLCFG=\"authmode\",1,0");
-    modemReadUntilFinal(1000);
+    modemTlsConfigureHttps(1);
 
     modemSerial.println("AT+SHCONF=\"URL\",\"" + baseUrl + "\"");
     modemReadUntilFinal(1500);
@@ -177,10 +175,7 @@ bool checkSupabaseBossPresence(bool* outLocalVerified) {
     modemSerial.println("AT+SHDISC");
     modemReadUntilFinal(800);
 
-    modemSerial.println("AT+CSSLCFG=\"sslversion\",1,4");
-    modemReadUntilFinal(600);
-    modemSerial.println("AT+CSSLCFG=\"authmode\",1,0");
-    modemReadUntilFinal(600);
+    modemTlsConfigureHttps(1);
 
     modemSerial.println("AT+SHCONF=\"URL\",\"" + baseUrl + "\"");
     modemReadUntilFinal(1000);
@@ -264,10 +259,7 @@ bool syncAuthorizedBleKeysFromSupabase() {
     modemSerial.println("AT+SHDISC");
     modemReadUntilFinal(800);
 
-    modemSerial.println("AT+CSSLCFG=\"sslversion\",1,4");
-    modemReadUntilFinal(600);
-    modemSerial.println("AT+CSSLCFG=\"authmode\",1,0");
-    modemReadUntilFinal(600);
+    modemTlsConfigureHttps(1);
 
     modemSerial.println("AT+SHCONF=\"URL\",\"" + baseUrl + "\"");
     modemReadUntilFinal(1000);
@@ -346,10 +338,7 @@ bool syncStaticBleKeyFromSupabase() {
     modemSerial.println("AT+SHDISC");
     modemReadUntilFinal(800);
 
-    modemSerial.println("AT+CSSLCFG=\"sslversion\",1,4");
-    modemReadUntilFinal(600);
-    modemSerial.println("AT+CSSLCFG=\"authmode\",1,0");
-    modemReadUntilFinal(600);
+    modemTlsConfigureHttps(1);
 
     modemSerial.println("AT+SHCONF=\"URL\",\"" + baseUrl + "\"");
     modemReadUntilFinal(1000);

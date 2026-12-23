@@ -1,4 +1,5 @@
 #include "NtfyClient.h"
+#include "modem_tls.h"
 #include <Preferences.h>
 
 // Alapértelmezett beállítások
@@ -174,6 +175,9 @@ bool NtfyClient::publish(const NtfyMessage& msg, uint32_t timeoutMs) {
     sendCommand("AT+HTTPPARA=\"CID\",1", "OK", 2000);
 
     if (useSsl) {
+        modemTlsEnsureCaCert();
+        sendCommand("AT+CSSLCFG=\"sslversion\",0,4", "OK", 1500);
+        sendCommand("AT+CSSLCFG=\"authmode\",0,1", "OK", 1500);
         sendCommand("AT+HTTPPARA=\"SSL\",1", "OK", 2000);
     } else {
         sendCommand("AT+HTTPPARA=\"SSL\",0", "OK", 2000);
@@ -312,6 +316,11 @@ NtfyPollResult NtfyClient::pollMessages(const char* since, const char* topic, ui
     sendCommand("AT+HTTPTERM", "OK", 1000);
     if (!sendCommand("AT+HTTPINIT", "OK", 3000)) return result;
     sendCommand("AT+HTTPPARA=\"CID\",1", "OK", 2000);
+    if (useSsl) {
+        modemTlsEnsureCaCert();
+        sendCommand("AT+CSSLCFG=\"sslversion\",0,4", "OK", 1500);
+        sendCommand("AT+CSSLCFG=\"authmode\",0,1", "OK", 1500);
+    }
     sendCommand(useSsl ? "AT+HTTPPARA=\"SSL\",1" : "AT+HTTPPARA=\"SSL\",0", "OK", 2000);
 
     String url = serverToUse;
@@ -379,6 +388,11 @@ NtfyPollResult NtfyClient::pollRaw(const char* since, const char* topic, uint32_
     sendCommand("AT+HTTPTERM", "OK", 1000);
     if (!sendCommand("AT+HTTPINIT", "OK", 3000)) return result;
     sendCommand("AT+HTTPPARA=\"CID\",1", "OK", 2000);
+    if (useSsl) {
+        modemTlsEnsureCaCert();
+        sendCommand("AT+CSSLCFG=\"sslversion\",0,4", "OK", 1500);
+        sendCommand("AT+CSSLCFG=\"authmode\",0,1", "OK", 1500);
+    }
     sendCommand(useSsl ? "AT+HTTPPARA=\"SSL\",1" : "AT+HTTPPARA=\"SSL\",0", "OK", 2000);
 
     String url = serverToUse;

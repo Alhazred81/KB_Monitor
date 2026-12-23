@@ -13,6 +13,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../hive_model.dart';
+import 'secure_kv_store.dart';
 import 'hive_repository.dart';
 
 /// 3 lépcsős hibrid "Főni a telephelyen" (Boss Presence & Data Mule) szolgáltatás:
@@ -123,7 +124,10 @@ class BossPresenceService extends ChangeNotifier {
             'BOSS_${Platform.operatingSystem.toUpperCase()}_${DateTime.now().millisecondsSinceEpoch.toRadixString(36).toUpperCase()}';
         await prefs.setString('boss_device_id', _deviceId);
       }
-      final savedSecret = prefs.getString('boss_hmac_secret');
+      final savedSecret = await SecureKvStore.instance.read(
+        'boss_hmac_secret',
+        legacyPrefsKey: 'boss_hmac_secret',
+      );
       if (savedSecret != null && savedSecret.trim().length >= 6) {
         _sharedSecret = savedSecret.trim();
       }
@@ -147,7 +151,11 @@ class BossPresenceService extends ChangeNotifier {
   Future<void> _persistState() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('boss_hmac_secret', _sharedSecret);
+      await SecureKvStore.instance.write(
+        'boss_hmac_secret',
+        _sharedSecret,
+        removeLegacyPrefsKey: 'boss_hmac_secret',
+      );
       await prefs.setBool('boss_auto_responder', _autoResponderEnabled);
       if (_validUntil != null && _validUntil!.isAfter(DateTime.now())) {
         await prefs.setString(

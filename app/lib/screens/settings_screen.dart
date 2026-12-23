@@ -442,53 +442,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
       }
       _localOtaServer!.listen((HttpRequest request) async {
-        final List<String> segments = request.uri.pathSegments;
-        final String? expectedToken = _otaServerToken;
+        try {
+          final List<String> segments = request.uri.pathSegments;
+          final String? expectedToken = _otaServerToken;
 
-        // Szigorú útvonal- és token-ellenőrzés: csak GET /ota/<token>/server.bin vagy monitor.bin
-        if (request.method != 'GET' ||
-            expectedToken == null ||
-            segments.length != 3 ||
-            segments[0] != 'ota' ||
-            !_constantTimeEquals(segments[1], expectedToken)) {
-          request.response.statusCode = HttpStatus.forbidden;
-          request.response.write('Tiltott hozzaferes.');
-          await request.response.close();
-          return;
-        }
+          // Szigorú útvonal- és token-ellenőrzés: csak GET /ota/<token>/server.bin vagy monitor.bin
+          if (request.method != 'GET' ||
+              expectedToken == null ||
+              segments.length != 3 ||
+              segments[0] != 'ota' ||
+              !_constantTimeEquals(segments[1], expectedToken)) {
+            request.response.statusCode = HttpStatus.forbidden;
+            request.response.write('Tiltott hozzaferes.');
+            await request.response.close();
+            return;
+          }
 
-        final String fileName = segments[2];
-        String? targetFile;
-        if (fileName == 'server.bin') {
-          targetFile = _serverFwPath;
-        } else if (fileName == 'monitor.bin') {
-          targetFile = _monitorFwPath;
-        } else {
-          request.response.statusCode = HttpStatus.notFound;
-          request.response.write('Ismeretlen firmware celpont.');
-          await request.response.close();
-          return;
-        }
+          final String fileName = segments[2];
+          String? targetFile;
+          if (fileName == 'server.bin') {
+            targetFile = _serverFwPath;
+          } else if (fileName == 'monitor.bin') {
+            targetFile = _monitorFwPath;
+          } else {
+            request.response.statusCode = HttpStatus.notFound;
+            request.response.write('Ismeretlen firmware celpont.');
+            await request.response.close();
+            return;
+          }
 
-        if (targetFile == null ||
-            !targetFile.toLowerCase().endsWith('.bin')) {
-          request.response.statusCode = HttpStatus.notFound;
-          request.response.write('Csak .bin firmware fajl szolgalhato ki.');
-          await request.response.close();
-          return;
-        }
+          if (targetFile == null ||
+              !targetFile.toLowerCase().endsWith('.bin')) {
+            request.response.statusCode = HttpStatus.notFound;
+            request.response.write('Csak .bin firmware fajl szolgalhato ki.');
+            await request.response.close();
+            return;
+          }
 
-        final file = File(targetFile);
-        final stat = await file.stat();
-        if (stat.type == FileSystemEntityType.file) {
-          request.response.headers.contentType = ContentType.binary;
-          request.response.contentLength = stat.size;
-          await request.response.addStream(file.openRead());
-          await request.response.close();
-        } else {
-          request.response.statusCode = HttpStatus.notFound;
-          request.response.write('Firmware binaris nem talalhato.');
-          await request.response.close();
+          final file = File(targetFile);
+          final stat = await file.stat();
+          if (stat.type == FileSystemEntityType.file) {
+            request.response.headers.contentType = ContentType.binary;
+            request.response.contentLength = stat.size;
+            await request.response.addStream(file.openRead());
+            await request.response.close();
+          } else {
+            request.response.statusCode = HttpStatus.notFound;
+            request.response.write('Firmware binaris nem talalhato.');
+            await request.response.close();
+          }
+        } catch (e) {
+          debugPrint('OTA HTTP kereles hiba: $e');
+          try {
+            request.response.statusCode = HttpStatus.internalServerError;
+            await request.response.close();
+          } catch (_) {}
         }
       });
     } catch (e) {
@@ -572,7 +580,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
       });
     }
-    pathCtrl.dispose();
+    Future<void>.delayed(
+      const Duration(milliseconds: 300),
+      pathCtrl.dispose,
+    );
   }
 
   Widget _buildFileSelectorBar({
