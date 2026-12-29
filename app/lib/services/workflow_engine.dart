@@ -270,21 +270,30 @@ class DefaultBeeWorkflows {
     ),
     WorkflowTemplate(
       code: 'oxalsav_sorozat',
-      name: 'Oxálsavas Sorozatszublimálás (Fiasításos ciklus)',
+      name: 'Anyazárkázás + 3–4× Oxálsavas Sorozatszublimálás',
       category: 'atkairtas',
       mode: 'schedule_plan',
       description:
-          'Fedett fiasítás melletti sorozatszublimálás (alapból 4 naponta, 6 alkalommal).',
+          '4 napos közökkel 4× szublimálás, minden kör előtt hullám-rögzítéssel, majd +3–4, +7–10 és +14–21 napos záró kontrollokkal.',
       sortOrder: 50,
     ),
     WorkflowTemplate(
       code: 'oxalsav_egyszeri',
-      name: 'Oxálsavas Egyszeri Kezelés',
+      name: 'Oxálsavas Szublimálás (Egyszeri / Rövid)',
       category: 'atkairtas',
       mode: 'schedule_plan',
       description:
-          'Fiasításmentes időszaki egyszeri oxálsavas szublimálás vagy csurgatás.',
+          'Egyszeri szublimálás + gyors jelzés (+3 nap), fő utó-kontroll (+8 nap) és maradék ellenőrzés (+14 nap).',
       sortOrder: 60,
+    ),
+    WorkflowTemplate(
+      code: 'oxalsav_csurgatas',
+      name: 'Oxálsavas Záró Csurgatás (Fiasításmentes)',
+      category: 'atkairtas',
+      mode: 'schedule_plan',
+      description:
+          'Késő őszi/téli fiasításmentes záró csurgatás + első ellenőrzés (+7 nap) és fő lezáró hullásszámolás (+17 nap).',
+      sortOrder: 65,
     ),
     WorkflowTemplate(
       code: 'hangyasav',
@@ -292,7 +301,7 @@ class DefaultBeeWorkflows {
       category: 'atkairtas',
       mode: 'schedule_plan',
       description:
-          'Hangyasavas párologtatás indítása és 7 napos hatásfok / anya kontroll.',
+          'Hangyasavas párologtatás +3/+7 napos rész-ellenőrzéssel, eltávolítással (+10 nap), fő utó-kontrollal (+18 nap) és opcionális mintavétellel (+27 nap).',
       sortOrder: 70,
     ),
     WorkflowTemplate(
@@ -301,7 +310,7 @@ class DefaultBeeWorkflows {
       category: 'atkairtas',
       mode: 'schedule_plan',
       description:
-          'Tartós hordozós csíkok behelyezése és kötelező eltávolítása 42 nap (6 hét) után.',
+          'Tartós hordozó +7/+14 napos köztes kontrollal, eltávolítással (+42 nap) és záró hullás-ellenőrzéssel (+50 nap).',
       sortOrder: 80,
     ),
     WorkflowTemplate(
@@ -708,38 +717,177 @@ class DefaultBeeWorkflows {
       preferredHour: 10,
     ),
 
-    // 5. OXÁLSAV SOROZAT
-    for (int i = 0; i < 6; i++)
-      WorkflowStepDef(
-        workflowCode: 'oxalsav_sorozat',
-        stepOrder: i + 1,
-        stepKey: 'ox_ser_${i + 1}',
-        title: 'Oxálsavas szublimálás (${i + 1}/6. alkalom)',
-        description:
-            'Sorozatkezelés a kelő fiasítással kiszabaduló atkák ellen.',
-        buttonLabel: 'Szublimálás kész',
-        delayHours: i * 96,
-        preferredHour: 9,
-      ),
+    // 5. NAPRAFORGÓ UTÁNI ANYAZÁRKÁZÁS + 3–4× OXÁLSAVAS SZUBLIMÁLÁS
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_sorozat',
+      stepOrder: 1,
+      stepKey: 'ox_ser_1',
+      title: '1/4. Oxálsavas szublimálás indulás (tálca nullázva)',
+      description:
+          'Kiinduló állapot rögzítése, tálca nullázása és 1. szublimálás elvégzése.',
+      buttonLabel: '1. kör kész',
+      delayHours: 0,
+      preferredHour: 9,
+      autoCompleteOnStart: true,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_sorozat',
+      stepOrder: 2,
+      stepKey: 'ox_ser_2',
+      title: '2/4. Szublimálás előtt: előző hullám rögzítése + tálcatisztítás',
+      description:
+          'Előző hullám rögzítése és tálca tisztítása (hogy ne keveredjenek a ciklusok), majd 2. szublimálás.',
+      buttonLabel: '2. kör kész',
+      delayHours: 96, // +4 nap
+      preferredHour: 9,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_sorozat',
+      stepOrder: 3,
+      stepKey: 'ox_ser_3',
+      title: '3/4. Szublimálás előtt: előző hullám rögzítése + tálcatisztítás',
+      description:
+          'Előző hullám rögzítése és tálca tisztítása, majd 3. szublimálás.',
+      buttonLabel: '3. kör kész',
+      delayHours: 192, // +8 nap
+      preferredHour: 9,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_sorozat',
+      stepOrder: 4,
+      stepKey: 'ox_ser_4',
+      title: '4/4. (Utolsó) szublimálás + tálca nullázása',
+      description:
+          'Előző hullám rögzítése, tálca nullázása és az utolsó szublimálási kör elvégzése.',
+      buttonLabel: '4. kör kész',
+      delayHours: 288, // +12 nap
+      preferredHour: 9,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_sorozat',
+      stepOrder: 5,
+      stepKey: 'ox_ser_post_4',
+      title: 'Utóhullás-ellenőrzés (+3–4 nap az utolsó szublimálás után)',
+      description:
+          'Gyors utóhullás-ellenőrzés a sorozat utolsó szublimálása után.',
+      buttonLabel: 'Ellenőrizve',
+      delayHours: 384, // +16 nap (utolsó + 4 nap)
+      preferredHour: 10,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_sorozat',
+      stepOrder: 6,
+      stepKey: 'ox_ser_post_8',
+      title: 'Fő utó-kontroll (+7–10 nap — maradék fertőzöttség)',
+      description:
+          'Fő utó-kontroll: a fiasításmentes ablak miatt ez már megbízhatóan mutatja a maradék fertőzöttséget.',
+      buttonLabel: 'Fő kontroll kész',
+      delayHours: 480, // +20 nap (utolsó + 8 nap)
+      preferredHour: 10,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_sorozat',
+      stepOrder: 7,
+      stepKey: 'ox_ser_post_16',
+      title: 'Záró méhminta / kontroll (+14–21 nap, téliesítés előtt)',
+      description:
+          'Méhmintás záró ellenőrzés a téli felkészülés véglegesítése előtt.',
+      buttonLabel: 'Minta rögzítve',
+      delayHours: 672, // +28 nap (utolsó + 16 nap)
+      preferredHour: 10,
+    ),
 
-    // 6. EGYÉB KEZELÉSEK
+    // 6. OXÁLSAVAS SZUBLIMÁLÁS (EGYSZERI / RÖVID SOROZAT)
     WorkflowStepDef(
       workflowCode: 'oxalsav_egyszeri',
       stepOrder: 1,
       stepKey: 'ox_1',
-      title: 'Oxálsavas egyszeri szublimálás',
-      description: 'Fiasításmentes időszaki egyszeri oxálsavas szublimálás.',
+      title: 'Oxálsavas egyszeri szublimálás (tálca nullázva)',
+      description:
+          'Előtte tálca/ragacsos lap csere (nullázás), majd egyszeri oxálsavas szublimálás.',
       buttonLabel: 'Szublimálás kész',
       delayHours: 0,
       preferredHour: 9,
+      autoCompleteOnStart: true,
     ),
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_egyszeri',
+      stepOrder: 2,
+      stepKey: 'ox_1_fast_3',
+      title: 'Gyors jelzés: phoretikus atkahullás csúcsa (+2–4 nap)',
+      description:
+          'Phoretikus atkahullás csúcsának ellenőrzése (korai riasztás, ha extrém magas).',
+      buttonLabel: 'Gyors kontroll kész',
+      delayHours: 72, // +3 nap
+      preferredHour: 10,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_egyszeri',
+      stepOrder: 3,
+      stepKey: 'ox_1_main_8',
+      title: 'Fő utó-kontroll: szublimálás utáni atkahullás (+7–10 nap)',
+      description:
+          'A szublimálás utáni fő hullám lezárása — ezt célszerű fő utó-kontrollként menteni.',
+      buttonLabel: 'Fő kontroll mentve',
+      delayHours: 192, // +8 nap
+      preferredHour: 10,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_egyszeri',
+      stepOrder: 4,
+      stepKey: 'ox_1_rem_14',
+      title: 'Maradék ellenőrzés (+14 nap, ha volt fiasítás)',
+      description:
+          'Tájékoztató ellenőrzés a kelő fiasításból kijövő atkák miatt; további döntéshez méhminta ajánlott.',
+      buttonLabel: 'Ellenőrizve',
+      delayHours: 336, // +14 nap
+      preferredHour: 10,
+    ),
+
+    // 6B. EGYSZERI ZÁRÓ CSORGATÁS (KÉSŐ ŐSZ / TÉL, FIASÍTÁSMENTES)
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_csurgatas',
+      stepOrder: 1,
+      stepKey: 'ox_drip_0',
+      title: 'Oxálsavas záró csorgatás (tálca nullázva)',
+      description:
+          'Fiasításmentes késő őszi/téli záró csorgatás, előzetes tálca-nullázással.',
+      buttonLabel: 'Csorgatás kész',
+      delayHours: 0,
+      preferredHour: 10,
+      autoCompleteOnStart: true,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_csurgatas',
+      stepOrder: 2,
+      stepKey: 'ox_drip_7',
+      title: 'Záró csorgatás: első ellenőrzés (+7 nap)',
+      description:
+          'Első tájékoztató atkahullás-ellenőrzés a csorgatás után (hűvös időben a hullás még elhúzódhat).',
+      buttonLabel: '1. kontroll kész',
+      delayHours: 168, // +7 nap
+      preferredHour: 11,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'oxalsav_csurgatas',
+      stepOrder: 3,
+      stepKey: 'ox_drip_17',
+      title: 'Záró csorgatás: fő lezáró hullásszámolás (+14–21 nap)',
+      description:
+          'Fő lezáró atkahullás-számolás a téli csorgatás után.',
+      buttonLabel: 'Záró számolás kész',
+      delayHours: 408, // +17 nap
+      preferredHour: 11,
+    ),
+
+    // 7. HANGYASAVAS KEZELÉS (ÁLTALÁNOS / TARTALÉK ÁG)
     WorkflowStepDef(
       workflowCode: 'hangyasav',
       stepOrder: 1,
       stepKey: 'formic_0',
-      title: 'Hangyasavas kezelés indítása',
+      title: 'Hangyasavas kezelés indítása (tálca tiszta, hőm. OK)',
       description:
-          'Hangyasavas párologtatás elindítva az időjárási ablak figyelembevételével.',
+          'Tálca tisztítása, hőmérsékleti/állapot-előfeltétel rögzítése és párologtatás indítása.',
       buttonLabel: 'Elindítva',
       delayHours: 0,
       preferredHour: 9,
@@ -748,20 +896,68 @@ class DefaultBeeWorkflows {
     WorkflowStepDef(
       workflowCode: 'hangyasav',
       stepOrder: 2,
-      stepKey: 'formic_7',
-      title: 'Hangyasavas kezelés kontroll & atkahullás ellenőrzése',
+      stepKey: 'formic_3',
+      title: 'Hangyasav rész-ellenőrzés (+3–4 nap — folyamatban)',
       description:
-          'Párolgás ütemének, méhanya meglétének és lehullott atkák számának ellenőrzése.',
-      buttonLabel: 'Kontroll kész',
-      delayHours: 168,
+          'Törmelék, hangya és a párolgás egyenletességének ellenőrzése (számok még folyamatban státuszúak).',
+      buttonLabel: 'Rész-kontroll kész',
+      delayHours: 72, // +3 nap
       preferredHour: 10,
     ),
+    WorkflowStepDef(
+      workflowCode: 'hangyasav',
+      stepOrder: 3,
+      stepKey: 'formic_7',
+      title: 'Hangyasav rész-ellenőrzés (+7 nap — párolgás & tálca)',
+      description:
+          'Párolgás ütemének, méhanya meglétének és tálca tisztaságának ellenőrzése.',
+      buttonLabel: 'Rész-kontroll kész',
+      delayHours: 168, // +7 nap
+      preferredHour: 10,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'hangyasav',
+      stepOrder: 4,
+      stepKey: 'formic_end_10',
+      title: 'Hangyasav lap/párologtató kivétele + tálca nullázása',
+      description:
+          'Kezelés lezárása: párologtató kivétele és aljdeszka tálca nullázása (T_end).',
+      buttonLabel: 'Párologtató kivéve',
+      delayHours: 240, // +10 nap (T_end)
+      preferredHour: 10,
+      urgencyOverride: 'flashing_orange',
+    ),
+    WorkflowStepDef(
+      workflowCode: 'hangyasav',
+      stepOrder: 5,
+      stepKey: 'formic_post_18',
+      title: 'Hangyasav fő utó-kontroll (T_end + 7–10 nap)',
+      description:
+          'Fő utó-kontroll a kezelés utáni elnyújtott hullás lecsengése után.',
+      buttonLabel: 'Fő kontroll kész',
+      delayHours: 432, // +18 nap (T_end + 8 nap)
+      preferredHour: 10,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'hangyasav',
+      stepOrder: 6,
+      stepKey: 'formic_post_27',
+      title: 'Hangyasav opcionális megerősítő mintavétel (T_end + 14–21 nap)',
+      description:
+          'Opcionális megerősítő méhminta, ha a hullás alapján bizonytalan a maradék terhelés.',
+      buttonLabel: 'Mintavétel kész',
+      delayHours: 648, // +27 nap (T_end + 17 nap)
+      preferredHour: 10,
+    ),
+
+    // 8. TARTÓS HORDOZÓ (PL. AKÁC UTÁNI KÍMÉLETES KIEGÉSZÍTÉS)
     WorkflowStepDef(
       workflowCode: 'tarto_hordozo',
       stepOrder: 1,
       stepKey: 'strip_0',
-      title: 'Tartós hordozós atkairtó csík behelyezése',
-      description: 'Hordozócsíkok behelyezése a fészekbe.',
+      title: 'Tartós hordozós csík behelyezése (tálca tisztítva)',
+      description:
+          'Tálca tisztítása, család- és fiasításállapot rögzítése, hordozócsíkok behelyezése.',
       buttonLabel: 'Behelyezve',
       delayHours: 0,
       preferredHour: 9,
@@ -770,14 +966,47 @@ class DefaultBeeWorkflows {
     WorkflowStepDef(
       workflowCode: 'tarto_hordozo',
       stepOrder: 2,
-      stepKey: 'strip_42',
-      title: 'Tartós hordozós csíkok eltávolítása (6 hét)',
+      stepKey: 'strip_7',
+      title: 'Tartós hordozó köztes kontroll (+7 nap): lapcsere & hullásütem',
       description:
-          'A kezelési ciklus lejárt: a csíkokat el kell távolítani a rezisztencia megelőzésére!',
+          'Törmelék/hangya miatti lapcsere és a tartós atkahullás ütemének naplózása.',
+      buttonLabel: '+7 nap kontroll kész',
+      delayHours: 168, // +7 nap
+      preferredHour: 10,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'tarto_hordozo',
+      stepOrder: 3,
+      stepKey: 'strip_14',
+      title: 'Tartós hordozó köztes kontroll (+14 nap): lapcsere & hullásütem',
+      description:
+          'Második köztes kontrollpont: tálca tisztítása és a tartós hullás ütemének naplózása.',
+      buttonLabel: '+14 nap kontroll kész',
+      delayHours: 336, // +14 nap
+      preferredHour: 10,
+    ),
+    WorkflowStepDef(
+      workflowCode: 'tarto_hordozo',
+      stepOrder: 4,
+      stepKey: 'strip_42',
+      title: 'Tartós hordozós csíkok eltávolítása + tálca nullázása (6 hét)',
+      description:
+          'A 6 hetes ciklus lejárt (T_end): hordozó kivétele és tálca nullázása a záró kontrollhoz!',
       buttonLabel: 'Csíkok eltávolítva',
-      delayHours: 1008,
+      delayHours: 1008, // +42 nap (T_end)
       preferredHour: 10,
       urgencyOverride: 'flashing_orange',
+    ),
+    WorkflowStepDef(
+      workflowCode: 'tarto_hordozo',
+      stepOrder: 5,
+      stepKey: 'strip_50',
+      title: 'Tartós hordozó: záró hullás-ellenőrzés (T_end + 7–10 nap)',
+      description:
+          'Záró atkahullás-ellenőrzés a hordozó kivétele és a hatás lecsengése után.',
+      buttonLabel: 'Záró kontroll kész',
+      delayHours: 1200, // +50 nap (T_end + 8 nap)
+      preferredHour: 10,
     ),
     WorkflowStepDef(
       workflowCode: 'hereskeret',

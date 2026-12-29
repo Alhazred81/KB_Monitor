@@ -1176,16 +1176,17 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
   }
 
   Color _hiveCardColor(HiveData h) {
-    if (h.isQuarantined || h.status == 'flashing_red' || h.status == 'red') {
+    final String eff = h.worstStatus;
+    if (h.isQuarantined || eff == 'flashing_red' || eff == 'red') {
       return const Color(0xFFDC2626);
     }
-    if (h.status == 'orange') {
+    if (eff == 'orange') {
       return const Color(0xFFF59E0B);
     }
-    if (h.status == 'yellow') {
+    if (eff == 'yellow') {
       return const Color(0xFFEAB308);
     }
-    if (h.status == 'purple') {
+    if (eff == 'purple') {
       return const Color(0xFF9333EA);
     }
     return const Color(0xFF22C55E);
@@ -1315,12 +1316,13 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
         }
       }
       final bool isFlashingRedHive =
-          h.status == 'flashing_red' || h.isQuarantined;
+          h.worstStatus == 'flashing_red' || h.isQuarantined;
       final bool shouldPulseRed =
           isFlashingRedHive ||
-          hasAnyPendingTask ||
-          _repository.hasActivePollenTrapForHive(h) ||
-          _repository.hasActiveEscapement(h);
+          (!h.isLocked &&
+              (hasAnyPendingTask ||
+                  _repository.hasActivePollenTrapForHive(h) ||
+                  _repository.hasActiveEscapement(h)));
       final bool showActiveFeeder = h.hasFeeder && h.feedingMode != 'off';
       final String feederStatus = showActiveFeeder
           ? _effectiveFeederMarkerStatus(h)
@@ -1819,8 +1821,9 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
         (((h.entranceHeading ?? 180.0) + _mapRotationDeg) - 90.0) *
         math.pi /
         180.0;
+    final String effStatus = h.worstStatus;
     final bool isCriticalHive =
-        h.isQuarantined || h.status == 'red' || h.status == 'flashing_red';
+        h.isQuarantined || effStatus == 'red' || effStatus == 'flashing_red';
     final bool isCriticalTask =
         taskUrgency == 'red' || taskUrgency == 'flashing_red';
     final bool showAlertBadge = isCriticalHive || taskUrgency != null;
@@ -1892,7 +1895,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
               );
             }
 
-            if (h.status == 'flashing_red' || h.isQuarantined) {
+            if (effStatus == 'flashing_red' || h.isQuarantined) {
               const Color alarmFill = Color(0xFFEF4444);
               const Color alarmBorder = Color(0xFFFCA5A5);
               return AnimatedBuilder(

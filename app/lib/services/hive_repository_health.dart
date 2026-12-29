@@ -7,7 +7,18 @@ extension HiveRepositoryHealth on HiveRepository {
     resetUnsupportedColumnsCache();
     final prefs = await getPrefs();
     await prefs.setString('supabase_url', _supabaseUrl);
-    await prefs.setString('supabase_anon_key', _supabaseAnonKey);
+    if (_supabaseAnonKey.isNotEmpty) {
+      await SecureKvStore.instance.write(
+        'supabase_anon_key',
+        _supabaseAnonKey,
+        removeLegacyPrefsKey: 'supabase_anon_key',
+      );
+    } else {
+      await SecureKvStore.instance.delete(
+        'supabase_anon_key',
+        removeLegacyPrefsKey: 'supabase_anon_key',
+      );
+    }
     unawaited(NtfyService.instance.fetchAllFromSupabase());
     logHistoryEvent(
       'SYSTEM',

@@ -1,8 +1,72 @@
+import 'package:app/hive_model.dart';
 import 'package:app/services/hive_repository.dart';
 import 'package:app/services/ntfy_service.dart';
+import 'package:app/services/workflow_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 
 void main() {
+  group('Mite treatment calendar check protocols', () {
+    test('generates exact check checkpoints for all 5 mite protocols', () {
+      final steps = DefaultBeeWorkflows.createDefaultSteps();
+      List<int> daysFor(String code) => steps
+          .where((s) => s.workflowCode == code)
+          .map((s) => s.delayHours ~/ 24)
+          .toList();
+
+      expect(daysFor('oxalsav_egyszeri'), [0, 3, 8, 14]);
+      expect(daysFor('tarto_hordozo'), [0, 7, 14, 42, 50]);
+      expect(daysFor('oxalsav_sorozat'), [0, 4, 8, 12, 16, 20, 28]);
+      expect(daysFor('oxalsav_csurgatas'), [0, 7, 17]);
+      expect(daysFor('hangyasav'), [0, 3, 7, 10, 18, 27]);
+    });
+  });
+
+  group('HiveData.hasBlockingBoxesForTreatment', () {
+    test('allows multiple brood boxes without treatment warning', () {
+      final hive = HiveData(
+        id: 'AA:BB:CC:DD:EE:01',
+        name: '1. Család',
+        location: const LatLng(47.0, 19.0),
+        status: 'green',
+        temp: 34.5,
+        humidity: 55.0,
+        zcr: 3200.0,
+        weight: 35.0,
+        batteryVoltage: 4.1,
+        boxes: [
+          BoxElement(name: 'Aljdeszka', code: 'B0', type: 'bottom', size: 'dadant'),
+          BoxElement(name: 'Fészekfiók 1', code: 'B1', type: 'brood_box', size: 'dadant'),
+          BoxElement(name: 'Fészekfiók 2', code: 'B2', type: 'brood_box', size: 'dadant'),
+          BoxElement(name: 'Tető', code: 'B3', type: 'roof', size: 'dadant'),
+        ],
+      );
+      expect(hive.hasBlockingBoxesForTreatment, isFalse);
+    });
+
+    test('warns when queen excluder and honey super are present', () {
+      final hive = HiveData(
+        id: 'AA:BB:CC:DD:EE:02',
+        name: '2. Család',
+        location: const LatLng(47.0, 19.0),
+        status: 'green',
+        temp: 34.5,
+        humidity: 55.0,
+        zcr: 3200.0,
+        weight: 45.0,
+        batteryVoltage: 4.1,
+        boxes: [
+          BoxElement(name: 'Aljdeszka', code: 'B0', type: 'bottom', size: 'dadant'),
+          BoxElement(name: 'Fészekfiók', code: 'B1', type: 'brood_box', size: 'dadant'),
+          BoxElement(name: 'Anyarács', code: 'EX', type: 'queen_excluder', size: 'dadant'),
+          BoxElement(name: 'Méztér', code: 'H1', type: 'honey', size: 'half_dadant'),
+          BoxElement(name: 'Tető', code: 'B3', type: 'roof', size: 'dadant'),
+        ],
+      );
+      expect(hive.hasBlockingBoxesForTreatment, isTrue);
+    });
+  });
+
   group('HiveRepository.normalizeSupabaseUrl', () {
     test('strips /rest/v1/ suffix and trailing slashes', () {
       expect(

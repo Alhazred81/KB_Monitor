@@ -4,7 +4,12 @@ extension HiveRepositoryPersistence on HiveRepository {
   Future<void> _loadConfig({bool notify = true}) async {
     final prefs = await getPrefs();
     _supabaseUrl = HiveRepository.normalizeSupabaseUrl(prefs.getString('supabase_url') ?? '');
-    _supabaseAnonKey = prefs.getString('supabase_anon_key') ?? '';
+    _supabaseAnonKey =
+        await SecureKvStore.instance.read(
+          'supabase_anon_key',
+          legacyPrefsKey: 'supabase_anon_key',
+        ) ??
+        '';
     lastTomorrowPopupDay = prefs.getString('last_tomorrow_popup_day');
     _pumpMigratedInPrefs = prefs.getBool('pump_placed_near_hives_v1') == true;
     final String? urgentStr = prefs.getString('dismissed_urgent_checks');

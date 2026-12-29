@@ -398,8 +398,14 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       });
     }
 
+    final bool hasActiveMiteTreatment = hive.hasActiveMiteTreatment;
+    final bool hasCriticalTempOrWeight =
+        (hive.temp > 0 && (hive.temp < 32.0 || hive.temp > 38.0)) ||
+        (hive.weight > 0 && hive.weight < 18.0);
+
     if (!hive.isQuarantined &&
         (hive.worstStatus == 'red' || hive.worstStatus == 'flashing_red') &&
+        (!hasActiveMiteTreatment || hasCriticalTempOrWeight) &&
         !repository.isUrgentHiveCheckDismissed(hive)) {
       allTasks.add({
         'id': 'URGENT_${hive.id}',

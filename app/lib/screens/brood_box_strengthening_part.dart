@@ -20,12 +20,42 @@ class _ColonyStrengtheningScreenState
   String _mode = 'brood';
   int _broodFrameCount = 1;
   int? _nurseBeeFrameCount;
+  bool _nurseFramesManuallyEdited = false;
   int get _nurseFrames => _nurseBeeFrameCount ?? 1;
   set _nurseFrames(int val) => _nurseBeeFrameCount = val;
   HiveData? _selectedDonorHive;
 
   bool get _usesBroodFrames => _mode == 'brood' || _mode == 'both';
   bool get _usesNurseBees => _mode == 'nurse' || _mode == 'both';
+
+  void _selectMode(String id) {
+    setState(() {
+      _mode = id;
+      if (id == 'both') {
+        _nurseFramesManuallyEdited = false;
+        _nurseFrames = _broodFrameCount;
+      }
+    });
+  }
+
+  void _setBroodFrameCount(int next) {
+    setState(() {
+      _broodFrameCount = next;
+      if (_mode == 'both' && !_nurseFramesManuallyEdited) {
+        _nurseFrames = next;
+      }
+    });
+  }
+
+  void _adjustNurseFrames(int delta) {
+    final int next = (_nurseFrames + delta).clamp(1, 8);
+    setState(() {
+      _nurseFrames = next;
+      if (_mode == 'both') {
+        _nurseFramesManuallyEdited = next != _broodFrameCount;
+      }
+    });
+  }
 
   void _commitStrengthening() {
     void executeSave() {
@@ -198,7 +228,8 @@ class _ColonyStrengtheningScreenState
                                 ),
                               ),
                               onPressed: _broodFrameCount > 1
-                                  ? () => setState(() => _broodFrameCount--)
+                                  ? () =>
+                                        _setBroodFrameCount(_broodFrameCount - 1)
                                   : null,
                               child: const Icon(Icons.remove, size: 28),
                             ),
@@ -230,7 +261,8 @@ class _ColonyStrengtheningScreenState
                                 ),
                               ),
                               onPressed: _broodFrameCount < 6
-                                  ? () => setState(() => _broodFrameCount++)
+                                  ? () =>
+                                        _setBroodFrameCount(_broodFrameCount + 1)
                                   : null,
                               child: const Icon(Icons.add, size: 28),
                             ),
@@ -258,7 +290,7 @@ class _ColonyStrengtheningScreenState
                     children: [
                       Text(
                         _mode == 'both'
-                            ? 'Pluszban berázott dajkaméhek mennyisége:'
+                            ? 'Berázott / rajta ülő dajkaméhek mennyisége:'
                             : 'Kaptárba rázott dajkaméhek mennyisége:',
                         style: const TextStyle(
                           color: Colors.white70,
@@ -266,6 +298,23 @@ class _ColonyStrengtheningScreenState
                           fontWeight: FontWeight.bold,
                         ),
                       ),
+                      if (_mode == 'both') ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          _nurseFrames == _broodFrameCount
+                              ? 'Alapértelmezett: a beadott fias keretekkel megegyező'
+                              : (_nurseFrames > _broodFrameCount
+                                    ? 'A $_broodFrameCount fias kereten túl +${_nurseFrames - _broodFrameCount} keretnyi plusz dajkaméh'
+                                    : 'Kevesebb dajkaméh, mint a beadott $_broodFrameCount fias keret'),
+                          style: TextStyle(
+                            color: _nurseFrames == _broodFrameCount
+                                ? Colors.tealAccent.withAlpha(200)
+                                : Colors.amberAccent,
+                            fontSize: 11.5,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -286,7 +335,7 @@ class _ColonyStrengtheningScreenState
                                 ),
                               ),
                               onPressed: _nurseFrames > 1
-                                  ? () => setState(() => _nurseFrames--)
+                                  ? () => _adjustNurseFrames(-1)
                                   : null,
                               child: const Icon(Icons.remove, size: 28),
                             ),
@@ -318,7 +367,7 @@ class _ColonyStrengtheningScreenState
                                 ),
                               ),
                               onPressed: _nurseFrames < 8
-                                  ? () => setState(() => _nurseFrames++)
+                                  ? () => _adjustNurseFrames(1)
                                   : null,
                               child: const Icon(Icons.add, size: 28),
                             ),
@@ -476,7 +525,7 @@ class _ColonyStrengtheningScreenState
           ),
           elevation: isSelected ? 4 : 1,
         ),
-        onPressed: () => setState(() => _mode = id),
+        onPressed: () => _selectMode(id),
         icon: Icon(
           isSelected ? Icons.check_circle : icon,
           size: 26,

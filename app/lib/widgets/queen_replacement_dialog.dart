@@ -1455,6 +1455,19 @@ Future<void> showLockedHiveWarningDialog({
     builder: (ctx) {
       final int remainingDays = hive.lockedDaysRemaining;
       final String untilFormatted = hive.lockedUntilFormatted;
+      final String rawReason = (hive.lockReason ?? '').trim();
+      final bool isStrengtheningLock = rawReason.toLowerCase().contains(
+        'felerősít',
+      );
+      final String displayReason = rawReason.isNotEmpty
+          ? rawReason
+          : 'Új anya beadása / anyásítás utáni nyugalmi idő';
+      final String scheduledCheckText = isStrengtheningLock
+          ? 'Nyugalom vége: $untilFormatted\nFelerősített család összeszokásának ellenőrzése'
+          : 'Ütemezett vizsgálat: $untilFormatted (10:00)\nAnyásítás, petézés & fiasítás ellenőrzése';
+      final String helpMessage = isStrengtheningLock
+          ? 'A frissen felerősített családnak (fias keretek és/vagy dajkaméhek) 2–3 nap nyugalomra van szüksége, hogy a méhek összeszokjanak és ne alakuljon ki zavargás vagy anyabántalmazás.'
+          : 'Új anya kirágósra beadva! A korai bolygatás, füstölés vagy keretmozgatás az új anya azonnali lefojtásához (megöléséhez) vezethet!\n\nA kirágás és a petézés megkezdése 2 hetes teljes nyugalmat igényel.';
 
       return AlertDialog(
         backgroundColor: const Color(0xFF1E293B),
@@ -1462,9 +1475,10 @@ Future<void> showLockedHiveWarningDialog({
           borderRadius: BorderRadius.circular(20),
           side: const BorderSide(color: Colors.amberAccent, width: 2.5),
         ),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
         titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
         contentPadding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
-        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
         title: Row(
           children: [
             Container(
@@ -1503,96 +1517,163 @@ Future<void> showLockedHiveWarningDialog({
             ),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.amberAccent.withAlpha(90)),
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Hátralévő nyugalmi idő:',
-                        style: TextStyle(color: Colors.white70, fontSize: 13),
-                      ),
-                      Text(
-                        '$remainingDays nap',
-                        style: const TextStyle(
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F172A),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.amberAccent.withAlpha(90)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(
+                          Icons.info_outline,
                           color: Colors.amberAccent,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
+                          size: 16,
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Zárolás lejárata:',
-                        style: TextStyle(color: Colors.white54, fontSize: 12),
-                      ),
-                      Text(
-                        untilFormatted,
-                        style: const TextStyle(color: Colors.white70, fontSize: 12, fontFamily: 'monospace'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  const Divider(color: Colors.white24, height: 10),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      const Icon(Icons.event_available, color: Colors.tealAccent, size: 16),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'Ütemezett vizsgálat: $untilFormatted (10:00)\nAnyásítás, petézés & fiasítás ellenőrzése',
-                          style: const TextStyle(color: Colors.tealAccent, fontSize: 11, fontWeight: FontWeight.bold),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Zárolás oka:',
+                                style: TextStyle(
+                                  color: Colors.white54,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                displayReason,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: Colors.red.withAlpha(20),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.redAccent.withAlpha(60)),
-              ),
-              child: const Row(
-                children: [
-                  Icon(Icons.report_problem, color: Colors.amberAccent, size: 20),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Tilos a kaptár bolygatása a nyugalmi idő alatt!',
-                      style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                      ],
                     ),
-                  ),
-                  HelpBubbleButton(
-                    title: 'Lakat védelem miértje',
-                    message: 'Új anya kirágósra beadva! A korai bolygatás, füstölés vagy keretmozgatás az új anya azonnali lefojtásához (megöléséhez) vezethet!\n\nA kirágás és a petézés megkezdése 2 hetes teljes nyugalmat igényel.',
-                    iconColor: Colors.amberAccent,
-                    size: 16,
-                  ),
-                ],
+                    const SizedBox(height: 8),
+                    const Divider(color: Colors.white24, height: 10),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Hátralévő nyugalmi idő:',
+                          style: TextStyle(color: Colors.white70, fontSize: 13),
+                        ),
+                        Text(
+                          '$remainingDays nap',
+                          style: const TextStyle(
+                            color: Colors.amberAccent,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Zárolás lejárata:',
+                          style: TextStyle(color: Colors.white54, fontSize: 12),
+                        ),
+                        Text(
+                          untilFormatted,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Divider(color: Colors.white24, height: 10),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.event_available,
+                          color: Colors.tealAccent,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            scheduledCheckText,
+                            style: const TextStyle(
+                              color: Colors.tealAccent,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.red.withAlpha(20),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.redAccent.withAlpha(60)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.report_problem,
+                      color: Colors.amberAccent,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Tilos a kaptár bolygatása a nyugalmi idő alatt!',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    HelpBubbleButton(
+                      title: 'Lakat védelem miértje',
+                      message: helpMessage,
+                      iconColor: Colors.amberAccent,
+                      size: 16,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           ElevatedButton(
@@ -1600,79 +1681,119 @@ Future<void> showLockedHiveWarningDialog({
               backgroundColor: const Color(0xFF10b981),
               foregroundColor: Colors.white,
               minimumSize: const Size(double.infinity, 48),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
             ),
             onPressed: () => Navigator.pop(ctx),
             child: const Text(
               'Értem, nem nyúlok hozzá (Bezárás)',
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
             ),
           ),
           const SizedBox(height: 6),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              TextButton(
-                onPressed: () {
-                  showDialog(
-                    context: context,
-                    builder: (unlockCtx) => AlertDialog(
-                      backgroundColor: const Color(0xFF1E293B),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                      title: const Text('Zárolás kényszerű feloldása?', style: TextStyle(color: Colors.redAccent)),
-                      content: const Text(
-                        'Biztosan feloldod a 2 hetes nyugalmi lakatot?\nCsak akkor ajánlott, ha súlyos vészhelyzet miatt elkerülhetetlen a kaptár megnyitása!',
-                        style: TextStyle(color: Colors.white70, fontSize: 13),
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(unlockCtx),
-                          child: const Text('Mégse', style: TextStyle(color: Colors.grey)),
-                        ),
-                        ElevatedButton(
-                          style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
-                          onPressed: () {
-                            Navigator.pop(unlockCtx);
-                            hive.lockedUntil = null;
-                            hive.lockReason = null;
-                            repository.updateHive(
-                              hive,
-                              historyEventType: 'lakat_feloldas',
-                              historyDescription:
-                                  '14 napos nyugalmi zárolás (lakat) kézzel feloldva.',
-                            );
-                            Navigator.pop(ctx);
-                            if (onOpenDetails != null) onOpenDetails();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Kaptár zárolása feloldva!'),
-                                backgroundColor: Colors.orange,
-                              ),
-                            );
-                          },
-                          child: const Text('Feloldás és megnyitás', style: TextStyle(color: Colors.white)),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-                child: const Text(
-                  'Zárolás feloldása',
-                  style: TextStyle(color: Colors.redAccent, fontSize: 12),
-                ),
-              ),
-              if (onOpenDetails != null)
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
                 TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
                   onPressed: () {
-                    Navigator.pop(ctx);
-                    onOpenDetails();
+                    showDialog(
+                      context: context,
+                      builder: (unlockCtx) => AlertDialog(
+                        backgroundColor: const Color(0xFF1E293B),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        title: const Text(
+                          'Zárolás kényszerű feloldása?',
+                          style: TextStyle(color: Colors.redAccent),
+                        ),
+                        content: Text(
+                          'Biztosan feloldod a nyugalmi lakatot?\nOk: $displayReason\n\nCsak akkor ajánlott, ha indokolt a kaptár megnyitása!',
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 13,
+                          ),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(unlockCtx),
+                            child: const Text(
+                              'Mégse',
+                              style: TextStyle(color: Colors.grey),
+                            ),
+                          ),
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.redAccent,
+                            ),
+                            onPressed: () {
+                              Navigator.pop(unlockCtx);
+                              hive.lockedUntil = null;
+                              hive.lockReason = null;
+                              repository.updateHive(
+                                hive,
+                                historyEventType: 'lakat_feloldas',
+                                historyDescription:
+                                    'Nyugalmi zárolás (lakat) kézzel feloldva ($displayReason).',
+                              );
+                              Navigator.pop(ctx);
+                              if (onOpenDetails != null) onOpenDetails();
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Kaptár zárolása feloldva!'),
+                                  backgroundColor: Colors.orange,
+                                ),
+                              );
+                            },
+                            child: const Text(
+                              'Feloldás és megnyitás',
+                              style: TextStyle(color: Colors.white),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
                   },
                   child: const Text(
-                    'Adatlap megnyitása ➔',
-                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                    'Zárolás feloldása',
+                    style: TextStyle(color: Colors.redAccent, fontSize: 12),
                   ),
                 ),
-            ],
+                if (onOpenDetails != null)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      onOpenDetails();
+                    },
+                    child: const Text(
+                      'Adatlap megnyitása →',
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ],
       );

@@ -635,6 +635,489 @@ class TreatmentsScreen extends StatelessWidget {
   }
 }
 
+/// Kesztyűbarát kézi lehulló atkaszám megadás dialógus.
+/// - 'save_and_treat': elmenti az atkaszámot és automatikusan készre viszi az atkairtást
+/// - 'save_only': csak az atkaszámot menti el, atkairtás nélkül
+/// - null / 'cancel': mégse (nem ment semmit)
+Future<bool> _showManualVarroaDropDialog(
+  BuildContext context,
+  HiveData hive,
+  HiveRepository repository,
+) async {
+  int miteCount = 0;
+  int daysInserted = 3;
+  final TextEditingController countCtrl = TextEditingController(text: '0');
+
+  final String? action = await showDialog<String>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (dialogCtx, setDialogState) {
+        final double daily = daysInserted > 0
+            ? miteCount / daysInserted
+            : miteCount.toDouble();
+        void updateCount(int next) {
+          final clamped = next.clamp(0, 9999);
+          setDialogState(() {
+            miteCount = clamped;
+            countCtrl.text = '$clamped';
+            countCtrl.selection = TextSelection.collapsed(
+              offset: countCtrl.text.length,
+            );
+          });
+        }
+
+        return AlertDialog(
+          backgroundColor: const Color(0xFF1E293B),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Colors.tealAccent, width: 1.4),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.edit_note, color: Colors.tealAccent, size: 26),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Kézi atkaszám megadás',
+                  style: TextStyle(
+                    color: Colors.tealAccent,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Lehullott atkák száma (db):',
+                  style: TextStyle(
+                    color: Colors.white70,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    SizedBox(
+                      height: 46,
+                      width: 48,
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white24),
+                        ),
+                        onPressed: () => updateCount(miteCount - 1),
+                        child: const Text(
+                          '-1',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: countCtrl,
+                        keyboardType: TextInputType.number,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.amberAccent,
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        decoration: InputDecoration(
+                          filled: true,
+                          fillColor: const Color(0xFF0F172A),
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 10,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        onChanged: (v) {
+                          final parsed = int.tryParse(v.trim());
+                          if (parsed != null && parsed >= 0) {
+                            setDialogState(
+                              () => miteCount = parsed.clamp(0, 9999),
+                            );
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      height: 46,
+                      width: 48,
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white24),
+                        ),
+                        onPressed: () => updateCount(miteCount + 1),
+                        child: const Text(
+                          '+1',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      height: 46,
+                      width: 48,
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          foregroundColor: Colors.amberAccent,
+                          side: const BorderSide(color: Colors.amberAccent),
+                        ),
+                        onPressed: () => updateCount(miteCount + 5),
+                        child: const Text(
+                          '+5',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Aljdeszka bentléti idő (nap):',
+                  style: TextStyle(
+                    color: Colors.white70,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [1, 2, 3, 5, 7].map((d) {
+                    final selected = daysInserted == d;
+                    return ChoiceChip(
+                      label: Text('$d nap'),
+                      selected: selected,
+                      selectedColor: Colors.teal,
+                      backgroundColor: const Color(0xFF0F172A),
+                      labelStyle: TextStyle(
+                        color: selected ? Colors.white : Colors.white70,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      onSelected: (_) =>
+                          setDialogState(() => daysInserted = d),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withAlpha(25),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: Colors.amberAccent.withAlpha(110),
+                    ),
+                  ),
+                  child: Text(
+                    'Számított napi atkahullás: ${daily.toStringAsFixed(1)} atka / nap',
+                    style: const TextStyle(
+                      color: Colors.amberAccent,
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: 46,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.teal,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: const Icon(Icons.check_circle_outline, size: 20),
+                    label: const Text(
+                      'Mentés & Kezelés kész',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: () => Navigator.pop(ctx, 'save_and_treat'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 44,
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white70,
+                            side: const BorderSide(color: Colors.white24),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: () => Navigator.pop(ctx, 'cancel'),
+                          child: const Text('Mégse'),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: SizedBox(
+                        height: 44,
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.tealAccent,
+                            side: const BorderSide(color: Colors.tealAccent),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: () => Navigator.pop(ctx, 'save_only'),
+                          child: const Text(
+                            'Csak mérés',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  Future<void>.delayed(const Duration(milliseconds: 300), countCtrl.dispose);
+
+  if (action != 'save_and_treat' && action != 'save_only') return false;
+
+  repository.addVarroaAnalysis(
+    hive: hive,
+    record: VarroaAnalysisRecord(
+      id: 'varroa_manual_${hive.id}_${DateTime.now().millisecondsSinceEpoch}',
+      hiveId: hive.id,
+      localImagePath: 'manual_entry',
+      capturedAt: DateTime.now(),
+      miteCount: miteCount,
+      daysInserted: daysInserted,
+      isSyncedWithCloud: true,
+    ),
+    pullOutBoard: false,
+  );
+  return action == 'save_and_treat';
+}
+
+/// Atkairtás előtti figyelmeztetés: ajánlott a lehulló atka ellenőrzése,
+/// hogy a kezelés előtti és utáni hatékonyság összehasonlítható legyen.
+Future<bool> _guardVarroaDropBeforeMiteTreatment(
+  BuildContext context,
+  HiveData hive,
+  HiveRepository repository,
+  String treatmentName,
+) async {
+  final String? choice = await showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: const Color(0xFF1E293B),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Colors.amberAccent, width: 1.5),
+      ),
+      title: const Row(
+        children: [
+          Icon(
+            Icons.warning_amber_rounded,
+            color: Colors.amberAccent,
+            size: 26,
+          ),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Lehulló atka ellenőrzése',
+              style: TextStyle(
+                color: Colors.amberAccent,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'A(z) „$treatmentName” atkairtás megkezdése előtt érdemes tálcát/ragacsos lapot cserélni (nullázás) és ellenőrizni a lehulló atkát, hogy lásd a kiinduló fertőzöttséget és a kezelés eredményességét!',
+            style: const TextStyle(color: Colors.white70, fontSize: 13),
+          ),
+          if (hive.dailyVarroaDrop > 0) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.teal.withAlpha(35),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.tealAccent.withAlpha(110)),
+              ),
+              child: Text(
+                'Utolsó mért érték: ${hive.dailyVarroaDrop.toStringAsFixed(1)} atka / nap',
+                style: const TextStyle(
+                  color: Colors.tealAccent,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              height: 46,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.indigoAccent,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                icon: const Icon(Icons.edit_note, size: 22),
+                label: const Text(
+                  'Kézi atkaszám megadása',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                onPressed: () => Navigator.pop(ctx, 'manual_entry'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 46,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.teal,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                icon: const Icon(Icons.bug_report, size: 20),
+                label: const Text(
+                  'Kamera / Aljdeszka mérés',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                onPressed: () => Navigator.pop(ctx, 'check_now'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 46,
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white70,
+                        side: const BorderSide(color: Colors.white24),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      onPressed: () => Navigator.pop(ctx, 'cancel'),
+                      child: const Text('Mégse'),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SizedBox(
+                    height: 46,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.amber,
+                        foregroundColor: Colors.black,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      onPressed: () => Navigator.pop(ctx, 'proceed'),
+                      child: const Text(
+                        'Folytatás',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+
+  if (choice == 'manual_entry' && context.mounted) {
+    final saved = await _showManualVarroaDropDialog(context, hive, repository);
+    return saved;
+  }
+  if (choice == 'check_now' && context.mounted) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => VarroaCounterScreen(hive: hive)),
+    );
+    return false;
+  }
+  return choice == 'proceed';
+}
+
+/// Atkairtás után automatikus időzítő / feladat: „Atkairtás ellenőrzése”.
+void _scheduleMiteTreatmentCheckTimer(
+  HiveRepository repository,
+  HiveData hive,
+  String treatmentName,
+) {
+  final int hours = repository.varroaBoardDurationHours;
+  final DateTime dueDate = DateTime.now().add(Duration(hours: hours));
+  repository.addScheduledTask(
+    ScheduledTask(
+      id: 'varroa_check_${hive.id}_${DateTime.now().millisecondsSinceEpoch}',
+      hiveId: hive.id,
+      category: 'varroa',
+      title: 'Atkairtás ellenőrzése ($treatmentName)',
+      description:
+          'Kezelés utáni lehulló atka ellenőrzése a(z) "$treatmentName" hatékonyságának kiértékeléséhez.',
+      scheduledDate: dueDate,
+    ),
+  );
+}
+
 class _MiteTreatmentScreen extends StatelessWidget {
   final HiveData hive;
   final HiveRepository repository;
@@ -674,7 +1157,14 @@ class _MiteTreatmentScreen extends StatelessWidget {
                     icon: Icons.layers,
                     color: Colors.brown.shade300,
                     label: 'Tartós hordozó',
-                    onPressed: () {
+                    onPressed: () async {
+                      final proceed = await _guardVarroaDropBeforeMiteTreatment(
+                        context,
+                        hive,
+                        repository,
+                        'Tartós hordozó',
+                      );
+                      if (!proceed || !context.mounted) return;
                       confirmAction(context, 'Tartós hordozó', () {
                         repository.schedulePlanForHive(
                           hive.id,
@@ -683,7 +1173,9 @@ class _MiteTreatmentScreen extends StatelessWidget {
                         );
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Tartós hordozós kezelés naplózva.'),
+                            content: Text(
+                              'Tartós hordozó ütemezve (+7/+14 nap kontroll, +42 nap kivétel, +50 nap záró ellenőrzés).',
+                            ),
                             backgroundColor: Colors.green,
                           ),
                         );
@@ -695,7 +1187,14 @@ class _MiteTreatmentScreen extends StatelessWidget {
                     icon: Icons.warning_amber,
                     color: Colors.redAccent,
                     label: 'Hangyasavas\nkezelés',
-                    onPressed: () {
+                    onPressed: () async {
+                      final proceed = await _guardVarroaDropBeforeMiteTreatment(
+                        context,
+                        hive,
+                        repository,
+                        'Hangyasavazás',
+                      );
+                      if (!proceed || !context.mounted) return;
                       confirmAction(context, 'Hangyasavazás', () {
                         repository.schedulePlanForHive(
                           hive.id,
@@ -704,7 +1203,9 @@ class _MiteTreatmentScreen extends StatelessWidget {
                         );
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Hangyasavas kezelés naplózva.'),
+                            content: Text(
+                              'Hangyasavas kezelés ütemezve (+3/+7 nap rész-kontroll, +10 nap kivétel, +18/+27 nap utó-kontroll).',
+                            ),
                             backgroundColor: Colors.green,
                           ),
                         );
@@ -734,7 +1235,14 @@ class _MiteTreatmentScreen extends StatelessWidget {
                     icon: Icons.bubble_chart,
                     color: Colors.cyanAccent,
                     label: 'Tejsavazás /\nIllóolajok',
-                    onPressed: () {
+                    onPressed: () async {
+                      final proceed = await _guardVarroaDropBeforeMiteTreatment(
+                        context,
+                        hive,
+                        repository,
+                        'Tejsavas permetezés',
+                      );
+                      if (!proceed || !context.mounted) return;
                       confirmAction(context, 'Tejsavas permetezés', () {
                         repository.logTreatmentIntervention(
                           hive: hive,
@@ -742,9 +1250,16 @@ class _MiteTreatmentScreen extends StatelessWidget {
                           treatmentName: 'Tejsavas / illóolajos permetezés',
                           details: 'Atkairtás: Tejsavas / illóolajos permetezés elvégezve.',
                         );
+                        _scheduleMiteTreatmentCheckTimer(
+                          repository,
+                          hive,
+                          'Tejsavas permetezés',
+                        );
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Tejsavas permetezés naplózva.'),
+                          SnackBar(
+                            content: Text(
+                              'Tejsavas permetezés naplózva + időzítő: Atkairtás ellenőrzése (${repository.varroaBoardDurationDays} nap múlva).',
+                            ),
                             backgroundColor: Colors.green,
                           ),
                         );
@@ -1057,6 +1572,14 @@ class _OxalicScreen extends StatelessWidget {
                             repository,
                           );
                           if (!ok || !context.mounted) return;
+                          final proceed =
+                              await _guardVarroaDropBeforeMiteTreatment(
+                                context,
+                                liveHive,
+                                repository,
+                                'Egyszeri szublimálás',
+                              );
+                          if (!proceed || !context.mounted) return;
                           confirmAction(context, 'Egyszeri szublimálás', () {
                             repository.schedulePlanForHive(
                               liveHive.id,
@@ -1065,7 +1588,9 @@ class _OxalicScreen extends StatelessWidget {
                             );
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
-                                content: Text('Egyszeri szublimálás naplózva.'),
+                                content: Text(
+                                  'Egyszeri szublimálás ütemezve (+3 nap gyors jelzés, +8 nap fő kontroll, +14 nap maradék ellenőrzés).',
+                                ),
                                 backgroundColor: Colors.green,
                               ),
                             );
@@ -1086,6 +1611,14 @@ class _OxalicScreen extends StatelessWidget {
                             repository,
                           );
                           if (!ok || !context.mounted) return;
+                          final proceed =
+                              await _guardVarroaDropBeforeMiteTreatment(
+                                context,
+                                liveHive,
+                                repository,
+                                'Sorozatszublimálás',
+                              );
+                          if (!proceed || !context.mounted) return;
                           confirmAction(context, 'Sorozatszublimálás', () {
                             repository.schedulePlanForHive(
                               liveHive.id,
@@ -1094,7 +1627,9 @@ class _OxalicScreen extends StatelessWidget {
                             );
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
-                                content: Text('Sorozatszublimálás ütemezve.'),
+                                content: Text(
+                                  '4× szublimálás + kontrollok ütemezve (+4/+8/+12 nap körök, majd +16/+20/+28 nap utó-kontroll).',
+                                ),
                                 backgroundColor: Colors.green,
                               ),
                             );
@@ -1106,7 +1641,15 @@ class _OxalicScreen extends StatelessWidget {
                         icon: Icons.layers,
                         color: Colors.brown.shade300,
                         label: 'Tartós hordozó',
-                        onPressed: () {
+                        onPressed: () async {
+                          final proceed =
+                              await _guardVarroaDropBeforeMiteTreatment(
+                                context,
+                                liveHive,
+                                repository,
+                                'Oxálsavas tartós hordozó',
+                              );
+                          if (!proceed || !context.mounted) return;
                           confirmAction(context, 'Tartós hordozó', () {
                             repository.schedulePlanForHive(
                               liveHive.id,
@@ -1116,7 +1659,7 @@ class _OxalicScreen extends StatelessWidget {
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
                                 content: Text(
-                                  'Tartós hordozós oxálsav naplózva.',
+                                  'Tartós hordozó ütemezve (+7/+14 nap kontroll, +42 nap kivétel, +50 nap záró ellenőrzés).',
                                 ),
                                 backgroundColor: Colors.green,
                               ),
@@ -1129,19 +1672,26 @@ class _OxalicScreen extends StatelessWidget {
                         icon: Icons.water_drop,
                         color: Colors.tealAccent,
                         label: 'Csurgatás',
-                        onPressed: () {
+                        onPressed: () async {
+                          final proceed =
+                              await _guardVarroaDropBeforeMiteTreatment(
+                                context,
+                                liveHive,
+                                repository,
+                                'Oxálsavas csurgatás',
+                              );
+                          if (!proceed || !context.mounted) return;
                           confirmAction(context, 'Csurgatás', () {
-                            repository.logTreatmentIntervention(
-                              hive: liveHive,
-                              category: 'atkairtas',
-                              treatmentName: 'Oxálsavas csurgatás',
-                              details:
-                                  'Atkairtás: Oxálsavas csurgatás elvégezve.',
-                              newProtocol: 'oxalsav_egyszeri',
+                            repository.schedulePlanForHive(
+                              liveHive.id,
+                              'oxalsav_csurgatas',
+                              DateTime.now(),
                             );
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
-                                content: Text('Oxálsavas csurgatás naplózva.'),
+                                content: Text(
+                                  'Záró csurgatás ütemezve (+7 nap első ellenőrzés, +17 nap fő lezáró hullásszámolás).',
+                                ),
                                 backgroundColor: Colors.green,
                               ),
                             );

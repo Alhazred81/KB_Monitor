@@ -479,7 +479,6 @@ class HiveData {
   /// - Általános kezeléseknél a tetőetető (`feeder`) és a szöktető (`escapement`) FENN MARADHAT!
   /// - Oxálsavas szublimálásnál a szöktető fenn maradhat, de a tetőetető NEM (ezt a [hasFeeder] külön tiltja).
   bool get hasBlockingBoxesForTreatment {
-    int broodCount = 0;
     for (final b in boxes) {
       if (isRoofBox(b) ||
           isBottomBox(b) ||
@@ -496,9 +495,8 @@ class HiveData {
           n.contains('kezelolap')) {
         continue;
       }
+      // Több fészekfiók is lehet fenn gyógyszeres kezeléskor (nem minősül méztérnek)
       if (resolveBoxRole(b) == 'brood_box') {
-        broodCount++;
-        if (broodCount > 1) return true;
         continue;
       }
       return true;
@@ -810,8 +808,21 @@ class HiveData {
     return 'red';
   }
 
+  static const Set<String> activeMiteTreatmentProtocols = <String>{
+    'oxalsav_egyszeri',
+    'oxalsav_sorozat',
+    'oxalsav_csurgatas',
+    'hangyasav',
+    'tarto_hordozo',
+  };
+
+  bool get hasActiveMiteTreatment =>
+      protocol != null && activeMiteTreatmentProtocols.contains(protocol);
+
   String get varroaStatus {
-    if (dailyVarroaDrop >= 5.0) return 'red';
+    if (dailyVarroaDrop >= 5.0) {
+      return hasActiveMiteTreatment ? 'orange' : 'red';
+    }
     if (dailyVarroaDrop >= 2.0) return 'yellow';
     return 'green';
   }
@@ -830,6 +841,7 @@ class HiveData {
     ];
     if (statuses.contains('flashing_red')) return 'flashing_red';
     if (statuses.contains('red')) return 'red';
+    if (statuses.contains('orange')) return 'orange';
     if (statuses.contains('yellow')) return 'yellow';
     return 'green';
   }
@@ -838,7 +850,7 @@ class HiveData {
     if (isQuarantined) return 'flashing_red'; // Teljes torony karantén (Nyúlós költésrothadás / Hans)
     if (isQueenReplacementActive)
       return 'red'; // Anyacsere esetén azonnali sürgős piros kaptár
-    if (reportedDiseases.contains('varroa') ||
+    if ((!hasActiveMiteTreatment && reportedDiseases.contains('varroa')) ||
         reportedDiseases.contains('alanyassag') ||
         reportedDiseases.contains('nozema') ||
         reportedDiseases.contains('kovi') ||
@@ -853,7 +865,8 @@ class HiveData {
     if (status == 'flashing_red' || protocol == 'hans') return 'flashing_red';
     if (status == 'purple' || swarmIndex >= 70.0) return 'purple';
     if (status == 'red') return 'red';
-    if (reportedDiseases.contains('enyhe') ||
+    if ((hasActiveMiteTreatment && reportedDiseases.contains('varroa')) ||
+        reportedDiseases.contains('enyhe') ||
         reportedDiseases.contains('tomlos') ||
         reportedDiseases.contains('legcsoatka') ||
         reportedDiseases.contains('dwv') ||
@@ -921,8 +934,11 @@ class HiveData {
   /// Rosszul teljesítő (Poor Performer) család:
   /// A kaptár sarkába piros lefelé nyíl (🔻) kerül (kivéve ha erősítés után visszaesett, mert akkor felkiáltójel ❗ jelenik meg)
   bool get isPoorPerformer {
+    final bool hasUntreatedDisease = reportedDiseases.any(
+      (d) => !(hasActiveMiteTreatment && d == 'varroa'),
+    );
     if (isRelapsedAfterStrengthening) return true;
-    if (isQuarantined || reportedDiseases.isNotEmpty) return true;
+    if (isQuarantined || hasUntreatedDisease) return true;
     if (isWeakOrSick) return true;
     if (status == 'red' || status == 'flashing_red') return true;
     if (worstStatus == 'red' || worstStatus == 'flashing_red') return true;
@@ -930,7 +946,7 @@ class HiveData {
         familyFunction.toLowerCase().contains('hans')) {
       return true;
     }
-    if (dailyVarroaDrop >= 3.0) return true;
+    if (!hasActiveMiteTreatment && dailyVarroaDrop >= 3.0) return true;
     if (weight > 0 && weight < 20.0) return true;
     if (temp > 0 && temp < 32.0) return true;
     if (queen?.needsReplacement == true) return true;
@@ -1006,8 +1022,11 @@ class HiveData {
   }
 
   bool get isWeakOrSick {
+    final bool hasUntreatedDisease = reportedDiseases.any(
+      (d) => !(hasActiveMiteTreatment && d == 'varroa'),
+    );
     if (isRelapsedAfterStrengthening) return true;
-    if (isQuarantined || reportedDiseases.isNotEmpty) return true;
+    if (isQuarantined || hasUntreatedDisease) return true;
 
     // 1. Státuszkódok (Piros, Villogó piros, Narancs, Sárga gyenge állapot)
     if (status == 'red' ||
@@ -1016,10 +1035,19 @@ class HiveData {
         status == 'yellow') {
       return true;
     }
-    if (nestCalculatedStatus == 'red' ||
-        nestCalculatedStatus == 'flashing_red' ||
-        nestCalculatedStatus == 'orange' ||
-        nestCalculatedStatus == 'yellow') {
+    final bool onlyMiteTreatmentOrange =
+        hasActiveMiteTreatment &&
+        nestCalculatedStatus == 'orange' &&
+        tempStatus == 'green' &&
+        weightStatus == 'green' &&
+        micStatus == 'green' &&
+        signalStatus == 'green' &&
+        batteryStatus == 'green';
+    if (!onlyMiteTreatmentOrange &&
+        (nestCalculatedStatus == 'red' ||
+            nestCalculatedStatus == 'flashing_red' ||
+            nestCalculatedStatus == 'orange' ||
+            nestCalculatedStatus == 'yellow')) {
       return true;
     }
 
@@ -1045,7 +1073,7 @@ class HiveData {
     if (_negativeEvaluationCount >= 2) return true;
 
     // 5. Szenzormérések és biológiai paraméterek
-    if (dailyVarroaDrop >= 3.0) return true;
+    if (!hasActiveMiteTreatment && dailyVarroaDrop >= 3.0) return true;
     if (temp > 0.0 && temp < 32.0) return true;
     if (weight > 0.0 && weight < 20.0) return true;
 

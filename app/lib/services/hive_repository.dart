@@ -13,6 +13,7 @@ import '../hive_model.dart';
 import 'auth_service.dart';
 import 'hive_notifications.dart';
 import 'ntfy_service.dart';
+import 'secure_kv_store.dart';
 import 'treatment_adviser.dart';
 import 'workflow_engine.dart';
 

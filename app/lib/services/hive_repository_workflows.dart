@@ -743,7 +743,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
           final cleanPath = rawPath.trim();
           if (cleanPath.isEmpty ||
               cleanPath.startsWith('camera://') ||
-              cleanPath == 'live_ar_detection') {
+              cleanPath == 'live_ar_detection' ||
+              cleanPath == 'manual_entry') {
             continue;
           }
           final file = File(cleanPath);
