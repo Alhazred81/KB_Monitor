@@ -1,14 +1,24 @@
+// Full-screen QR/barcode camera scanner overlay with input validation,
+// glove-friendly camera switching, torch control, and back/right-click close.
+
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../services/scan_input_validator.dart';
 import 'safe_camera_controller.dart';
 export 'safe_camera_controller.dart';
 
+/// Full-screen camera scanner overlay widget for reading hive and asset codes.
 class ScannerOverlay extends StatefulWidget {
+  /// Controller driving the underlying [MobileScanner] preview and hardware.
   final MobileScannerController cameraController;
+
+  /// Callback invoked once with the sanitized code when a valid barcode is detected.
   final Function(String code) onDetect;
+
+  /// Callback invoked when the user closes or cancels the scanner overlay.
   final VoidCallback onClose;
 
+  /// Creates a [ScannerOverlay] bound to [cameraController].
   const ScannerOverlay({
     super.key,
     required this.cameraController,
@@ -20,12 +30,16 @@ class ScannerOverlay extends StatefulWidget {
   State<ScannerOverlay> createState() => _ScannerOverlayState();
 }
 
+// State managing torch indicator state and single-shot detection deduplication.
 class _ScannerOverlayState extends State<ScannerOverlay> {
+  // Tracks local torch toggle state for icon styling.
   bool _isTorchOn = false;
+  // Prevents duplicate onDetect callbacks while frames continue arriving.
   bool _hasDetected = false;
 
   @override
   Widget build(BuildContext context) {
+    // Intercept hardware/system back navigation so the overlay closes cleanly via onClose.
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
@@ -33,11 +47,13 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
           widget.onClose();
         }
       },
+      // Allow desktop/mouse secondary click anywhere on the overlay to dismiss it.
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         onSecondaryTap: widget.onClose,
         child: Stack(
           children: [
+        // Live camera feed with error fallback and validated barcode handling.
         MobileScanner(
           controller: widget.cameraController,
           errorBuilder: (context, error) {
@@ -73,13 +89,16 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
             );
           },
           onDetect: (capture) {
+            // Ignore subsequent frames after a valid code has already been accepted.
             if (_hasDetected) return;
             final List<Barcode> barcodes = capture.barcodes;
             for (final barcode in barcodes) {
               final raw = barcode.rawValue;
               if (raw != null && raw.isNotEmpty) {
+                // Sanitize and enforce security/format rules before accepting the scan.
                 final check = ScanInputValidator.validateAssetCode(raw);
                 if (!check.isValid) {
+                  // Rate-limit rejection SnackBars so continuous camera frames do not flood UI.
                   if (mounted && ScanInputValidator.canShowRejectionFeedback()) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
@@ -99,18 +118,18 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
             }
           },
         ),
-        // Sötétítő maszk a kereső köré
+        // Semi-transparent dimming backdrop over the live preview.
         Container(
           decoration: BoxDecoration(color: Colors.black.withAlpha(100)),
         ),
-        // Vezérlőgombok a tetején (Vaku + Boxkesztyűbarát Kamera váltás + Bezárás)
+        // Top control bar: torch toggle, glove-friendly camera switcher, and close button.
         SafeArea(
           child: Padding(
             padding: const EdgeInsets.all(16.0),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                // Vaku (Zseblámpa) kapcsoló
+                // Flashlight / torch toggle button.
                 IconButton(
                   onPressed: () async {
                     await widget.cameraController.safeToggleTorch();
@@ -131,7 +150,7 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
                   ),
                 ),
 
-                // BOXKESZTYŰBARÁT KAMERA VÁLTÁS GOMB
+                // Oversized beekeeping-glove-friendly camera switch button.
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.black87,
@@ -156,7 +175,7 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
                   ),
                 ),
 
-                // Bezárás gomb
+                // Close / cancel overlay button.
                 IconButton(
                   onPressed: widget.onClose,
                   icon: const Icon(Icons.close, color: Colors.white, size: 30),
@@ -169,7 +188,7 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
             ),
           ),
         ),
-        // Célkereszt jelzés középen
+        // Centered viewfinder target box guiding QR alignment.
         Center(
           child: Container(
             width: 250,

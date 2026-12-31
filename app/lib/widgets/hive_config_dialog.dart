@@ -1,3 +1,9 @@
+// Full-screen hive tower configuration dialog and core business logic.
+// Allows beekeepers to add/reorder/remove hive boxes and accessories with
+// system compatibility checks, height/spanifer limits, disease/lock guards,
+// Demaree mode toggling, colony status updates, and GPS repositioning.
+// Split with `hive_config_widgets_part.dart` and `hive_config_dialogs_part.dart`.
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -21,9 +27,13 @@ import 'weak_colony_warning_dialog.dart';
 part 'hive_config_widgets_part.dart';
 part 'hive_config_dialogs_part.dart';
 
+/// Backward-compatible alias for [HiveConfigDialog].
 typedef HiveSetupDialog = HiveConfigDialog;
 
+/// Full-screen modal dialog for configuring a hive's vertical tower stack,
+/// colony status, family function, and physical GPS/entrance orientation.
 class HiveConfigDialog extends StatefulWidget {
+  /// Optional hive to pre-select when opening; if null, defaults to the first hive in [HiveRepository].
   final HiveData? selectedHive;
   const HiveConfigDialog({super.key, this.selectedHive});
 
@@ -34,15 +44,19 @@ class HiveConfigDialog extends StatefulWidget {
 class _HiveConfigDialogState extends State<HiveConfigDialog> {
   final HiveRepository _repository = HiveRepository.instance;
   HiveData? _activeHive;
+
+  /// Helper passed to extension parts so they can trigger `setState` on this State.
   void _runSetState(VoidCallback fn) => setState(fn);
 
-  // 'box' = Fiók (funkció nélkül: anyarács alatt fészek, felette méztér, Demaree esetén a legfelső is fészek!)
-  // 'queen_excluder' = Anyarács (közvetlen gyorsgomb)
-  // 'accessory' = Egyéb kellékek (Tetőetető, Szöktető, Virágporgyűjtő, Szellőző, Tető)
+  // Selected addition category and element/size defaults:
+  // 'box' = Generic box (below queen excluder = brood, above = honey super, or top brood in Demaree mode)
+  // 'queen_excluder' = Queen excluder quick selection
+  // 'accessory' = Roof feeder, bee escape, pollen trap, propolis grid, vent, roof
   String _addCategory = 'box';
   String _newBoxType = 'box';
   String _newBoxSize = 'dadant';
 
+  // Supported hive frame/box standards displayed as glove-friendly selection buttons.
   static const List<Map<String, String>> _sizeOptions = [
     {'id': 'dadant', 'label': 'Dadant'},
     {'id': 'fel_dadant', 'label': '1/2 Dadant'},
@@ -56,12 +70,14 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
   @override
   void initState() {
     super.initState();
+    // Resolve the live repository instance so mutations stay synchronized with other views.
     _activeHive = widget.selectedHive != null
         ? _repository.resolveLiveHive(widget.selectedHive!)
         : (_repository.hives.isNotEmpty ? _repository.hives.first : null);
     _syncDefaultSizeWithHive();
   }
 
+  /// Notifies repository listeners of any edits and pops the dialog with [_activeHive].
   void _finishAndClose() {
     if (_activeHive != null) {
       if (widget.selectedHive != null &&
@@ -77,11 +93,12 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     Navigator.pop(context, _activeHive);
   }
 
-  /// Meghatározza a kaptáron már meglévő alapfiók szabványrendszerét ('dadant', 'nb_hunor', 'langstroth'),
-  /// vagy null-t ad vissza, ha még nincs egyetlen valódi fiók sem a kaptáron.
+  /// Determines the standard box system already used on [_activeHive]
+  /// (`'dadant'`, `'nb_hunor'`, or `'langstroth'`), or returns `null` if the
+  /// hive does not yet contain any real boxes.
   String? _getActiveHiveSystem() {
     if (_activeHive == null) return null;
-    // Először a fészekfiókot nézzük mint alapfiókot
+    // Prefer an existing brood box as the canonical base system.
     for (final b in _activeHive!.boxes) {
       final sz = b.size.trim().toLowerCase();
       if (_isBroodBox(b.type) &&
@@ -91,7 +108,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
         return _normalizeSystem(b.size);
       }
     }
-    // Ha nincs fészekfiók, bármely más meglévő valódi fiók méretét vesszük alapul
+    // Fall back to any other real box already mounted on the tower.
     for (final b in _activeHive!.boxes) {
       final sz = b.size.trim().toLowerCase();
       if (_isRealBox(b.type) &&
@@ -104,8 +121,8 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     return null;
   }
 
-  /// Csak a kaptár meglévő alapfiókjával kompatibilis méreteket adja vissza.
-  /// Ha még nincs alapfiók a kaptáron, az összes méret elérhető.
+  /// Returns only size options compatible with the active hive's base box system.
+  /// If no base box exists yet, all standard sizes are returned.
   List<Map<String, String>> _getCompatibleSizeOptions() {
     final String? sys = _getActiveHiveSystem();
     if (sys == null) return _sizeOptions;
@@ -114,6 +131,8 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
         .toList();
   }
 
+  /// Chooses a sensible default box size (full vs. half-depth) based on the
+  /// active hive's system and whether boxes are being added above a queen excluder.
   void _syncDefaultSizeWithHive() {
     if (_activeHive == null) return;
     final String? sys = _getActiveHiveSystem();
@@ -135,6 +154,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     }
   }
 
+  /// Ensures `_newBoxSize` remains within the compatible size list after hive changes.
   void _ensureValidSelectedSize() {
     final compatible = _getCompatibleSizeOptions();
     if (compatible.isEmpty) return;
@@ -146,6 +166,8 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     }
   }
 
+  /// Returns `true` if [_activeHive] already has a top roof element mounted
+  /// (excluding bee escapes and roof feeders whose Hungarian names contain "tető").
   bool get _activeHiveHasRoof =>
       _activeHive != null &&
       _activeHive!.boxes.any((b) {
@@ -160,6 +182,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
         return t == 'roof' || n.contains('tető') || n.contains('teto');
       });
 
+  /// Returns `true` when [type] represents a framed hive box (brood, honey, or Demaree).
   bool _isRealBox(String type) {
     return type == 'box' ||
         type == 'half_box' ||
@@ -170,10 +193,12 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
         type == 'honey';
   }
 
+  /// Returns `true` when [type] represents a brood-bearing box.
   bool _isBroodBox(String type) {
     return type == 'brood_box' || type == 'nest' || type == 'demaree';
   }
 
+  /// Maps a raw size string to its canonical hive standard family (`dadant`, `nb_hunor`, `langstroth`).
   String _normalizeSystem(String size) {
     final s = size
         .toLowerCase()
@@ -190,6 +215,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     return s;
   }
 
+  /// Checks whether [newSize] can be stacked on a hive with [existingSize].
   bool _checkCompatibility(String existingSize, String newSize) {
     if (existingSize.trim().isEmpty || newSize.trim().isEmpty) return true;
     final s1 = existingSize.toLowerCase().trim();
@@ -200,6 +226,8 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     return _normalizeSystem(existingSize) == _normalizeSystem(newSize);
   }
 
+  /// Resolves the localized Hungarian display name for a [BoxElement],
+  /// taking dynamic Demaree/honey/brood roles into account for frame boxes.
   String _getBoxDisplayName(BoxElement box) {
     if (box.isFrameBox && _activeHive != null) {
       final String role = _activeHive!.resolveBoxRole(box);
@@ -293,6 +321,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     return box.name;
   }
 
+  /// Formats a raw box size identifier into a readable label (e.g., `1/2 Dadant`).
   String _formatSize(String size) {
     final lower = size.toLowerCase().trim();
     if (isHalfBoxSize(lower)) {
@@ -319,12 +348,14 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     }
   }
 
+  /// Strips parenthetical suffixes from [_getBoxDisplayName] except for Demaree boxes.
   String _formatBoxTitle(BoxElement box) {
     final raw = _getBoxDisplayName(box);
     if (raw.contains('Demaree')) return 'Fészek (Demaree)';
     return raw.replaceAll(RegExp(r'\s*\([^)]*\)'), '').trim();
   }
 
+  /// Selects the Material icon representing [box] in the tower stack list.
   IconData _getBoxIcon(BoxElement box) {
     if (box.isFrameBox && _activeHive != null) {
       final String role = _activeHive!.resolveBoxRole(box);
@@ -383,6 +414,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     return Icons.extension;
   }
 
+  /// Selects the semantic accent color for [box] (red when quarantined).
   Color _getBoxColor(BoxElement box) {
     if (_activeHive?.isQuarantined == true || box.isQuarantined) {
       return Colors.redAccent;
@@ -444,6 +476,8 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     return Colors.tealAccent;
   }
 
+  /// Returns the accessory tile definitions shown under the "Kellékek" tab,
+  /// omitting the roof option once the hive already has a roof.
   List<Map<String, dynamic>> _getAccessoryOptions() {
     return [
       {
@@ -480,6 +514,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     ];
   }
 
+  /// Returns the formatted label of the currently selected element to add.
   String _getSelectedElementLabel() {
     switch (_newBoxType) {
       case 'box':
@@ -507,9 +542,16 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     }
   }
 
+  /// Validates and runs all safety/compatibility checks before adding the
+  /// currently selected box or accessory to [_activeHive].
+  /// Guards against locked hives, AFB quarantine, duplicate roof/propolis grid,
+  /// box-system mismatch, max tower height, weak colonies, spanifer threshold,
+  /// family-function mismatch, oxalic sublimation, feeder/honey, pollen/honey,
+  /// and propolis conflicts.
   void _addNewElementToActiveHive() {
     if (_activeHive == null) return;
 
+    // Guard 1: Time-locked hive warning (e.g., after queen replacement).
     if (_activeHive!.isLocked) {
       showLockedHiveWarningDialog(
         context: context,
@@ -519,6 +561,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
       return;
     }
 
+    // Guard 2: American Foulbrood quarantine locks all tower modifications.
     if (_activeHive!.isQuarantined) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -532,6 +575,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
       return;
     }
 
+    // Guard 3: Only one roof and one propolis grid are allowed per tower.
     if (_newBoxType == 'roof' && _activeHiveHasRoof) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -558,6 +602,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
       return;
     }
 
+    // Guard 4: Check frame-system compatibility and maximum tower height (<= 4.0 full-box equivalents).
     if (_isRealBox(_newBoxType)) {
       final incompatibleBox = _activeHive!.boxes.firstWhere(
         (b) =>
@@ -616,7 +661,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
         return;
       }
 
-      // Maximális toronymagasság ellenőrzése: max. 4.0 teljes fiók (vagy 8 db 1/2 fiók)!
+      // Check maximum tower height: max 4.0 full boxes (or 8 half boxes).
       final double addedEq = boxFullEquivalentFor(
         type: _newBoxType,
         size: _newBoxSize,
@@ -634,6 +679,8 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
       }
     }
 
+    // Guard 5: Multi-step confirmation pipeline for weak colony, role mismatch,
+    // spanifer requirement, feeder/oxalic/honey, pollen/honey, and propolis conflicts.
     final bool alreadyHasBroodBox = _activeHive!.boxes.any(
       (b) => b.isFrameBox,
     );
@@ -675,7 +722,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
         if (!_activeHive!.hasFeeder && _activeHive!.feedingMode != 'off') {
           _activeHive!.feedingMode = 'off';
         }
-        // Ha aktív virágporgyűjtő volt a kaptáron, kikapcsoljuk, mert a család propoliszgyűjtésre áll át
+        // Disable any active pollen trap when switching the colony to propolis collection.
         for (final b in _activeHive!.boxes) {
           if (isPollenBox(b) && b.isActive) {
             _repository.toggleBoxActiveState(_activeHive!, b, false);
@@ -798,6 +845,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
 
     void stepFeederConflict({bool overriddenMismatch = false}) {
       if (_newBoxType == 'feeder') {
+        // Block mounting a roof feeder when an oxalic acid sublimation task is pending.
         final bool hasPendingSublimation = _repository.scheduledTasks.any(
           (t) =>
               t.hiveId == _activeHive!.id &&
@@ -935,6 +983,9 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     stepFunctionMismatchWarning();
   }
 
+  /// Commits the validated box or accessory to [_activeHive] via [_repository],
+  /// prompting for an optional queen excluder when adding a wet-cleaning super
+  /// and auto-updating reserve colony functions when applicable.
   void _executeAddElementToActiveHive({
     bool skipExcluderCheck = false,
     bool autoAddExcluder = false,
@@ -1113,8 +1164,8 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
 
     _repository.addBoxToHive(_activeHive!, newBox);
 
-    // Tartalék / raj család automatikus funkcióváltása a jóváhagyott új fióknak/kelléknek megfelelően
-    // (anyanevelő / törzs / stb. szándékosan változatlan marad).
+    // Reserve/swarm colonies automatically adopt the role implied by the added element
+    // (queen-rearing / breeder colonies intentionally remain unchanged).
     String? autoSwitchedLabel;
     final String prevCat =
         normalizeHiveFamilyFunctionCategory(_activeHive!.familyFunction);
@@ -1148,7 +1199,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     }
 
     if (_newBoxType == 'queen_excluder') {
-      // Anyarács felhelyezése után automatikusan fiók-módra váltunk, hogy 1 érintéssel mehessen rá a méztér!
+      // After adding a queen excluder, switch back to box mode so a honey super can be added in one tap.
       _addCategory = 'box';
       _newBoxType = 'box';
       _syncDefaultSizeWithHive();
@@ -1168,6 +1219,8 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     );
   }
 
+  /// Validates lock, quarantine, bottom-board protection, and last-brood-box
+  /// confirmation before removing [box] from [_activeHive].
   void _removeElementFromActiveHive(BoxElement box) {
     if (_activeHive == null) return;
 
@@ -1180,6 +1233,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
       return;
     }
 
+    // Guard 2: American Foulbrood quarantine locks all tower modifications.
     if (_activeHive!.isQuarantined) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -1264,6 +1318,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     _executeRemoveBox(box);
   }
 
+  /// Removes [box] from [_activeHive] in the repository and shows feedback.
   void _executeRemoveBox(BoxElement box) {
     if (_activeHive == null) return;
     _repository.removeBoxFromHive(_activeHive!, box);
@@ -1276,6 +1331,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     );
   }
 
+  /// Opens the multi-sample GPS & compass repositioning dialog for [_activeHive].
   Future<void> _openGpsRepositionDialog() async {
     if (_activeHive == null) return;
     final bool? updated = await showDialog<bool>(
@@ -1299,6 +1355,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     }
   }
 
+  /// Formats a compass heading in degrees into an 8-point Hungarian cardinal string (e.g., `ÉK (45°)`).
   static String _formatCompassHeading(double? heading) {
     if (heading == null || !heading.isFinite) return '---°';
     final int h = ((heading.round() % 360) + 360) % 360;
@@ -1312,6 +1369,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
     return 'ÉNY ($h°)';
   }
 
+  /// Updates [_activeHive]'s manual color status and logs a history entry.
   void _updateHiveStatus(String newStatus) {
     if (_activeHive == null) return;
     setState(() {
@@ -1445,7 +1503,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Kaptár választó gombok (csak ha nincs konkrét kaptár átadva, legördülő menü NÉLKÜL)
+                    // Hive selector chips (shown only when opened without a specific hive and multiple hives exist).
                     if (widget.selectedHive == null &&
                         _repository.hives.length > 1) ...[
                       const Text(
@@ -1576,7 +1634,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
                           ),
                         ),
                       ],
-                      // 1. ÚJ FIÓK VAGY KELLÉK HOZZÁADÁSA (BOXKESZTYŰ-BARÁT NAGY GOMBOK)
+                      // 1. Add new box or accessory section (glove-friendly large buttons).
                       Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
@@ -1600,7 +1658,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
                             ),
                             const SizedBox(height: 12),
 
-                            // Fő kategória választó: [ Fiókok ]  •  [ Kellékek ]
+                            // Main category toggle: [ Boxes ] • [ Accessories ].
                             Row(
                               children: [
                                 Expanded(
@@ -1723,7 +1781,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
                                 ),
                               ),
                             ] else ...[
-                              // Szokásos kellékek / tartozékok nagy gombokkal
+                              // Standard accessories rendered as large 2-column buttons.
                               GridView.count(
                                 crossAxisCount: 2,
                                 shrinkWrap: true,
@@ -1819,7 +1877,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
 
                       const SizedBox(height: 14),
 
-                      // DEMAREE (SZAPORÍTÁS) GYORSKAPCSOLÓ
+                      // Quick toggle for Demaree propagation mode (top box also treated as brood).
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
@@ -1951,7 +2009,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
 
                       const SizedBox(height: 16),
 
-                      // 2. TORONY FELÉPÍTÉSE (NAGY FEL / LE / TÖRLÉS GOMBOKKAL)
+                      // 2. Tower stack builder (ordered top-to-bottom with move up/down & delete buttons).
                       Row(
                         children: [
                           const HiveTowerIcon(size: 18, color: Colors.amberAccent),
@@ -2072,7 +2130,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
 
                       const SizedBox(height: 18),
 
-                      // 3. CSALÁD STÁTUSZA (BOXKESZTYŰ-BARÁT SZÍNKÓD GOMBOK)
+                      // 3. Colony status color selector (glove-friendly buttons).
                       const Text(
                         'Család státusza (színkód):',
                         style: TextStyle(
@@ -2128,7 +2186,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
 
                       const SizedBox(height: 16),
 
-                      // 4. CSALÁD FUNKCIÓ & MESTERTERV (NAGY BOXKESZTYŰ-BARÁT GOMB, LEGÖRDÜLŐ NÉLKÜL)
+                      // 4. Colony function & master plan screen launcher.
                       SizedBox(
                         width: double.infinity,
                         height: 60,
@@ -2168,7 +2226,7 @@ class _HiveConfigDialogState extends State<HiveConfigDialog> {
 
                       const SizedBox(height: 14),
 
-                      // 5. KAPTÁR ÚJRAPOZICIONÁLÁSA (TELEFON A TETŐRE – TÖBBMINTÁS GPS ÁTLAGOLÁS)
+                      // 5. GPS & compass hive repositioning panel (place phone on hive roof).
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(14),

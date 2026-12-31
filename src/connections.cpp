@@ -1,3 +1,15 @@
+/**
+ * @file connections.cpp
+ * @brief Server-side radio transport (ESP-NOW and SX1262 LoRa) and telemetry routing.
+ *
+ * Handles authenticated/encrypted KBR2 packet reception over ESP-NOW (via a
+ * non-blocking FreeRTOS RX queue) and 868 MHz LoRa, dispatches decoded JSON or
+ * binary HiveDataMsg telemetry into the RAM node cache (`gRadioNodes`), forwards
+ * movement/tilt alarms and syrup refill requests, and returns encrypted `comm_ack`
+ * responses carrying synchronized time, SZTOJ pump-hold directives, and paginated
+ * BLE keyring chunks.
+ */
+
 #include "connections.h"
 #include "config.h"
 #include "diag_log.h"
@@ -13,6 +25,11 @@
 #include <esp_wifi.h>
 #include <time.h>
 
+/**
+ * @brief Returns the current Unix UTC timestamp if the system clock is synced (> 2024-01-01).
+ *
+ * @return Synchronized epoch seconds, or 0 if NTP/modem time has not synced yet.
+ */
 static uint32_t getCurrentSyncedUnixTimestamp() {
     time_t nowUtc = time(nullptr);
     return (nowUtc > 1704067200L) ? static_cast<uint32_t>(nowUtc) : 0U;
@@ -20,25 +37,37 @@ static uint32_t getCurrentSyncedUnixTimestamp() {
 
 extern uint8_t gApChannel;
 
-// --- PÁROSÍTÁSHOZ SZÜKSÉGES GLOBÁLIS VÁLTOZÓK ---
+// ─── Global Variables Used During Monitor Pairing ───────────
 volatile bool gPairingMode = false;
 volatile uint8_t gNewlyPairedMonitorId = 0;
 String gRegMacAddress = "";
 
-// ─── DIAGNOSZTIKA NAPLÓ ÉS RAM GYORSTÁR ───
+// ─── Diagnostic Log and In-Memory Node Cache ────────────────
 static String gRadioLog = "";
 RadioNodeState gRadioNodes[MAX_RADIO_NODES];
 int gRadioNodeCount = 0;
 
+/**
+ * @brief Returns the accumulated recent radio activity log string.
+ */
 String getRadioLog() { return gRadioLog; }
+
+/**
+ * @brief Clears the in-memory radio activity log buffer.
+ */
 void clearRadioLog() { gRadioLog = ""; }
 
-// ─── ESP-NOW DEDIKÁLT PUFFER ───
+// ─── Dedicated ESP-NOW Ring Buffer ──────────────────────────
 #define MAX_ESP_NOW_LOGS 15
 static String espNowLogs[MAX_ESP_NOW_LOGS];
 static int espNowLogHead = 0;
 static int espNowLogCount = 0;
 
+/**
+ * @brief Loads the persisted ESP-NOW Wi-Fi channel from NVS (`wifi_cfg`), defaulting to 1.
+ *
+ * @return Saved channel number (1-13).
+ */
 uint8_t loadSavedEspNowChannel() {
     Preferences prefs;
     prefs.begin("wifi_cfg", true);
@@ -47,6 +76,11 @@ uint8_t loadSavedEspNowChannel() {
     return ch;
 }
 
+/**
+ * @brief Persists the active ESP-NOW Wi-Fi channel to NVS (`wifi_cfg`).
+ *
+ * @param ch Wi-Fi channel number to store.
+ */
 void saveEspNowChannel(uint8_t ch) {
     Preferences prefs;
     prefs.begin("wifi_cfg", false);
@@ -54,6 +88,12 @@ void saveEspNowChannel(uint8_t ch) {
     prefs.end();
 }
 
+/**
+ * @brief Appends a timestamped entry to the fixed-size ESP-NOW ring log.
+ *
+ * @param mac  Source node MAC address string.
+ * @param info Summary text describing the received packet.
+ */
 void addEspNowLog(const String& mac, const String& info) {
     unsigned long uptimeSec = millis() / 1000;
     String line = "[" + String(uptimeSec) + "s] MAC: " + mac + " -> " + info;
@@ -62,6 +102,11 @@ void addEspNowLog(const String& mac, const String& info) {
     if (espNowLogCount < MAX_ESP_NOW_LOGS) espNowLogCount++;
 }
 
+/**
+ * @brief Serializes the ESP-NOW ring log entries in chronological order as a JSON array.
+ *
+ * @return JSON array string containing formatted ESP-NOW log lines.
+ */
 String getEspNowLogsJson() {
     JsonDocument doc;
     JsonArray arr = doc.to<JsonArray>();
@@ -75,21 +120,90 @@ String getEspNowLogsJson() {
     return json;
 }
 
+/**
+ * @brief Prepends a formatted protocol event line to `gRadioLog` and prints it to Serial.
+ *
+ * Caps `gRadioLog` length to avoid unbounded heap growth.
+ *
+ * @param proto Radio protocol label (e.g., "ESP-NOW", "LORA").
+ * @param mac   Source node MAC address (or error tag).
+ * @param info  Event description.
+ */
 void addLogEntry(const String& proto, const String& mac, const String& info) {
     unsigned long uptimeSec = millis() / 1000;
-    String line = "[" + String(uptimeSec) + "s][" + proto + "] MAC: " + mac + " | " + info + "\n";
+    String line;
+    line.reserve(96);
+    line += "[";
+    line += String(uptimeSec);
+    line += "s][";
+    line += proto;
+    line += "] MAC: ";
+    line += mac;
+    line += " | ";
+    line += info;
+    line += "\n";
     Serial.print(line);
+    if (gRadioLog.length() > 1800) {
+        gRadioLog.remove(1500);
+    }
     gRadioLog = line + gRadioLog;
-    if (gRadioLog.length() > 2000) gRadioLog = gRadioLog.substring(0, 2000);
 }
 
-// Gyorstár frissítő függvény
-void updateNodeRamCache(const String& mac, float temp, float hum, float vbat, uint32_t reportedKeyVer) {
+/**
+ * @brief Validates that a string strictly matches `XX:XX:XX:XX:XX:XX` hexadecimal MAC syntax.
+ *
+ * Prevents AT-command or JSON injection via malformed `device_mac` fields.
+ *
+ * @param s Candidate MAC string.
+ * @return true if `s` is exactly 17 characters with colon separators and hex nibbles.
+ */
+static bool isValidStrictMacFormat(const String& s) {
+    if (s.length() != 17) return false;
+    for (int i = 0; i < 17; i++) {
+        char c = s[i];
+        if ((i % 3) == 2) {
+            if (c != ':') return false;
+        } else {
+            bool hex = (c >= '0' && c <= '9') ||
+                       (c >= 'A' && c <= 'F') ||
+                       (c >= 'a' && c <= 'f');
+            if (!hex) return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * @brief Updates or inserts a node's latest telemetry in the RAM cache (`gRadioNodes`).
+ *
+ * RES-FW-04: Weight (`weightKg`) and acoustic zero-crossing rate (`audioZcr`) are
+ * retained in RAM without LittleFS writes to eliminate flash wear.
+ *
+ * @param mac            Node MAC address (or virtual identifier like `CAN_NODE_N`).
+ * @param temp           Internal temperature in deg C (ignored if non-finite).
+ * @param hum            Relative humidity in % (ignored if non-finite).
+ * @param vbat           Battery voltage in V (ignored if non-finite).
+ * @param reportedKeyVer Last BLE keyring version acknowledged by the node (0 = unchanged).
+ * @param weightKg       Hive weight in kg (ignored if negative or non-finite).
+ * @param audioZcr       Audio zero-crossing rate in Hz (ignored if negative or non-finite).
+ */
+// Cache updater (RES-FW-04: keeps weightKg and audioZcr in RAM to avoid LittleFS wear).
+void updateNodeRamCache(
+    const String& mac,
+    float temp,
+    float hum,
+    float vbat,
+    uint32_t reportedKeyVer,
+    float weightKg,
+    float audioZcr
+) {
     for (int i = 0; i < gRadioNodeCount; i++) {
         if (gRadioNodes[i].macAddress == mac) {
-            gRadioNodes[i].tempInt = temp;
-            gRadioNodes[i].humidity = hum;
-            gRadioNodes[i].vbat = vbat;
+            if (isfinite(temp)) gRadioNodes[i].tempInt = temp;
+            if (isfinite(hum)) gRadioNodes[i].humidity = hum;
+            if (isfinite(vbat)) gRadioNodes[i].vbat = vbat;
+            if (isfinite(weightKg) && weightKg >= 0.0f) gRadioNodes[i].weightKg = weightKg;
+            if (isfinite(audioZcr) && audioZcr >= 0.0f) gRadioNodes[i].audioZcr = audioZcr;
             gRadioNodes[i].lastSeen = millis();
             if (reportedKeyVer > 0) {
                 gRadioNodes[i].knownBleKeyVer = reportedKeyVer;
@@ -99,9 +213,11 @@ void updateNodeRamCache(const String& mac, float temp, float hum, float vbat, ui
     }
     if (gRadioNodeCount < MAX_RADIO_NODES) {
         gRadioNodes[gRadioNodeCount].macAddress = mac;
-        gRadioNodes[gRadioNodeCount].tempInt = temp;
-        gRadioNodes[gRadioNodeCount].humidity = hum;
-        gRadioNodes[gRadioNodeCount].vbat = vbat;
+        gRadioNodes[gRadioNodeCount].tempInt = isfinite(temp) ? temp : 0.0f;
+        gRadioNodes[gRadioNodeCount].humidity = isfinite(hum) ? hum : 0.0f;
+        gRadioNodes[gRadioNodeCount].vbat = isfinite(vbat) ? vbat : 0.0f;
+        gRadioNodes[gRadioNodeCount].weightKg = (isfinite(weightKg) && weightKg >= 0.0f) ? weightKg : 0.0f;
+        gRadioNodes[gRadioNodeCount].audioZcr = (isfinite(audioZcr) && audioZcr >= 0.0f) ? audioZcr : 0.0f;
         gRadioNodes[gRadioNodeCount].lastSeen = millis();
         gRadioNodes[gRadioNodeCount].knownBleKeyVer = reportedKeyVer;
         gRadioNodes[gRadioNodeCount].nextKeyChunkPage = 0;
@@ -109,6 +225,12 @@ void updateNodeRamCache(const String& mac, float temp, float hum, float vbat, ui
     }
 }
 
+/**
+ * @brief Looks up an existing node entry in `gRadioNodes` by MAC address.
+ *
+ * @param mac Node MAC address string.
+ * @return Pointer to matching RadioNodeState, or nullptr if not yet seen.
+ */
 static RadioNodeState* findNodeInRamCache(const String& mac) {
     for (int i = 0; i < gRadioNodeCount; i++) {
         if (gRadioNodes[i].macAddress == mac) return &gRadioNodes[i];
@@ -120,12 +242,27 @@ SPIClass spiLoRa(FSPI);
 SX1262 radio = new Module(LORA_NSS, LORA_DIO1, LORA_RST, LORA_BUSY);
 volatile bool loraReceivedFlag = false;
 
+/**
+ * @brief DIO1 ISR callback signalling that the SX1262 LoRa radio has received a packet.
+ */
 #if defined(ESP32)
   IRAM_ATTR
 #endif
 void setLoraFlag(void) { loraReceivedFlag = true; }
 
-// ─── KÖZÖS JSON FELDOLGOZÓ ───
+// ─── Shared JSON Telemetry & Command Dispatcher ─────────────
+
+/**
+ * @brief Parses and routes an authenticated JSON payload from ESP-NOW or LoRa.
+ *
+ * Validates `device_mac`, tracks the node's reported BLE keyring version (`kv`),
+ * handles local 0xBEE5 boss presence reports (`boss_tag`), syrup refill requests,
+ * movement/tilt alarms, and updates `gRadioNodes` for `comm_tel` and `comm_aud` frames.
+ *
+ * @param payload     Decrypted JSON string.
+ * @param protocol    Transport name for logging ("ESP-NOW" or "LORA").
+ * @param fallbackMac Authenticated sender MAC used if `device_mac` is absent/invalid.
+ */
 void processIncomingJson(const String& payload, const String& protocol, const String& fallbackMac) {
     JsonDocument doc;
     DeserializationError error = deserializeJson(doc, payload);
@@ -139,31 +276,40 @@ void processIncomingJson(const String& payload, const String& protocol, const St
     if (commType == "aud") commType = "comm_aud";
     if (commType == "tel") commType = "comm_tel";
 
-    String deviceMac = doc["device_mac"] | doc["m"] | fallbackMac;
+    String rawMac = doc["device_mac"] | doc["m"] | fallbackMac;
+    rawMac.trim();
+    rawMac.toUpperCase();
+    // SEC-FW-04: Strict MAC validation to prevent AT-command and JSON injection.
+    String deviceMac = isValidStrictMacFormat(rawMac)
+        ? rawMac
+        : (isValidStrictMacFormat(fallbackMac) ? fallbackMac : String(""));
+    if (deviceMac.length() != 17) {
+        addLogEntry(protocol, "INVALID_MAC", "Érvénytelen device_mac elutasítva!");
+        return;
+    }
+
     uint32_t reportedKv = doc["kv"] | 0;
     if (reportedKv > 0) {
         RadioNodeState* st = findNodeInRamCache(deviceMac);
         if (st) st->knownBleKeyVer = reportedKv;
     }
 
-    // Ha egy kaptármonitor piszkáláskor helyben meghallotta a fix BLE kulcsot vagy a 0xBEE5 Főni/Segítő jelet ("semmi gond")
-    String motionStatus = doc["status"] | "";
+    // If a hive monitor detected an authorized 0xBEE5 boss/helper BLE beacon locally during tampering:
     if (doc["boss_tag"].is<const char*>()) {
         String who = doc["boss_tag"].as<String>();
-        if (who.length() > 0) {
+        who.replace("\r", "");
+        who.replace("\n", "");
+        if (who.length() > 0 && !who.startsWith("static_key:")) {
             activateBossMaintenanceMode(1800, "monitor_ble:" + who);
-            addLogEntry(protocol, deviceMac, "Semmi gond – jogosult BLE jelenlét a kaptárnál: " + who);
+            addLogEntry(protocol, deviceMac, "Semmi gond – jogosult 0xBEE5 BLE jelenlét a kaptárnál: " + who);
         }
-    } else if (motionStatus == "ok_authorized" || commType == "motion_ok") {
-        activateBossMaintenanceMode(1800, "monitor_ble:static_key");
-        addLogEntry(protocol, deviceMac, "Semmi gond – jogosult mozgás (fix BLE kulcs egyezés).");
     }
 
     if (commType == "motion_ok") {
         return;
     }
 
-    // Ha egy korábban ellopott / AirTag módba kapcsolt monitor visszatért
+    // Handle recovery notification when a previously stolen/AirTag-mode monitor reconnects.
     if (doc["stolen_recovered"] == true) {
         addLogEntry(protocol, deviceMac, "VISSZAKERÜLT KAPTÁR! Lopott AirTag jeladó mód leállítva.");
     }
@@ -199,12 +345,14 @@ void processIncomingJson(const String& payload, const String& protocol, const St
 
     String info = "";
     if (commType == "comm_tel") {
-        float vbat = doc["sensors"]["power"]["battery_v"] | doc["v"] | 0.0;
-        float temp = doc["sensors"]["sht40"]["temp_c"] | doc["tp"] | 0.0;
-        float hum = doc["sensors"]["sht40"]["humidity_pct"] | doc["hm"] | 0.0;
+        float vbat = doc["sensors"]["power"]["battery_v"] | doc["v"] | 0.0f;
+        float temp = doc["sensors"]["sht40"]["temp_c"] | doc["tp"] | 0.0f;
+        float hum = doc["sensors"]["sht40"]["humidity_pct"] | doc["hm"] | 0.0f;
+        float wt = doc["weight_kg"] | doc["w"] | -1.0f;
+        float zcrVal = doc["audio_zcr"] | doc["z"] | -1.0f;
 
         info = "Akku: " + String(vbat, 2) + "V, Belső Hő: " + String(temp, 1) + "°C";
-        updateNodeRamCache(deviceMac, temp, hum, vbat);
+        updateNodeRamCache(deviceMac, temp, hum, vbat, reportedKv, wt, zcrVal);
 
         if (doc["sensors"]["feeder_distance_mm"].is<uint16_t>()) {
             uint16_t distMm = doc["sensors"]["feeder_distance_mm"];
@@ -214,42 +362,33 @@ void processIncomingJson(const String& payload, const String& protocol, const St
             syrupReportFeederLevel(deviceMac.c_str(), distMm);
         }
     } else {
-        float zcr = doc["audio"]["zcr_hz"] | doc["a"]["z"] | doc["z"] | 0.0;
+        float zcr = doc["audio"]["zcr_hz"] | doc["a"]["z"] | doc["z"] | 0.0f;
+        RadioNodeState* st = findNodeInRamCache(deviceMac);
+        if (st && isfinite(zcr) && zcr >= 0.0f) {
+            st->audioZcr = zcr;
+            st->lastSeen = millis();
+        }
         info = "Audio csomag érkezett (ZCR: " + String(zcr, 1) + " Hz)";
     }
 
+    // RES-FW-04: All telemetry is kept in RAM (gRadioNodes) instead of >2.1M/yr LittleFS writes.
     addLogEntry(protocol, deviceMac, info);
-
-    String cleanMac;
-    cleanMac.reserve(16);
-    for (size_t i = 0; i < deviceMac.length() && cleanMac.length() < 16; i++) {
-        char c = deviceMac[i];
-        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) {
-            cleanMac += static_cast<char>(toupper(c));
-        }
-    }
-    if (cleanMac.length() < 4) {
-        Serial.println("[FS] Érvénytelen eszköz MAC – fájlírás elutasítva!");
-        return;
-    }
-    String safeType = "comm_misc";
-    if (commType == "comm_tel" || commType == "comm_aud" || commType == "comm_audio" ||
-        commType == "comm_hb" || commType == "tel" || commType == "aud" ||
-        commType == "audio" || commType == "hb") {
-        safeType = commType;
-    }
-    String filename = "/" + safeType + "_" + cleanMac + ".json";
-
-    File file = LittleFS.open(filename, FILE_WRITE);
-    if (!file) {
-        Serial.println("[FS] Nem sikerült megnyitni a fájlt írásra!");
-        return;
-    }
-    serializeJson(doc, file);
-    file.close();
 }
 
-// ─── ESP-NOW LOGIKA ───
+// ─── ESP-NOW Protocol Logic ─────────────────────────────────
+
+/**
+ * @brief Builds, encrypts (KBR2), and sends an ESP-NOW `comm_ack` response to a monitor.
+ *
+ * Includes synchronized epoch time, server RSSI, boss maintenance flag, current BLE
+ * keyring version, one paginated BLE key chunk (only when using a custom radio key and
+ * node `kv` is stale), Data Mule hive config, and SZTOJ sleep override if applicable.
+ * Enforces the 250-byte ESP-NOW frame limit by stripping optional fields if needed,
+ * and evicts the oldest ESP-NOW peer when the 20-peer table approaches capacity.
+ *
+ * @param mac_addr 6-byte destination MAC address.
+ * @param rssi     Estimated RSSI of the received uplink packet.
+ */
 void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
     char macStr[18];
     snprintf(macStr, sizeof(macStr), "%02X:%02X:%02X:%02X:%02X:%02X",
@@ -263,10 +402,13 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
     ackDoc["boss_present"] = isBossMaintenanceActive();
     ackDoc["kv"] = getAuthorizedBleKeysVersion();
 
-    bool sentKeyChunk = false;
+    // SEC-FW-05 / SEC-FW-02: Only push BLE keyring chunks when a unique AES-256-GCM radio
+    // key is provisioned, and never transmit a plain/static BLE key over the air.
     RadioNodeState* nodeSt = findNodeInRamCache(String(macStr));
     uint32_t nodeKv = nodeSt ? nodeSt->knownBleKeyVer : 0;
-    if (getAuthorizedBleKeysVersion() > 0 && nodeKv != getAuthorizedBleKeysVersion()) {
+    if (radioCryptoIsCustomKey() &&
+        getAuthorizedBleKeysVersion() > 0 &&
+        nodeKv != getAuthorizedBleKeysVersion()) {
         uint8_t page = nodeSt ? nodeSt->nextKeyChunkPage : 0;
         uint8_t totalPages = 0;
         String chunkStr = exportCompactBleKeyChunkJson(nodeKv, page, &totalPages);
@@ -276,19 +418,10 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
                 ackDoc["kp"] = chunkDoc["kp"];
                 ackDoc["kt"] = chunkDoc["kt"];
                 ackDoc["k"] = chunkDoc["k"];
-                sentKeyChunk = true;
                 if (nodeSt && totalPages > 0) {
                     nodeSt->nextKeyChunkPage = (page + 1) % totalPages;
                 }
             }
-        }
-    }
-
-    // Statikus BLE kulcsot csak akkor küldünk, ha nincs éppen kulcsoldal a 250B ESP-NOW keretben
-    if (!sentKeyChunk) {
-        String staticBleKey = getBossSecret();
-        if (staticBleKey.length() >= 6) {
-            ackDoc["static_ble_key"] = staticBleKey;
         }
     }
 
@@ -310,7 +443,7 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
     String ackPayload;
     serializeJson(ackDoc, ackPayload);
 
-    // Kemény ESP-NOW 250 bájtos keretkorlát védelem (20B KBR1 AES-256-GCM overhead -> max 230B plaintext)
+    // Enforce the hard 250-byte ESP-NOW frame cap (leaving room for RADIO_CRYPTO_OVERHEAD).
     static constexpr size_t kMaxEspNowPlain = 250 - RADIO_CRYPTO_OVERHEAD;
     if (ackPayload.length() > kMaxEspNowPlain) {
         ackDoc.remove("static_ble_key");
@@ -327,6 +460,7 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
         serializeJson(ackDoc, ackPayload);
     }
 
+    // Register peer dynamically if missing, evicting an old peer near the ESP-NOW limit.
     if (!esp_now_is_peer_exist(mac_addr)) {
         esp_now_peer_num_t pn = {};
         if (esp_now_get_peer_num(&pn) == ESP_OK && pn.total_num >= 18) {
@@ -366,7 +500,7 @@ void sendEspNowAck(const uint8_t *mac_addr, int rssi) {
 #include <freertos/queue.h>
 
 static constexpr size_t ESPNOW_MAX_FRAME_LEN = 250;
-static constexpr UBaseType_t ESPNOW_RX_QUEUE_DEPTH = 12;
+static constexpr UBaseType_t ESPNOW_RX_QUEUE_DEPTH = 32;
 
 struct EspNowRxItem {
     uint8_t mac[6];
@@ -376,6 +510,17 @@ struct EspNowRxItem {
 
 static QueueHandle_t sEspNowRxQueue = nullptr;
 
+/**
+ * @brief Validates, decrypts, and processes a single queued ESP-NOW frame on Core 1.
+ *
+ * Rejects unencrypted or forged/replayed frames, binds sender identity to the
+ * authenticated MAC inside the KBR2 envelope, dispatches either fixed-size binary
+ * `HiveDataMsg` structs or JSON (`knock` pairing / telemetry), and sends `comm_ack`.
+ *
+ * @param mac_addr     Link-layer 6-byte source MAC address.
+ * @param incomingData Raw encrypted ESP-NOW frame bytes.
+ * @param len          Frame length in bytes.
+ */
 static void handleEspNowPacket(const uint8_t *mac_addr, const uint8_t *incomingData, int len) {
     if (!mac_addr || !incomingData || len <= 0) return;
 
@@ -385,41 +530,47 @@ static void handleEspNowPacket(const uint8_t *mac_addr, const uint8_t *incomingD
 
     int rssi = -65;
 
+    // Verify KBR2 cryptographic envelope and extract authenticated sender MAC.
     uint8_t openedBuf[ESPNOW_MAX_FRAME_LEN];
-    const uint8_t* activeData = incomingData;
-    int activeLen = len;
-    if (radioCryptoIsEnvelope(incomingData, static_cast<size_t>(len))) {
-        size_t decLen = radioCryptoOpen(
-            mac_addr,
-            incomingData,
-            static_cast<size_t>(len),
-            openedBuf,
-            sizeof(openedBuf)
-        );
-        if (decLen == 0) {
-            Serial.printf("[RCRYPT] Elutasított/hamisított vagy replay ESP-NOW csomag: %s\n", macStr);
-            return;
-        }
-        activeData = openedBuf;
-        activeLen = static_cast<int>(decLen);
-    } else if (radioCryptoIsCustomKey()) {
-        Serial.printf("[RCRYPT] Titkosítatlan ESP-NOW csomag elutasítva (egyedi kulcs aktív): %s\n", macStr);
+    if (!radioCryptoIsEnvelope(incomingData, static_cast<size_t>(len))) {
+        Serial.printf("[RCRYPT] Titkosítatlan (nem-KBR2) ESP-NOW csomag elutasítva: %s\n", macStr);
         return;
     }
+    uint8_t authMac[6] = {0};
+    radioCryptoExtractSenderMac(incomingData, static_cast<size_t>(len), authMac);
+    size_t decLen = radioCryptoOpen(
+        mac_addr,
+        incomingData,
+        static_cast<size_t>(len),
+        openedBuf,
+        sizeof(openedBuf)
+    );
+    if (decLen == 0) {
+        Serial.printf("[RCRYPT] Elutasított/hamisított vagy replay ESP-NOW csomag: %s\n", macStr);
+        return;
+    }
+    snprintf(macStr, sizeof(macStr), "%02X:%02X:%02X:%02X:%02X:%02X",
+             authMac[0], authMac[1], authMac[2], authMac[3], authMac[4], authMac[5]);
+    const uint8_t* activeData = openedBuf;
+    int activeLen = static_cast<int>(decLen);
 
+    // Fast path: fixed-size binary HiveDataMsg telemetry frame.
     if (activeLen == sizeof(HiveDataMsg) && activeData[0] != '{') {
-        const HiveDataMsg* bin = reinterpret_cast<const HiveDataMsg*>(activeData);
-        float vbat = bin->battery_mv / 1000.0f;
-        updateNodeRamCache(String(macStr), bin->temp_c, bin->humidity_pct, vbat);
-        if (bin->feed_distance_mm > 0) {
-            syrupReportFeederLevel(macStr, bin->feed_distance_mm);
+        HiveDataMsg bin;
+        memcpy(&bin, activeData, sizeof(HiveDataMsg));
+        float vbat = bin.battery_mv / 1000.0f;
+        float safeTemp = isfinite(bin.temp_c) ? bin.temp_c : 0.0f;
+        float safeHum = isfinite(bin.humidity_pct) ? bin.humidity_pct : 0.0f;
+        updateNodeRamCache(String(macStr), safeTemp, safeHum, vbat);
+        if (bin.feed_distance_mm > 0) {
+            syrupReportFeederLevel(macStr, bin.feed_distance_mm);
         }
-        if (bin->reason == WAKE_ALARM_TILT) {
+        if (bin.reason == WAKE_ALARM_TILT) {
             triggerMonitorMovementAlert(String(macStr), "Bináris dőlés/mozgás riasztás", 30.0f);
         }
         addLogEntry("ESP-NOW", String(macStr),
-                    "Bináris telemetria (ID #" + String(bin->monitor_id) +
-                    ", Hő: " + String(bin->temp_c, 1) + "°C, Akku: " + String(vbat, 2) + "V)");
+                    "Bináris telemetria (ID #" + String(bin.monitor_id) +
+                    ", Hő: " + String(safeTemp, 1) + "°C, Akku: " + String(vbat, 2) + "V)");
         sendEspNowAck(mac_addr, rssi);
         return;
     }
@@ -442,7 +593,8 @@ static void handleEspNowPacket(const uint8_t *mac_addr, const uint8_t *incomingD
                 String ackPayload;
                 serializeJson(ackDoc, ackPayload);
 
-                if (!esp_now_is_peer_exist(mac_addr)) {
+                // Register peer dynamically if missing, evicting an old peer near the ESP-NOW limit.
+    if (!esp_now_is_peer_exist(mac_addr)) {
                     esp_now_peer_info_t peerInfo = {};
                     memcpy(peerInfo.peer_addr, mac_addr, 6);
                     peerInfo.channel = 0;
@@ -480,8 +632,18 @@ static void handleEspNowPacket(const uint8_t *mac_addr, const uint8_t *incomingD
     sendEspNowAck(mac_addr, rssi);
 }
 
-// A Wi-Fi RX callbackben kizárólag másolás és nem-blokkoló queue-ba helyezés történik!
-// Minden JSON, LittleFS, BLE scan, Ntfy és ACK művelet a fő loop()-ban (processEspNowQueue) fut.
+// Perform only a memcpy and non-blocking queue push inside the Wi-Fi RX callback!
+// All JSON parsing, LittleFS access, BLE scans, Ntfy calls, and ACKs run on the main loop() via processEspNowQueue().
+/**
+ * @brief ESP-NOW Wi-Fi receive callback executed in Wi-Fi task context.
+ *
+ * Copies valid frames into `sEspNowRxQueue` without blocking so the Wi-Fi driver
+ * thread is never stalled by JSON parsing, crypto ACK transmission, or BLE/modem calls.
+ *
+ * @param mac_addr     Sender 6-byte MAC address.
+ * @param incomingData Pointer to received frame payload.
+ * @param len          Received frame length in bytes.
+ */
 void onEspNowReceive(const uint8_t *mac_addr, const uint8_t *incomingData, int len) {
     if (!mac_addr || !incomingData || len <= 0 || len > static_cast<int>(ESPNOW_MAX_FRAME_LEN)) {
         return;
@@ -495,6 +657,9 @@ void onEspNowReceive(const uint8_t *mac_addr, const uint8_t *incomingData, int l
     xQueueSend(sEspNowRxQueue, &item, 0);
 }
 
+/**
+ * @brief Drains all pending ESP-NOW frames from `sEspNowRxQueue` in the main loop.
+ */
 void processEspNowQueue() {
     if (!sEspNowRxQueue) return;
     EspNowRxItem item;
@@ -503,6 +668,9 @@ void processEspNowQueue() {
     }
 }
 
+/**
+ * @brief Initializes radio crypto, the ESP-NOW RX queue, Wi-Fi channel, and ESP-NOW RX callback.
+ */
 void initServerEspNow() {
     radioCryptoInit();
     Serial.printf("[WIFI/ESP-NOW] Indítás a szinkronizált %d. csatornán...\n", gApChannel);
@@ -526,7 +694,19 @@ void initServerEspNow() {
     Serial.println("[ESP-NOW] Készen áll a rögzített csatornán.");
 }
 
-// ─── LORA (SX1262) LOGIKA ───
+// ─── LoRa (SX1262) Protocol Logic ──────────────────────────
+
+/**
+ * @brief Builds, encrypts (KBR2), and transmits a LoRa `comm_ack` response, then resumes RX.
+ *
+ * Mirrors the ESP-NOW ACK fields (synced timestamp, RSSI, boss mode, paginated BLE
+ * keyring chunk, Data Mule config, and SZTOJ hold) while respecting the 255-byte
+ * SX1262 payload ceiling.
+ *
+ * @param targetMac Target monitor MAC address string.
+ * @param rssi      Measured RSSI of the received uplink packet.
+ * @return true if the encrypted LoRa packet transmitted successfully.
+ */
 bool sendLoraAck(const String& targetMac, int rssi) {
     JsonDocument ackDoc;
     ackDoc["comm_type"] = "comm_ack";
@@ -536,14 +716,12 @@ bool sendLoraAck(const String& targetMac, int rssi) {
     ackDoc["server_rssi"] = rssi;
     ackDoc["boss_present"] = isBossMaintenanceActive();
     ackDoc["kv"] = getAuthorizedBleKeysVersion();
-    String staticBleKey = getBossSecret();
-    if (staticBleKey.length() >= 6) {
-        ackDoc["static_ble_key"] = staticBleKey;
-    }
 
     RadioNodeState* loraNodeSt = findNodeInRamCache(targetMac);
     uint32_t loraNodeKv = loraNodeSt ? loraNodeSt->knownBleKeyVer : 0;
-    if (getAuthorizedBleKeysVersion() > 0 && loraNodeKv != getAuthorizedBleKeysVersion()) {
+    if (radioCryptoIsCustomKey() &&
+        getAuthorizedBleKeysVersion() > 0 &&
+        loraNodeKv != getAuthorizedBleKeysVersion()) {
         uint8_t page = loraNodeSt ? loraNodeSt->nextKeyChunkPage : 0;
         uint8_t totalPages = 0;
         String chunkStr = exportCompactBleKeyChunkJson(loraNodeKv, page, &totalPages);
@@ -616,6 +794,14 @@ bool sendLoraAck(const String& targetMac, int rssi) {
     return false;
 }
 
+/**
+ * @brief Initializes radio crypto, LittleFS, SPI, and the 868 MHz SX1262 LoRa transceiver.
+ *
+ * Configures 868.0 MHz, 125 kHz BW, SF9, CR 4/7, RF switch pins, DIO1 interrupt,
+ * and enters continuous receive mode.
+ *
+ * @return true if the SX1262 started receiving successfully.
+ */
 bool initServerLoRa() {
     radioCryptoInit();
     if (!LittleFS.begin(true)) {
@@ -641,6 +827,12 @@ bool initServerLoRa() {
     return false;
 }
 
+/**
+ * @brief Services incoming SX1262 LoRa packets when `loraReceivedFlag` is raised.
+ *
+ * Verifies the KBR2 cryptographic envelope, extracts the authenticated sender MAC,
+ * decrypts and routes the JSON payload, sends a `comm_ack`, and restarts RX mode.
+ */
 void handleLoRaReceive() {
     if (loraReceivedFlag) {
         loraReceivedFlag = false;
@@ -650,44 +842,29 @@ void handleLoRaReceive() {
         int state = (rxLen > 0) ? radio.readData(rawLora, rxLen) : RADIOLIB_ERR_RX_TIMEOUT;
 
         if (state == RADIOLIB_ERR_NONE && rxLen > 0) {
-            uint8_t openedLora[256];
-            String payload;
-            if (radioCryptoIsEnvelope(rawLora, rxLen)) {
-                size_t decLen = radioCryptoOpen(nullptr, rawLora, rxLen, openedLora, sizeof(openedLora));
-                if (decLen == 0) {
-                    Serial.println("[RCRYPT] Elutasított/hamisított LoRa csomag!");
-                    radio.startReceive();
-                    return;
-                }
-                payload = String(reinterpret_cast<const char*>(openedLora), decLen);
-            } else if (radioCryptoIsCustomKey()) {
-                Serial.println("[RCRYPT] Titkosítatlan LoRa csomag elutasítva (egyedi kulcs aktív)!");
+            if (!radioCryptoIsEnvelope(rawLora, rxLen)) {
+                Serial.println("[RCRYPT] Titkosítatlan (nem-KBR2) LoRa csomag elutasítva!");
                 radio.startReceive();
                 return;
-            } else {
-                payload = String(reinterpret_cast<const char*>(rawLora), rxLen);
             }
-            JsonDocument tempDoc;
-            if (!deserializeJson(tempDoc, payload)) {
-                String deviceMac = tempDoc["device_mac"] | tempDoc["m"] | "UNKNOWN";
-                if (radioCryptoIsEnvelope(rawLora, rxLen) && deviceMac != "UNKNOWN") {
-                    unsigned int macVals[6] = {0};
-                    if (sscanf(deviceMac.c_str(), "%2x:%2x:%2x:%2x:%2x:%2x",
-                               &macVals[0], &macVals[1], &macVals[2],
-                               &macVals[3], &macVals[4], &macVals[5]) == 6) {
-                        uint8_t macBytes[6];
-                        for (int i = 0; i < 6; i++) macBytes[i] = static_cast<uint8_t>(macVals[i]);
-                        if (!radioCryptoCheckReplayForEnvelope(macBytes, rawLora, rxLen)) {
-                            Serial.printf("[RCRYPT] Replay LoRa csomag elutasítva: %s\n", deviceMac.c_str());
-                            radio.startReceive();
-                            return;
-                        }
-                    }
-                }
-                int rssi = radio.getRSSI();
-                processIncomingJson(payload, "LORA", deviceMac);
-                if (deviceMac != "UNKNOWN") sendLoraAck(deviceMac, rssi);
+            uint8_t authMac[6] = {0};
+            radioCryptoExtractSenderMac(rawLora, rxLen, authMac);
+            char authMacStr[18];
+            snprintf(authMacStr, sizeof(authMacStr), "%02X:%02X:%02X:%02X:%02X:%02X",
+                     authMac[0], authMac[1], authMac[2], authMac[3], authMac[4], authMac[5]);
+
+            uint8_t openedLora[256];
+            size_t decLen = radioCryptoOpen(authMac, rawLora, rxLen, openedLora, sizeof(openedLora));
+            if (decLen == 0) {
+                Serial.println("[RCRYPT] Elutasított/hamisított vagy replay LoRa csomag!");
+                radio.startReceive();
+                return;
             }
+            String payload(reinterpret_cast<const char*>(openedLora), decLen);
+            int rssi = radio.getRSSI();
+            String senderStr(authMacStr);
+            processIncomingJson(payload, "LORA", senderStr);
+            sendLoraAck(senderStr, rssi);
         } else if (state == RADIOLIB_ERR_CRC_MISMATCH) {
             addLogEntry("LORA", "UNKNOWN", "CRC hiba a bejövő csomagban.");
         }

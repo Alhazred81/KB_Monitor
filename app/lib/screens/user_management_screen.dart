@@ -1,7 +1,14 @@
+// User management, access control, and BLE "Boss/Helper" key screen.
+//
+// Lets users manage their 3-hour field shift (disarming hive motion alarms
+// via BLE), device label, biometric/PIN lock, and sign-out. When signed in as
+// an admin, also displays pending registration approvals and role/device
+// switches for all managed profiles.
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
 
+/// Screen for managing authentication settings, BLE field keys, and admin user approvals.
 class UserManagementScreen extends StatefulWidget {
   const UserManagementScreen({super.key});
 
@@ -9,10 +16,12 @@ class UserManagementScreen extends StatefulWidget {
   State<UserManagementScreen> createState() => _UserManagementScreenState();
 }
 
+/// Manages local device-name editing and listens to [AuthService] updates.
 class _UserManagementScreenState extends State<UserManagementScreen> {
   final AuthService _auth = AuthService.instance;
   late TextEditingController _deviceNameCtrl;
 
+  /// Initializes the device label controller and refreshes profile/device state from Supabase.
   @override
   void initState() {
     super.initState();
@@ -21,6 +30,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     _auth.fetchOwnProfileAndSyncDevice();
   }
 
+  /// Unsubscribes from [AuthService] and disposes the device name controller.
   @override
   void dispose() {
     _auth.removeListener(_onChanged);
@@ -28,10 +38,12 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     super.dispose();
   }
 
+  /// Rebuilds the UI whenever [AuthService] notifies listeners of profile or BLE changes.
   void _onChanged() {
     if (mounted) setState(() {});
   }
 
+  /// Returns the accent color associated with a user role (`admin`, `helper`, or `viewer`).
   Color _roleColor(String role) {
     switch (role) {
       case 'admin':
@@ -43,6 +55,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     }
   }
 
+  /// Returns the display icon associated with a user role.
   IconData _roleIcon(String role) {
     switch (role) {
       case 'admin':
@@ -54,6 +67,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     }
   }
 
+  /// Shows a modal dialog to set a new 4-digit field PIN and persists it via [AuthService].
   Future<void> _changePinDialog() async {
     final ctrl = TextEditingController();
     final newPin = await showDialog<String>(
@@ -116,6 +130,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     }
   }
 
+  /// Builds the user profile card, BLE field shift controls, and admin management sections.
   @override
   Widget build(BuildContext context) {
     final rem = _auth.fieldShiftRemaining;
@@ -177,7 +192,9 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                 Switch(
                   value: _auth.isUserManagementEnabled,
                   activeThumbColor: Colors.tealAccent,
-                  onChanged: (val) => _auth.setUserManagementEnabled(val),
+                  onChanged: (_auth.isUserManagementEnabled && !_auth.isAdmin)
+                      ? null
+                      : (val) => _auth.setUserManagementEnabled(val),
                 ),
               ],
             ),
@@ -202,7 +219,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
               ),
             ),
 
-          // 1. SAJÁT PROFIL & TEREPI MŰSZAK KÁRTYA
+          // 1. OWN PROFILE & FIELD SHIFT CARD
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -251,7 +268,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                 ),
                 const Divider(color: Colors.white24, height: 22),
 
-                // Terepi műszak (3 óra sapka/propolisz mód + háttér BLE sugárzás)
+                // Field shift toggle (3-hour glove/hat mode + background BLE advertising).
                 if (_auth.canDisarmHiveAlarms) ...[
                   Row(
                     children: [
@@ -297,7 +314,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                   ),
                   const SizedBox(height: 12),
 
-                  // BLE Azonosító & Állapot
+                  // BLE Tag identifier & advertising status box.
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
@@ -478,7 +495,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
             ),
           ),
 
-          // 2. ADMIN SZEKCIÓ: JÓVÁHAGYÁSRA VÁRÓK + ÖSSZES FELHASZNÁLÓ KEZELÉSE
+          // 2. ADMIN SECTION: PENDING APPROVALS + ALL MANAGED USERS
           if (_auth.isAdmin) ...[
             if (_auth.allProfiles.any((u) => !u.isApproved && u.isActive)) ...[
               const SizedBox(height: 22),
@@ -556,6 +573,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     );
   }
 
+  /// Builds an approval card for a newly registered user awaiting admin review.
   Widget _buildPendingApprovalAdminCard(ManagedUserProfile user) {
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -632,6 +650,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     );
   }
 
+  /// Builds a management card showing a user's role selector and linked BLE devices.
   Widget _buildAdminUserCard(ManagedUserProfile user) {
     final userDevices = _auth.allDevices
         .where((d) => d.userId == user.id)
@@ -691,7 +710,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
           ),
           const SizedBox(height: 10),
 
-          // 3 szerepkör választó gombok
+          // Role selection chips (admin / helper / viewer).
           Row(
             children: [
               _buildRoleChip(user, 'admin', '👑 Főni'),
@@ -745,6 +764,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     );
   }
 
+  /// Builds a selectable role chip that updates [user]'s role when tapped.
   Widget _buildRoleChip(
     ManagedUserProfile user,
     String targetRole,

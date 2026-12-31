@@ -1,14 +1,32 @@
+// Top-docked GPS and compass status overlay bar displaying location fix
+// status, magnetic heading (or figure-8 calibration warning), and refresh.
+
 import 'package:flutter/material.dart';
 
+/// Top overlay status bar showing GPS fix status, compass heading, and refresh trigger.
 class TopGpsBar extends StatelessWidget {
+  /// Whether a valid GPS position fix is currently available.
   final bool hasGpsFix;
+
+  /// Whether the compass requires calibration (triggers flashing red warning).
   final bool isRedFlashing;
+
+  /// Opacity animation driving the flashing warning icon when [isRedFlashing] is true.
   final Animation<double> redOpacityAnim;
+
+  /// Accent color reflecting compass accuracy/health for borders and text.
   final Color compassColor;
+
+  /// Primary GPS/location status message displayed on the top line.
   final String statusMessage;
+
+  /// Formatted compass heading text shown when calibration is healthy.
   final String headingText;
+
+  /// Callback invoked when the user taps the manual GPS/compass refresh button.
   final VoidCallback onRefresh;
 
+  /// Creates a [TopGpsBar] with the current navigation and calibration state.
   const TopGpsBar({
     super.key,
     required this.hasGpsFix,
@@ -20,6 +38,7 @@ class TopGpsBar extends StatelessWidget {
     required this.onRefresh,
   });
 
+  /// Builds the positioned top banner with status icon, text column, and refresh button.
   @override
   Widget build(BuildContext context) {
     return Positioned(
@@ -35,6 +54,7 @@ class TopGpsBar extends StatelessWidget {
         ),
         child: Row(
           children: [
+            // Show flashing warning icon if compass needs calibration, else steady compass icon.
             isRedFlashing
                 ? FadeTransition(
                     opacity: redOpacityAnim,
@@ -46,6 +66,7 @@ class TopGpsBar extends StatelessWidget {
                   )
                 : Icon(Icons.explore, color: compassColor, size: 30),
             const SizedBox(width: 10),
+            // Primary GPS status text and secondary heading / figure-8 calibration prompt.
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -71,6 +92,7 @@ class TopGpsBar extends StatelessWidget {
                 ],
               ),
             ),
+            // Manual location/sensor refresh button (48x48 touch target).
             SizedBox(
               width: 48,
               height: 48,

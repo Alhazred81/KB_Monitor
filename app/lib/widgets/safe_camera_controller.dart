@@ -1,28 +1,33 @@
+// Safe extension helpers around `MobileScannerController` for glove-friendly
+// field operation and external USB / multi-camera environments.
+
 import 'package:flutter/foundation.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
-/// Biztonságos MobileScannerController kiegészítés boxkesztyűbarát és külső USB kamerákhoz
+/// Safe [MobileScannerController] extensions tailored for beekeeping-glove
+/// operation and external USB cameras without throwing on invalid states.
 extension SafeMobileScannerController on MobileScannerController {
-  /// Biztonságos kamera váltás - ha nincs inicializálva vagy már indul, NEM dob kivételt!
+  /// Safely switches between available cameras without throwing if the
+  /// controller is uninitialized, already starting, or using an external camera.
   Future<void> safeSwitchCamera() async {
     try {
-      // 1. Ha már éppen indul a kamera, ne indítsuk újra párhuzamosan
+      // 1. Guard against concurrent restarts while a camera start is in progress.
       if (value.isStarting) {
         return;
       }
 
-      // 2. Ha még nincs inicializálva vagy le van állítva, indítsuk el
+      // 2. Initialize/start the camera if it is not yet initialized or running.
       if (!value.isInitialized || !value.isRunning) {
         await start();
         return;
       }
 
-      // 3. Ha 1 vagy kevesebb kamera érhető el, nincs hova váltani
+      // 3. Nothing to switch to when zero or only one camera is available.
       if (value.availableCameras != null && value.availableCameras! < 2) {
         return;
       }
 
-      // 4. Váltás előlapi és hátlapi kamera között
+      // 4. Toggle between front and back cameras, or restart unknown/external USB cameras.
       if (value.cameraDirection == CameraFacing.front) {
         await stop();
         await start(cameraDirection: CameraFacing.back);
@@ -30,7 +35,7 @@ extension SafeMobileScannerController on MobileScannerController {
         await stop();
         await start(cameraDirection: CameraFacing.front);
       } else {
-        // Unknown / External USB kamera esetén biztonságos újraindítás
+        // Unknown or external USB camera: attempt a clean stop/start cycle.
         try {
           await stop();
           await start();
@@ -41,7 +46,8 @@ extension SafeMobileScannerController on MobileScannerController {
     }
   }
 
-  /// Biztonságos vaku kapcsolás - csak futó és inicializált kameránál hívható
+  /// Safely toggles the camera torch/flash only when the controller is
+  /// initialized, actively running, and not mid-startup.
   Future<void> safeToggleTorch() async {
     try {
       if (value.isInitialized && value.isRunning && !value.isStarting) {

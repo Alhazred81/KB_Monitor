@@ -1,6 +1,13 @@
+/// Dialog and navigation helpers for [OfficeDashboardScreen].
+///
+/// Provides modal dialogs and route launchers for QR code generation,
+/// single-label QR reprinting (via camera scan or manual input), new asset
+/// registration, and adding custom catalog entries.
 part of 'office_dashboard_screen.dart';
 
+/// Extension grouping dialog and sub-screen launch helpers for [_OfficeDashboardScreenState].
 extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
+  /// Opens the bulk QR code generator screen and refreshes the dashboard on return.
   Future<void> _openQrCodeGenerator({String initialPrefix = 'B'}) async {
     await Navigator.push(
       context,
@@ -15,7 +22,13 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
     if (mounted) _runSetState(() {});
   }
 
+  /// Displays a dialog to reprint a single existing QR code label as a PDF.
+  ///
+  /// Supports scanning a code with the device camera or typing it manually,
+  /// resolves matching repository metadata (box, hive, or combined entry),
+  /// and opens the system print/PDF layout sheet.
   void _showReprintSingleCodeDialog() {
+    // Initialize manual input controller, barcode scanner, and scan-mode toggle.
     final TextEditingController searchCtrl = TextEditingController();
     final MobileScannerController reprintScannerCtrl = MobileScannerController(
       formats: const [
@@ -31,10 +44,13 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
+            /// Resolves asset metadata for [codeClean], builds a single-label PDF,
+            /// and opens the printing dialog.
             Future<void> executePrint(String codeClean) async {
               final codeUpper = codeClean.trim().toUpperCase();
               if (codeUpper.isEmpty) return;
 
+              // Look up existing box, hive, or nested association details for label text.
               final foundElement = widget.repository.findElementByCode(
                 codeUpper,
               );
@@ -59,6 +75,7 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
 
               if (ctx.mounted) Navigator.pop(ctx);
 
+              // Construct an A4 PDF page containing the centered 100x120 mm label card.
               final pdf = pw.Document();
               pdf.addPage(
                 pw.Page(
@@ -134,6 +151,7 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
                 ),
               );
 
+              // Send the generated PDF bytes to the platform print/preview sheet.
               final Uint8List pdfBytes = await pdf.save();
               await Printing.layoutPdf(
                 onLayout: (PdfPageFormat format) async => pdfBytes,
@@ -171,6 +189,7 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
                     style: TextStyle(color: Colors.white70, fontSize: 12),
                   ),
                   const SizedBox(height: 16),
+                  // Toggle between live camera barcode scanning and manual code entry.
                   if (isScanningForReprint) ...[
                     SizedBox(
                       height: 220,
@@ -221,6 +240,7 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
                                 if (barcodes.isNotEmpty &&
                                     barcodes.first.rawValue != null) {
                                   final raw = barcodes.first.rawValue!;
+                                  // Validate scanned asset code before printing to guard against malformed input.
                                   final check =
                                       ScanInputValidator.validateAssetCode(raw);
                                   if (!check.isValid) {
@@ -350,11 +370,13 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
         );
       },
     ).then((_) {
+      // Dispose camera and text controllers once the dialog closes.
       reprintScannerCtrl.dispose();
       searchCtrl.dispose();
     });
   }
 
+  /// Navigates to the multi-step [ItemRegistrationScreen] and refreshes state on return.
   Future<void> _openRegistrationPage() async {
     await Navigator.push(
       context,
@@ -370,13 +392,16 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
     }
   }
 
+  /// Displays a dialog for creating a custom [CatalogItem] and persisting it to the repository.
   void _showAddCatalogItemDialog() {
+    // Initialize default category, form controllers, and accent color.
     String selectedCategory = 'feed_type';
     final TextEditingController codeCtrl = TextEditingController();
     final TextEditingController labelCtrl = TextEditingController();
     final TextEditingController sizeCtrl = TextEditingController(text: 'liter');
     const String selectedColor = '#FFD740';
 
+    // Mapping of internal catalog category keys to localized display labels.
     final Map<String, String> categoryNames = {
       'feed_type': 'Etetőanyag (Szirup / Lepény)',
       'family_function': 'Család feladata / funkciója',
@@ -440,6 +465,7 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
                           .toList(),
                       onChanged: (val) {
                         if (val != null) {
+                          // Update default unit/size hint based on the chosen category.
                           setDialogState(() {
                             selectedCategory = val;
                             if (val == 'box_type' || val == 'accessory_type') {
@@ -467,6 +493,7 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
                         ),
                       ),
                       onChanged: (val) {
+                        // Transliterate Hungarian accented characters into an ASCII snake_case key.
                         final autoCode = val
                             .toLowerCase()
                             .replaceAll('á', 'a')
@@ -521,6 +548,7 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
                     final code = codeCtrl.text.trim();
                     if (label.isEmpty || code.isEmpty) return;
 
+                    // Build the catalog entry with a category-appropriate icon and save it.
                     final newItem = CatalogItem(
                       category: selectedCategory,
                       code: code,
@@ -557,6 +585,7 @@ extension _OfficeDashboardDialogs on _OfficeDashboardScreenState {
         );
       },
     ).then((_) {
+      // Release text editing controllers after the dialog is dismissed.
       codeCtrl.dispose();
       labelCtrl.dispose();
       sizeCtrl.dispose();

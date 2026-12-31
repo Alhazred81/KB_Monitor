@@ -1,3 +1,9 @@
+// Central state repository for the smart apiary application.
+// Coordinates local SharedPreferences/SecureKvStore persistence, offline write
+// queuing, Supabase REST/RPC synchronization, connection health diagnostics,
+// workflow timing parameters, and modular repository extensions (sync, frames,
+// boxes, syrup/water, colony management, notifications, and tasks).
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -30,7 +36,11 @@ part 'hive_repository_persistence.dart';
 part 'hive_repository_health.dart';
 part 'hive_repository_colony.dart';
 
+/// Central [ChangeNotifier] repository managing hives, towers/boxes, queens,
+/// frames, apiary hardware (weather station, waterer, syrup pump), workflows,
+/// and bidirectional offline-capable Supabase synchronization.
 class HiveRepository extends ChangeNotifier {
+  /// Shared singleton instance of [HiveRepository].
   static final HiveRepository instance = HiveRepository._internal();
   HiveRepository._internal() {
     _initializeStartup();
@@ -39,6 +49,8 @@ class HiveRepository extends ChangeNotifier {
   Future<void>? _startupLoadFuture;
   bool? _hasCompletedInitialSupabaseSync;
 
+  // Loads local configuration, cached hives/boxes, and the offline queue before
+  // starting NTFY initialization, initial Supabase sync, and periodic health checks.
   Future<void> _initializeStartup() async {
     final loadFuture = () async {
       await _loadConfig(notify: false);
@@ -65,6 +77,7 @@ class HiveRepository extends ChangeNotifier {
     return _httpClientInstance ??= _createBoundedHttpClient();
   }
 
+  // Creates a bounded HTTP client with capped connection pooling and short idle timeout.
   static http.Client _createBoundedHttpClient() {
     final raw = HttpClient()
       ..maxConnectionsPerHost = 6
@@ -75,6 +88,9 @@ class HiveRepository extends ChangeNotifier {
   bool get _hasInFlightNetworkSync =>
       _isSyncing || _isProcessingQueue || _towerSyncInFlight.isNotEmpty;
 
+  /// Closes active HTTP/TLS connections immediately when [force] is `true` or
+  /// no sync operations are in flight; otherwise defers closing until active
+  /// syncs complete.
   void closeNetworkConnections({bool force = false}) {
     if (!force && _hasInFlightNetworkSync) {
       _pendingSocketClose = true;
@@ -88,6 +104,7 @@ class HiveRepository extends ChangeNotifier {
     } catch (_) {}
   }
 
+  // Completes deferred socket teardown once backgrounded and all in-flight syncs finish.
   void _maybeCompleteDeferredSocketClose() {
     if (_pendingSocketClose == true &&
         !_isAppInForeground &&
@@ -129,13 +146,18 @@ class HiveRepository extends ChangeNotifier {
   Map<String, Future<void>> get _towerSyncInFlight =>
       _towerSyncInFlightMap ??= <String, Future<void>>{};
   List<Map<String, dynamic>>? _customCatalogItems;
+
+  /// Custom user-defined master catalog items (boxes, equipment, etc.).
   List<Map<String, dynamic>> get customCatalogItems =>
       _customCatalogItems ??= <Map<String, dynamic>>[];
 
   List<Map<String, dynamic>>? _honeyContainers;
+
+  /// Registered honey storage containers (barrels, buckets, settling tanks).
   List<Map<String, dynamic>> get honeyContainers =>
       _honeyContainers ??= <Map<String, dynamic>>[];
 
+  /// Default Hungarian honey varietal list seeded when no custom list is stored.
   static const List<String> defaultHoneyTypes = [
     'Akácméz',
     'Repceméz',
@@ -173,6 +195,8 @@ class HiveRepository extends ChangeNotifier {
   ];
 
   List<String>? _honeyTypes;
+
+  /// Active list of honey varietals, lazily initialized from [defaultHoneyTypes].
   List<String> get honeyTypes {
     if (_honeyTypes == null || _honeyTypes!.isEmpty) {
       _honeyTypes = List<String>.from(defaultHoneyTypes);
@@ -181,14 +205,20 @@ class HiveRepository extends ChangeNotifier {
   }
 
   bool? _frameManagementEnabled;
+
+  /// Whether SLIX NFC frame-level tracking is enabled in the UI.
   bool get frameManagementEnabled => _frameManagementEnabled ?? false;
 
   List<BeeFrame>? _frames;
+
+  /// All registered SLIX NFC bee frames across boxes and storage.
   List<BeeFrame> get frames => _frames ??= <BeeFrame>[];
 
+  /// Number of frames currently due for wax refurbishment / disinfection.
   int get framesDueForRefurbishmentCount =>
       frames.where((f) => f.isRefurbishmentDue).length;
 
+  /// Counts of active (non-discarded) frames grouped by `functionType`.
   Map<String, int> get frameCountsByFunction {
     final Map<String, int> counts = <String, int>{};
     for (final f in frames) {
@@ -199,11 +229,13 @@ class HiveRepository extends ChangeNotifier {
   }
 
   List<HistoryLogEntry>? _historyLogs;
+
+  /// Chronological history/audit log entries synced from `history_logs`.
   List<HistoryLogEntry> get historyLogs =>
       _historyLogs ??= <HistoryLogEntry>[];
 
-  /// Visszaadja egy kaptár idősoros szenzoradatait (Supabase `hive_meters` +
-  /// későbbi monitor BLE körpuffer bejegyzések alapján) növekvő időrendben.
+  /// Returns time-series sensor data for a hive (based on Supabase `hive_meters`
+  /// and monitor BLE ring-buffer entries) sorted in ascending chronological order.
   List<SensorHistoryPoint> getSensorHistoryForHive(String hiveId) {
     final String normId = hiveId.trim().toLowerCase();
     final List<SensorHistoryPoint> points = [];
@@ -244,39 +276,54 @@ class HiveRepository extends ChangeNotifier {
   }
 
   List<WeatherLogPoint>? _weatherLogs;
+
+  /// Time-series ambient weather measurements synced from the apiary weather station.
   List<WeatherLogPoint> get weatherLogs =>
       _weatherLogs ??= <WeatherLogPoint>[];
 
+  /// Whether any live weather telemetry points have been recorded.
   bool get hasLiveWeatherLogs => weatherLogs.isNotEmpty;
   bool? _didInitialOverlapSeparation;
   bool? _didPlacePumpNearHives;
   bool? _pumpMigratedInPrefs;
+
+  /// Date key (`YYYY-MM-DD`) of the last day the tomorrow-tasks popup was shown.
   String? lastTomorrowPopupDay;
   Map<String, String>? _dismissedUrgentCheckSigs;
   List<AppAlertEvent>? _pendingAppAlerts;
   Set<String>? _acknowledgedAlertKeys;
 
+  /// Map of hive IDs to telemetry signatures for dismissed urgent inspection checks.
   Map<String, String> get urgentSigs =>
       _dismissedUrgentCheckSigs ??= <String, String>{};
 
+  /// Active unacknowledged in-app emergency alert banners.
   List<AppAlertEvent> get pendingAppAlerts =>
       _pendingAppAlerts ??= <AppAlertEvent>[];
+
+  /// Set of alert IDs acknowledged by the user in the current session.
   Set<String> get ackKeys => _acknowledgedAlertKeys ??= <String>{};
 
+  /// Direct view of the internal hive list without triggering overlap separation or sanitization.
   List<HiveData> get rawHives => _hives;
+
+  /// Resolves [candidate] to the canonical [HiveData] instance stored in [_hives], if present.
   HiveData canonicalHive(HiveData candidate) => _canonicalHive(candidate);
 
+  /// Public wrapper around [_postToSupabase] for repository extension libraries.
   Future<Map<String, dynamic>?> postToSupabase(
     String table,
     Map<String, dynamic> data,
   ) => _postToSupabase(table, data);
 
+  /// Public wrapper around [_patchToSupabase] for repository extension libraries.
   Future<void> patchToSupabase(
     String table,
     String queryFilter,
     Map<String, dynamic> data,
   ) => _patchToSupabase(table, queryFilter, data);
 
+  /// Resolves a `monitor_mac` or system target identifier into a Hungarian display label.
   String resolveTargetDisplayName(String monitorMac) {
     final clean = monitorMac.trim();
     for (final h in _hives) {
@@ -304,10 +351,13 @@ class HiveRepository extends ChangeNotifier {
     }
   }
 
+  /// Clears the cached set of unsupported Supabase columns so schema fallbacks
+  /// are re-evaluated after database migrations.
   void resetUnsupportedColumnsCache() {
     _unsupportedCols.clear();
   }
 
+  /// Returns a cached [SharedPreferences] instance.
   Future<SharedPreferences> getPrefs() async {
     return _cachedPrefs ??= await SharedPreferences.getInstance();
   }
@@ -316,11 +366,13 @@ class HiveRepository extends ChangeNotifier {
     _healthCheckTimer?.cancel();
     if (!_isAppInForeground) return;
     _healthCheckTimer = Timer.periodic(
-      const Duration(seconds: 15),
+      const Duration(seconds: 45),
       (_) => checkConnectionHealth(),
     );
   }
 
+  /// Immediately flushes any debounced local hive/box state and the offline
+  /// write queue to disk.
   void flushPendingLocalStateImmediately() {
     _localSaveDebounceTimer?.cancel();
     _localSaveDebounceTimer = null;
@@ -328,6 +380,8 @@ class HiveRepository extends ChangeNotifier {
     _saveOfflineQueue();
   }
 
+  /// Updates app foreground/background state: flushes pending saves and closes
+  /// sockets when backgrounded; restarts health polling when foregrounded.
   void setAppLifecycleActive(bool active) {
     if (_isAppInForeground == active) return;
     _isAppInForeground = active;
@@ -343,13 +397,29 @@ class HiveRepository extends ChangeNotifier {
     }
   }
 
+  /// Configured Supabase project base URL.
   String get supabaseUrl => _supabaseUrl;
+
+  /// Configured Supabase anonymous/public API key.
   String get supabaseAnonKey => _supabaseAnonKey;
+
+  /// Whether a Supabase sync cycle is currently executing.
   bool get isSyncing => _isSyncing;
+
+  /// Whether the last server communication succeeded.
   bool get isOnline => _isOnline;
+
+  /// Whether the repository is offline or has an active connection/config error.
   bool get hasConnectionIssue => !_isOnline || _connectionErrorCode != null;
+
+  /// Machine-readable connection error code (`'missing_config'`, `'auth_error'`,
+  /// `'bad_url'`, `'timeout'`, `'offline'`, etc.), or `null` when healthy.
   String? get connectionErrorCode => _connectionErrorCode;
+
+  /// Timestamp when the current connection error was recorded.
   DateTime? get connectionErrorAt => _connectionErrorAt;
+
+  /// User-facing Hungarian title describing the current connection status/error.
   String get connectionErrorTitle {
     if (_connectionErrorTitle != null && _connectionErrorTitle!.isNotEmpty) {
       return _connectionErrorTitle!;
@@ -360,6 +430,8 @@ class HiveRepository extends ChangeNotifier {
     return 'Telefon offline – nincs szerverkapcsolat';
   }
 
+  /// Detailed Hungarian guidance explaining the current connection error and
+  /// reassuring the user that changes remain queued locally.
   String get connectionErrorDetails {
     if (_connectionErrorDetails != null &&
         _connectionErrorDetails!.isNotEmpty) {
@@ -371,15 +443,22 @@ class HiveRepository extends ChangeNotifier {
     return 'A telefon jelenleg nem éri el a szervert. Minden módosítást és kezelést a telefon eltárol, majd kapcsolat esetén automatikusan szinkronizál!';
   }
 
+  /// Short status text shown in sync indicators.
   String get syncStatusText => _syncStatusText;
+
+  /// Whether there are queued writes or dirty hives waiting to sync to Supabase.
   bool get hasPendingSyncWork =>
       _offlineQueue.isNotEmpty ||
       _stateDirtyHives.isNotEmpty ||
       _towerDirtyHives.isNotEmpty;
+
+  /// Total count of queued offline operations plus distinct dirty hives.
   int get offlineQueueLength =>
       _offlineQueue.length +
       <String>{..._stateDirtyHives, ..._towerDirtyHives}.length;
 
+  /// Returns `true` if [hiveId] has unsynced state, tower changes, or queued
+  /// REST operations waiting to be flushed.
   bool isHivePendingSync(String hiveId) {
     final String id = hiveId.trim();
     if (id.isEmpty) return false;
@@ -406,6 +485,7 @@ class HiveRepository extends ChangeNotifier {
     return false;
   }
 
+  // Resets connection error diagnostics when a Supabase request succeeds.
   void _clearConnectionError() {
     _isOnline = true;
     _connectionErrorCode = null;
@@ -414,6 +494,7 @@ class HiveRepository extends ChangeNotifier {
     _connectionErrorAt = null;
   }
 
+  // Marks the repository offline with a missing-configuration diagnostic.
   void _setMissingConfigError() {
     _isOnline = false;
     _connectionErrorCode = 'missing_config';
@@ -424,6 +505,7 @@ class HiveRepository extends ChangeNotifier {
     _syncStatusText = _connectionErrorTitle!;
   }
 
+  // Maps an HTTP error status/body into structured connection error diagnostics.
   void _recordHttpConnectionError(int statusCode, [String body = '']) {
     _isOnline = false;
     _connectionErrorAt = DateTime.now();
@@ -459,6 +541,7 @@ class HiveRepository extends ChangeNotifier {
     _syncStatusText = _connectionErrorTitle!;
   }
 
+  // Classifies network/TLS/DNS/URL exceptions into structured offline diagnostics.
   void _recordExceptionConnectionError(Object error) {
     _isOnline = false;
     _connectionErrorAt = DateTime.now();
@@ -501,14 +584,25 @@ class HiveRepository extends ChangeNotifier {
     _syncStatusText = _connectionErrorTitle!;
   }
 
+  /// Legacy alias for [supabaseUrl].
   String get sheetUrl => _supabaseUrl;
 
   Map<String, String>? _lastSavedPrefsSnapshot;
   bool? _isLocalFlushRunning;
   bool? _localFlushDirtyAgain;
 
+  /// Normalizes a user-entered Supabase URL: upgrades `http://` to `https://`
+  /// for non-local hosts, strips trailing slashes, and removes accidentally
+  /// pasted `/rest/v1`, `/auth/v1`, `/storage/v1`, or `/rest` suffixes.
   static String normalizeSupabaseUrl(String raw) {
     String clean = raw.trim();
+    if (clean.startsWith('http://')) {
+      final lowerScheme = clean.toLowerCase();
+      if (!lowerScheme.startsWith('http://localhost') &&
+          !lowerScheme.startsWith('http://127.0.0.1')) {
+        clean = 'https://${clean.substring('http://'.length)}';
+      }
+    }
     while (clean.endsWith('/')) {
       clean = clean.substring(0, clean.length - 1);
     }
@@ -524,6 +618,8 @@ class HiveRepository extends ChangeNotifier {
     }
     return clean;
   }
+  /// Builds the default vertical box stack for a newly registered hive (`mac`),
+  /// configured for honey production, propolis harvesting, or feeder/reserve use.
   static List<BoxElement> createStandardBoxes(
     String mac, {
     required bool isHoneyProducer,
@@ -654,7 +750,7 @@ class HiveRepository extends ChangeNotifier {
     ),
   ];
 
-  // Nincs beégetett kaptárlista — minden kaptár a Supabase-ből (vagy a helyi offline gyorsítótárból) töltődik be.
+  // No hardcoded hive list — all hives are loaded from Supabase (or the local offline cache).
   final List<HiveData> _hives = [];
 
   final List<FrameAnalysisRecord> _pendingFrameAnalyses = [];
@@ -697,6 +793,8 @@ class HiveRepository extends ChangeNotifier {
     pairedHiveNames: ['Kaptár 01'],
   );
 
+  /// Live hive list; runs one-time overlap separation and display-name sanitization
+  /// on first access when multiple hives exist.
   List<HiveData> get hives {
     if (_didInitialOverlapSeparation != true && _hives.length > 1) {
       _didInitialOverlapSeparation = true;
@@ -711,8 +809,10 @@ class HiveRepository extends ChangeNotifier {
     return _hives;
   }
 
+  /// Registered queen records across the apiary.
   List<QueenData> get queens => _queens;
 
+  /// Returns living queens that are not currently assigned to any hive.
   List<QueenData> getUnassignedQueens() {
     final assignedQueenIds = _hives
         .where((h) => h.queen != null && h.queen!.id.isNotEmpty)
@@ -723,13 +823,21 @@ class HiveRepository extends ChangeNotifier {
         .toList();
   }
 
+  /// Pending frame photo analyses queued for upload or review.
   List<FrameAnalysisRecord> get pendingFrameAnalyses => _pendingFrameAnalyses;
+
+  /// Pending Varroa sticky-board photo analyses queued for upload or review.
   List<VarroaAnalysisRecord> get pendingVarroaAnalyses =>
       _pendingVarroaAnalyses;
+
+  /// Total count of pending frame and Varroa photo analyses.
   int get totalPendingPhotos =>
       _pendingFrameAnalyses.length + _pendingVarroaAnalyses.length;
+
+  /// Scheduled beekeeping tasks and treatment reminders.
   List<ScheduledTask> get scheduledTasks => _scheduledTasks;
 
+  /// Live apiary weather station state.
   StationData get weatherStation => _weatherStation;
 
   double _syrupTankCalibEmptyMm = 950.0;
@@ -742,17 +850,34 @@ class HiveRepository extends ChangeNotifier {
   double _watererRawDistanceMm = 260.0;
   double _watererCapacityLiters = 50.0;
 
+  /// Ultrasonic sensor distance (mm) corresponding to an empty syrup tank.
   double get syrupTankCalibEmptyMm => _syrupTankCalibEmptyMm;
+
+  /// Ultrasonic sensor distance (mm) corresponding to a full syrup tank.
   double get syrupTankCalibFullMm => _syrupTankCalibFullMm;
+
+  /// Latest raw ultrasonic distance measurement (mm) from the syrup tank.
   double get syrupTankRawDistanceMm => _syrupTankRawDistanceMm;
+
+  /// Nominal syrup tank capacity in liters.
   double get syrupTankCapacityLiters => _syrupTankCapacityLiters;
 
+  /// Ultrasonic sensor distance (mm) corresponding to an empty waterer tank.
   double get watererCalibEmptyMm => _watererCalibEmptyMm;
+
+  /// Ultrasonic sensor distance (mm) corresponding to a full waterer tank.
   double get watererCalibFullMm => _watererCalibFullMm;
+
+  /// Latest raw ultrasonic distance measurement (mm) from the waterer tank.
   double get watererRawDistanceMm => _watererRawDistanceMm;
+
+  /// Nominal waterer tank capacity in liters.
   double get watererCapacityLiters => _watererCapacityLiters;
 
+  /// Live apiary waterer telemetry and interlock state.
   WatererData get waterer => _waterer;
+
+  /// Live primary syrup pump state; auto-positions near hives on first access.
   SyrupPumpData get syrupPump {
     if (_didPlacePumpNearHives != true && _hives.isNotEmpty) {
       _didPlacePumpNearHives = true;
@@ -761,16 +886,22 @@ class HiveRepository extends ChangeNotifier {
     return _syrupPump;
   }
 
-
+  Timer? _offlineQueueSaveTimer;
   List<Map<String, dynamic>>? _failedSyncOpsList;
+
+  /// Recent failed Supabase sync operations (capped at 50) for troubleshooting.
   List<Map<String, dynamic>> get failedSyncOps =>
       _failedSyncOpsList ??= <Map<String, dynamic>>[];
+
+  /// Number of recorded failed sync operations.
   int get failedSyncCount => _failedSyncOpsList?.length ?? 0;
 
+  // Prepends a failed REST operation to the bounded diagnostic log and persists it.
   void _recordFailedSyncOp({
     required String method,
     required String table,
     String? queryFilter,
+    Map<String, dynamic>? data,
     required int statusCode,
     required String responseBody,
   }) {
@@ -780,6 +911,8 @@ class HiveRepository extends ChangeNotifier {
       'table': table,
       if (queryFilter != null && queryFilter.isNotEmpty)
         'queryFilter': queryFilter,
+      if (data != null && data.isNotEmpty)
+        'data': Map<String, dynamic>.from(data),
       'statusCode': statusCode,
       'error': responseBody.length > 240
           ? responseBody.substring(0, 240)
@@ -789,21 +922,35 @@ class HiveRepository extends ChangeNotifier {
     if (list.length > 50) {
       list.removeRange(50, list.length);
     }
+    unawaited(_persistFailedSyncOps());
   }
 
+  Future<void> _persistFailedSyncOps() async {
+    try {
+      final prefs = await getPrefs();
+      await prefs.setString(
+        'local_failed_sync_ops_v1',
+        jsonEncode(failedSyncOps),
+      );
+    } catch (_) {}
+  }
+
+  /// Clears the recorded failed sync diagnostics log and notifies listeners.
   void clearFailedSyncOps() {
     failedSyncOps.clear();
+    unawaited(_persistFailedSyncOps());
     notifyListeners();
   }
 
 
   List<SyrupPumpData>? _additionalSyrupPumps;
   bool? _syrupAutoPairingDiscoveryActive;
-  // ---- ADATBÁZIS-VEZÉRELT FOLYAMATOK ÉS IDŐZÍTÉSEK ----
+  // ---- DATABASE-DRIVEN WORKFLOWS AND TIMINGS ----
   List<WorkflowTemplate>? _workflowTemplates;
   List<WorkflowStepDef>? _workflowSteps;
   List<HiveWorkflowState>? _hiveWorkflows;
 
+  /// Ordered list of workflow templates (loaded from DB or defaults).
   List<WorkflowTemplate> get workflowTemplates {
     final list = _workflowTemplates ??=
         DefaultBeeWorkflows.createDefaultTemplates();
@@ -811,17 +958,22 @@ class HiveRepository extends ChangeNotifier {
     return list;
   }
 
+  /// Step definitions belonging to [workflowTemplates].
   List<WorkflowStepDef> get workflowSteps =>
       _workflowSteps ??= DefaultBeeWorkflows.createDefaultSteps();
 
+  /// Active per-hive workflow execution states.
   List<HiveWorkflowState> get hiveWorkflows =>
       _hiveWorkflows ??= <HiveWorkflowState>[];
 
+  /// Maps legacy workflow codes (such as `'anyanevelesi_mesterterv'`) to their
+  /// current canonical code (`'alcas_mesterterv'`).
   static String normalizeWorkflowCode(String code) {
     if (code == 'anyanevelesi_mesterterv') return 'alcas_mesterterv';
     return code;
   }
 
+  /// Looks up a [WorkflowTemplate] by [code] after normalizing legacy aliases.
   WorkflowTemplate? getWorkflowTemplate(String code) {
     final String c = normalizeWorkflowCode(code);
     for (final t in workflowTemplates) {
@@ -830,6 +982,7 @@ class HiveRepository extends ChangeNotifier {
     return null;
   }
 
+  /// Returns all steps for workflow [code], sorted by `stepOrder` ascending.
   List<WorkflowStepDef> getStepsForWorkflow(String code) {
     final String c = normalizeWorkflowCode(code);
     final list = workflowSteps.where((s) => s.workflowCode == c).toList()
@@ -837,6 +990,7 @@ class HiveRepository extends ChangeNotifier {
     return list;
   }
 
+  /// Finds a specific step by [stepKey] within [workflowCode], or `null`.
   WorkflowStepDef? getStepByKey(String workflowCode, String stepKey) {
     for (final s in getStepsForWorkflow(workflowCode)) {
       if (s.stepKey == stepKey) return s;
@@ -844,6 +998,7 @@ class HiveRepository extends ChangeNotifier {
     return null;
   }
 
+  /// Computes the total workflow span in rounded-up days from its maximum `delayHours`.
   int getWorkflowTotalDays(String code) {
     final steps = getStepsForWorkflow(code);
     if (steps.isEmpty) return 0;
@@ -853,6 +1008,8 @@ class HiveRepository extends ChangeNotifier {
     return (maxH / 24).ceil();
   }
 
+  /// Returns the configured delay in hours for the first step of [workflowCode],
+  /// or [fallbackHours] if unavailable or non-positive.
   int getTimerHours(String workflowCode, {required int fallbackHours}) {
     final steps = getStepsForWorkflow(workflowCode);
     if (steps.isEmpty) return fallbackHours;
@@ -860,14 +1017,22 @@ class HiveRepository extends ChangeNotifier {
     return h > 0 ? h : fallbackHours;
   }
 
+  /// Configured duration (hours) for the bee escapement timer (default: 24 h).
   int get escapementDurationHours =>
       getTimerHours('szoktetes_24h', fallbackHours: 24);
+
+  /// Configured duration (hours) for the Varroa bottom-board inspection (default: 72 h).
   int get varroaBoardDurationHours =>
       getTimerHours('varroa_aljdeszka', fallbackHours: 72);
+
+  /// Rounded-up number of days for [varroaBoardDurationHours].
   int get varroaBoardDurationDays => (varroaBoardDurationHours / 24).ceil();
+
+  /// Configured emptying interval (hours) for the pollen trap (default: 24 h).
   int get pollenTrapDurationHours =>
       getTimerHours('pollengyujto_urites', fallbackHours: 24);
 
+  /// Warning threshold (hours) for drone-brood Varroa trap capping (default: 312 h / 13 days).
   int get varroaTrapYellowHours {
     final s = getStepByKey('atkacsapda_here', 'yellow_window');
     if (s != null && s.delayHours > 0) return s.delayHours;
@@ -875,9 +1040,10 @@ class HiveRepository extends ChangeNotifier {
     if (steps.isNotEmpty && steps.first.delayHours > 0) {
       return steps.first.delayHours;
     }
-    return 312; // 13 nap
+    return 312; // 13 days
   }
 
+  /// Urgent removal threshold (hours) for drone-brood Varroa trap before emergence (default: 408 h / 17 days).
   int get varroaTrapRedHours {
     final s = getStepByKey('atkacsapda_here', 'red_urgent');
     if (s != null && s.delayHours > 0) return s.delayHours;
@@ -885,17 +1051,22 @@ class HiveRepository extends ChangeNotifier {
     if (steps.length >= 2 && steps[1].delayHours > 0) {
       return steps[1].delayHours;
     }
-    return 408; // 17 nap
+    return 408; // 17 days
   }
 
+  /// Rounded-up day count for [varroaTrapYellowHours].
   int get varroaTrapYellowDays => (varroaTrapYellowHours / 24).ceil();
+
+  /// Rounded-up day count for [varroaTrapRedHours].
   int get varroaTrapRedDays => (varroaTrapRedHours / 24).ceil();
 
+  /// Configured queen introduction cage duration in hours (default: 72 h).
   int get queenCageDurationHours {
     final s = getStepByKey('anyasitas', 'introduced_cage');
     return (s != null && s.delayHours > 0) ? s.delayHours : 72;
   }
 
+  /// Rounded-up day count for [queenCageDurationHours].
   int get queenCageDurationDays => (queenCageDurationHours / 24).ceil();
 
   Map<String, Set<String>>? _unsupportedTableColumns;
@@ -919,15 +1090,30 @@ class HiveRepository extends ChangeNotifier {
   }
 }
 
+/// Single time-series telemetry data point for a hive's sensor history chart.
 class SensorHistoryPoint {
+  /// Observation timestamp.
   final DateTime timestamp;
+
+  /// Internal brood/nest temperature (°C), if recorded.
   final double? temp;
+
+  /// Internal relative humidity (%), if recorded.
   final double? humidity;
+
+  /// Scale weight (kg), if recorded.
   final double? weight;
+
+  /// Acoustic zero-crossing rate / noise metric, if recorded.
   final double? zcr;
+
+  /// Monitor battery voltage (V), if recorded.
   final double? batteryVoltage;
+
+  /// Origin of the reading (e.g., `'hive_meters'` or BLE ring buffer).
   final String source;
 
+  /// Creates a [SensorHistoryPoint].
   const SensorHistoryPoint({
     required this.timestamp,
     this.temp,

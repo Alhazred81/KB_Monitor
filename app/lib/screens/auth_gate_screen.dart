@@ -1,3 +1,8 @@
+// Authentication and session-locking gate screen for the beekeeping app.
+//
+// Wraps the main application widget tree and enforces user management,
+// account approval/active checks, initial field PIN setup, biometric unlock,
+// and a glove-friendly numeric PIN pad with lockout protection.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -6,8 +11,12 @@ import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
 import '../services/boss_presence_service.dart';
 import '../services/hive_repository.dart';
+import '../services/ntfy_service.dart';
 
+/// Root gate widget that conditionally renders authentication, approval,
+/// PIN setup/unlock screens, or the protected [child] content.
 class AuthGateScreen extends StatefulWidget {
+  /// The protected application subtree displayed once unlocked.
   final Widget child;
   const AuthGateScreen({super.key, required this.child});
 
@@ -15,17 +24,19 @@ class AuthGateScreen extends StatefulWidget {
   State<AuthGateScreen> createState() => _AuthGateScreenState();
 }
 
+/// Manages authentication state listeners, app lifecycle transitions,
+/// biometric auto-prompting, PIN entry, and lockout countdown ticks.
 class _AuthGateScreenState extends State<AuthGateScreen>
     with WidgetsBindingObserver {
   final AuthService _auth = AuthService.instance;
 
-  // Login / Regisztráció mezők (sima felhasználónév + jelszó, e-mail nélkül!)
+  // Login and registration form state (plain username + password, no email required).
   bool _isRegisterMode = false;
   final TextEditingController _usernameCtrl = TextEditingController();
   final TextEditingController _passwordCtrl = TextEditingController();
   bool _obscurePass = true;
 
-  // Kesztyűbarát PIN beállító és feloldó mezők
+  // Glove-friendly PIN setup and unlock state.
   String _enteredPin = '';
   String _confirmFirstPin = '';
   String? _pinError;
@@ -33,6 +44,8 @@ class _AuthGateScreenState extends State<AuthGateScreen>
   bool _didAutoPromptBio = false;
   Timer? _lockoutTicker;
 
+  /// Initializes lifecycle observation, subscribes to [AuthService], and
+  /// triggers biometric unlock if the initialized session is locked.
   @override
   void initState() {
     super.initState();
@@ -47,6 +60,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     });
   }
 
+  /// Cleans up timers, network connections, listeners, and text controllers.
   @override
   void dispose() {
     _lockoutTicker?.cancel();
@@ -59,11 +73,14 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     super.dispose();
   }
 
+  /// Propagates foreground/background transitions to repositories and services,
+  /// flushing pending local state when inactive and re-prompting biometrics on resume.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       HiveRepository.instance.setAppLifecycleActive(true);
       BossPresenceService.instance.setForegroundState(true);
+      NtfyService.instance.onAppLifecycleChanged(true);
       _auth.onAppLifecycleChanged(true);
       if (_auth.isSessionLocked && !_didAutoPromptBio) {
         _triggerAutoBiometricOnce();
@@ -76,10 +93,12 @@ class _AuthGateScreenState extends State<AuthGateScreen>
       _didAutoPromptBio = false;
       HiveRepository.instance.setAppLifecycleActive(false);
       BossPresenceService.instance.setForegroundState(false);
+      NtfyService.instance.onAppLifecycleChanged(false);
       _auth.onAppLifecycleChanged(false);
     }
   }
 
+  /// Triggers a one-time post-frame biometric authentication prompt when enabled.
   void _triggerAutoBiometricOnce() {
     if (_didAutoPromptBio) return;
     if (!_auth.deviceSupportsBiometrics || !_auth.biometricEnabled) return;
@@ -92,6 +111,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     });
   }
 
+  /// Starts or stops a 1-second periodic timer to update the PIN lockout countdown message.
   void _ensureLockoutTicker() {
     if (!_auth.isPinLockedOut) {
       _lockoutTicker?.cancel();
@@ -120,6 +140,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     });
   }
 
+  /// Rebuilds the gate UI and updates lockout timers whenever [AuthService] notifies listeners.
   void _onAuthChanged() {
     if (mounted) {
       _ensureLockoutTicker();
@@ -127,6 +148,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     }
   }
 
+  /// Opens a quick configuration dialog to enter and save the Supabase project URL and anon key.
   Future<void> _showSupabaseQuickConfigDialog() async {
     final repo = HiveRepository.instance;
     final urlCtrl = TextEditingController(text: repo.supabaseUrl);
@@ -203,11 +225,14 @@ class _AuthGateScreenState extends State<AuthGateScreen>
       ),
     );
     } finally {
-      urlCtrl.dispose();
-      keyCtrl.dispose();
+      Future<void>.delayed(const Duration(milliseconds: 350), () {
+        urlCtrl.dispose();
+        keyCtrl.dispose();
+      });
     }
   }
 
+  /// Validates form fields and performs either user registration or username/password sign-in.
   Future<void> _submitAuthForm() async {
     final username = _usernameCtrl.text.trim();
     final pass = _passwordCtrl.text;
@@ -242,6 +267,8 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     }
   }
 
+  /// Handles a digit tap on the 4-digit PIN pad for either initial PIN setup
+  /// (requiring confirmation) or session unlock (enforcing lockout rules).
   void _onPinDigitTap(String digit, {required bool isSetupMode}) {
     if (_enteredPin.length >= 4) return;
     setState(() {
@@ -308,6 +335,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     }
   }
 
+  /// Resolves the appropriate screen for the current auth, approval, and lock state.
   @override
   Widget build(BuildContext context) {
     if (!_auth.isInitialized) {
@@ -319,11 +347,12 @@ class _AuthGateScreenState extends State<AuthGateScreen>
       );
     }
 
-    // Ha a felhasználókezelés ki van kapcsolva (alapértelmezett), azonnal a főképernyőt mutatjuk!
+    // Bypass the auth gate immediately when user management is disabled (default).
     if (!_auth.isUserManagementEnabled) {
       return widget.child;
     }
 
+    // Enforce authentication, account status, admin approval, and PIN lock states in order.
     if (!_auth.isAuthenticated) {
       return _buildLoginRegisterScreen();
     }
@@ -347,6 +376,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     return widget.child;
   }
 
+  /// Builds the username/password login and registration screen with quick Supabase setup access.
   Widget _buildLoginRegisterScreen() {
     return Scaffold(
       backgroundColor: const Color(0xFF0F172A),
@@ -438,6 +468,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
                         fontSize: 12.5,
                       ),
                     ),
+                    // Warn the user if Supabase connection credentials are missing.
                     if (!_auth.isSupabaseConfigured) ...[
                       const SizedBox(height: 14),
                       InkWell(
@@ -472,6 +503,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
                         ),
                       ),
                     ],
+                    // Username and password input fields.
                     const SizedBox(height: 18),
                     TextField(
                       controller: _usernameCtrl,
@@ -541,6 +573,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
                         ),
                       ),
                     ],
+                    // Primary login/register action button and mode toggle.
                     const SizedBox(height: 18),
                     SizedBox(
                       height: 56,
@@ -616,6 +649,8 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     );
   }
 
+  /// Builds the glove-friendly 4-digit PIN setup or unlock screen with optional
+  /// field-shift toggle and biometric authentication shortcut.
   Widget _buildPinPadScreen({required bool isSetupMode}) {
     final String title = isSetupMode
         ? (_confirmFirstPin.isEmpty
@@ -686,7 +721,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
               ),
               const SizedBox(height: 14),
 
-              // 4 PIN pötty visszajelzés
+              // Visual 4-dot PIN entry indicator.
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: List.generate(4, (i) {
@@ -721,7 +756,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
               ],
               const SizedBox(height: 12),
 
-              // Terepi műszak (3 óra) kapcsoló közvetlenül a feloldó képernyőn!
+              // Optional 3-hour field shift toggle directly on the unlock screen.
               if (_auth.canDisarmHiveAlarms)
                 InkWell(
                   borderRadius: BorderRadius.circular(14),
@@ -777,7 +812,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
 
               const Spacer(),
 
-              // Biometria gomb (ha elérhető)
+              // Biometric unlock button when hardware and user settings allow it.
               if (!isSetupMode &&
                   _auth.deviceSupportsBiometrics &&
                   _auth.biometricEnabled) ...[
@@ -811,7 +846,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
                 const SizedBox(height: 12),
               ],
 
-              // Boxkesztyű-barát 3x4 számbillentyűzet
+              // Glove-friendly 3x4 numeric keypad grid.
               for (final row in const [
                 ['1', '2', '3'],
                 ['4', '5', '6'],
@@ -844,6 +879,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     );
   }
 
+  /// Builds a single large keypad button for digits, clear (`CLR`), or backspace (`DEL`).
   Widget _buildGloveKeyButton(String keyLabel, {required bool isSetupMode}) {
     final bool isAction = keyLabel == 'CLR' || keyLabel == 'DEL';
     return ElevatedButton(
@@ -888,6 +924,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     );
   }
 
+  /// Builds the holding screen shown while a newly registered user awaits admin approval.
   Widget _buildPendingApprovalScreen() {
     return Scaffold(
       backgroundColor: const Color(0xFF0F172A),
@@ -964,6 +1001,7 @@ class _AuthGateScreenState extends State<AuthGateScreen>
     );
   }
 
+  /// Builds the blocking screen shown when the user's account has been suspended.
   Widget _buildDisabledAccountScreen() {
     return Scaffold(
       backgroundColor: const Color(0xFF0F172A),

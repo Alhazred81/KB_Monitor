@@ -1,6 +1,12 @@
+// Colony, queen, map layout, hive registration, atomic tower/state Supabase
+// synchronization, HANS quarantine protocol, disease tracking, and colony
+// strengthening operations on HiveRepository.
+
 part of 'hive_repository.dart';
 
+/// Colony management, map layout, and Supabase sync extension on [HiveRepository].
 extension HiveRepositoryColony on HiveRepository {
+  // Upserts a queen locally and patches her attributes to Supabase `queens`.
   Future<void> _syncQueenToSupabase(QueenData queen) async {
     final idx = _queens.indexWhere((q) => q.id == queen.id);
     if (idx >= 0) {
@@ -24,6 +30,7 @@ extension HiveRepositoryColony on HiveRepository {
     });
   }
 
+  // Patches syrup pump, weather station, and waterer status/coordinates to `syrup_pumps`.
   void _syncPumpAndDevicesToSupabase() {
     final nowIso = DateTime.now().toUtc().toIso8601String();
     _patchToSupabase('syrup_pumps', 'id=eq.${Uri.encodeQueryComponent(_syrupPump.id)}', {
@@ -57,6 +64,7 @@ extension HiveRepositoryColony on HiveRepository {
     });
   }
 
+  // Computes a fallback 3-column grid GPS coordinate for hives lacking valid coordinates.
   LatLng _defaultGridLocationForHive(String mac, int fallbackIndex) {
     final String tail = mac.trim().split(':').last;
     final int? parsed = int.tryParse(tail);
@@ -68,6 +76,8 @@ extension HiveRepositoryColony on HiveRepository {
     return LatLng(37.422500 + latOffset, -122.084500 + lngOffset);
   }
 
+  // Separates hives with missing (0,0) or overlapping coordinates onto a clean
+  // grid without colliding with other hives or apiary stations.
   bool _separateOverlappingHives({bool syncDb = false}) {
     if (_hives.length < 2) return false;
     _hives.sort((a, b) => a.id.compareTo(b.id));
@@ -157,6 +167,8 @@ extension HiveRepositoryColony on HiveRepository {
     return anyMoved;
   }
 
+  /// Persists updated map coordinates of the weather station, waterer, and
+  /// syrup pump to Supabase and local storage, and logs a layout history event.
   void saveMapLayoutPositions() {
     _syncPumpAndDevicesToSupabase();
     logHistoryEvent(
@@ -182,6 +194,8 @@ extension HiveRepositoryColony on HiveRepository {
     _notifyListeners();
   }
 
+  /// Updates [targetHive]'s GPS coordinates (and optional [newEntranceHeading])
+  /// from an averaged multi-sample measurement, logging previous vs. new coords.
   void repositionHiveWithGps(
     HiveData targetHive, {
     required LatLng newLocation,
@@ -218,6 +232,7 @@ extension HiveRepositoryColony on HiveRepository {
     );
   }
 
+  /// Registers or updates a [QueenData] record, syncs to Supabase, and logs the event.
   void addQueen(QueenData queen, {String? hiveId}) {
     _syncQueenToSupabase(queen);
     logHistoryEvent(
@@ -230,7 +245,13 @@ extension HiveRepositoryColony on HiveRepository {
     _notifyListeners();
   }
 
+  /// Registers a new [hive] if the current user has edit permission.
+  ///
+  /// Ensures a bottom board is present at index 0 (preserving any scanned QR code),
+  /// sorts the tower, marks state and tower dirty for sync, pushes to Supabase,
+  /// and logs `'uj_kaptar'`.
   void addHive(HiveData hive) {
+    if (!AuthService.instance.canEditHives) return;
     final int botIdx = hive.boxes.indexWhere((b) => b.type == 'bottom');
     if (botIdx == -1) {
       hive.boxes.insert(
@@ -244,7 +265,7 @@ extension HiveRepositoryColony on HiveRepository {
         ),
       );
     } else {
-      // Beolvasott aljdeszka QR-kód megőrzése; csak akkor adunk alapértelmezett kódot, ha üres
+      // Preserve scanned bottom-board QR code; only supply defaults when blank.
       final existingBot = hive.boxes.removeAt(botIdx);
       if (existingBot.code.trim().isEmpty) {
         existingBot.code = '${hive.id}_BOT';
@@ -289,6 +310,8 @@ extension HiveRepositoryColony on HiveRepository {
     _notifyListeners();
   }
 
+  // Removes stale queued offline operations for [mac] and [table] once an
+  // authoritative full-state or atomic tower sync succeeds.
   void _purgeOfflineQueueForHiveTable(String mac, String table) {
     final String cleanMac = mac.trim();
     if (cleanMac.isEmpty || _offlineQueue.isEmpty) return;
@@ -311,6 +334,12 @@ extension HiveRepositoryColony on HiveRepository {
     });
   }
 
+  // Serializes and pushes the full box stack of [targetHive] to Supabase.
+  //
+  // Chains per-hive in-flight futures via `_towerSyncInFlight` to prevent
+  // out-of-order overwrites. Prefers the atomic `sync_hive_tower` PostgreSQL
+  // RPC so old boxes are never lost on mid-flight network errors, falling back
+  // to DELETE + batch/per-row POST only when the RPC migration is missing.
   Future<void> _syncHiveTowerToSupabase(HiveData targetHive) {
     final HiveData hive = _canonicalHive(targetHive);
     final String mac = hive.id;
@@ -323,12 +352,13 @@ extension HiveRepositoryColony on HiveRepository {
         return;
       }
       try {
+        final String towerIso = hive.towerUpdatedAt.toUtc().toIso8601String();
         await _patchWithSchemaFallback(
           'monitors',
           'mac_address=eq.${Uri.encodeQueryComponent(mac)}',
           {
             'hive_number': sanitizeHiveDisplayName(hive.name),
-            'tower_updated_at': hive.towerUpdatedAt.toUtc().toIso8601String(),
+            'tower_updated_at': towerIso,
             'updated_at': hive.updatedAt.toUtc().toIso8601String(),
             'feeding_mode': hive.feedingMode,
             'is_auto_paired': hive.isAutoPaired,
@@ -336,7 +366,85 @@ extension HiveRepositoryColony on HiveRepository {
           },
         );
 
-        final String encodedMac = Uri.encodeComponent(mac);
+        final List<BoxElement> snapshotBoxes = List<BoxElement>.from(
+          hive.boxes,
+        );
+        final List<Map<String, dynamic>> batchPayloads = [
+          for (int i = 0; i < snapshotBoxes.length; i++)
+            _filterKnownSupportedColumns(
+              'bodies',
+              _buildBodyPayload(mac, snapshotBoxes[i], i + 1),
+            ),
+        ];
+
+        // 1. PRIMARY PATH: Atomic PostgreSQL transactional RPC (sync_hive_tower).
+        // Guarantees old boxes are NOT deleted if the network drops mid-request.
+        bool atomicSynced = false;
+        bool rpcMissing = false;
+        try {
+          final rpcRes = await _httpClient
+              .post(
+                Uri.parse('$_supabaseUrl/rest/v1/rpc/sync_hive_tower'),
+                headers: _headers,
+                body: jsonEncode({
+                  'p_monitor_mac': mac,
+                  'p_tower_updated_at': towerIso,
+                  'p_bodies': batchPayloads,
+                }),
+              )
+              .timeout(const Duration(seconds: 7));
+          if (rpcRes.statusCode >= 200 && rpcRes.statusCode < 300) {
+            atomicSynced = true;
+            if (rpcRes.body.isNotEmpty) {
+              final decoded = jsonDecode(rpcRes.body);
+              if (decoded is List) {
+                for (
+                  int i = 0;
+                  i < decoded.length && i < snapshotBoxes.length;
+                  i++
+                ) {
+                  final item = decoded[i];
+                  if (item is Map) {
+                    final int? newId = (item['id'] as num?)?.toInt();
+                    if (newId != null) {
+                      snapshotBoxes[i].dbId = newId;
+                    }
+                  }
+                }
+              }
+            }
+          } else if (rpcRes.statusCode == 404 ||
+              rpcRes.body.contains('PGRST202')) {
+            rpcMissing = true;
+          } else if (rpcRes.statusCode == 401 ||
+              rpcRes.statusCode == 403 ||
+              rpcRes.statusCode == 408 ||
+              rpcRes.statusCode == 429 ||
+              rpcRes.statusCode >= 500) {
+            _recordHttpConnectionError(rpcRes.statusCode, rpcRes.body);
+            return;
+          }
+        } catch (rpcErr) {
+          _recordExceptionConnectionError(rpcErr);
+          return;
+        }
+
+        if (atomicSynced) {
+          _towerDirtyHives.remove(mac);
+          _purgeOfflineQueueForHiveTable(mac, 'bodies');
+          await _saveOfflineQueue();
+          await saveHivesBoxesLocally();
+          _clearConnectionError();
+          _notifyListeners();
+          return;
+        }
+
+        if (!rpcMissing) {
+          return;
+        }
+
+        // 2. COMPATIBILITY FALLBACK (only when the sync_hive_tower SQL migration has not run yet).
+        final String encodedMac = Uri.encodeQueryComponent(mac);
         final delRes = await _httpClient
             .delete(
               Uri.parse(
@@ -346,9 +454,6 @@ extension HiveRepositoryColony on HiveRepository {
             )
             .timeout(const Duration(seconds: 6));
         if (delRes.statusCode < 200 || delRes.statusCode >= 300) {
-          debugPrint(
-            'Supabase bodies DELETE hiba ($mac, HTTP ${delRes.statusCode}): ${delRes.body}',
-          );
           if (delRes.statusCode == 401 ||
               delRes.statusCode == 403 ||
               delRes.statusCode == 408 ||
@@ -359,37 +464,8 @@ extension HiveRepositoryColony on HiveRepository {
           return;
         }
 
-        final checkRes = await _httpClient
-            .get(
-              Uri.parse(
-                '$_supabaseUrl/rest/v1/bodies?select=id&monitor_mac=eq.$encodedMac&limit=1',
-              ),
-              headers: _headers,
-            )
-            .timeout(const Duration(seconds: 4));
-        if (checkRes.statusCode == 200) {
-          final remaining = jsonDecode(checkRes.body);
-          if (remaining is List && remaining.isNotEmpty) {
-            debugPrint(
-              'Supabase bodies DELETE blokkolva (valószínűleg RLS policy hiányzik a bodies táblán DELETE műveletre, $mac)!',
-            );
-            return;
-          }
-        }
-
-        final List<BoxElement> snapshotBoxes = List<BoxElement>.from(
-          hive.boxes,
-        );
         int insertedCount = 0;
-
         if (snapshotBoxes.isNotEmpty) {
-          final List<Map<String, dynamic>> batchPayloads = [
-            for (int i = 0; i < snapshotBoxes.length; i++)
-              _filterKnownSupportedColumns(
-                'bodies',
-                _buildBodyPayload(mac, snapshotBoxes[i], i + 1),
-              ),
-          ];
           try {
             final batchRes = await _httpClient
                 .post(
@@ -483,6 +559,8 @@ extension HiveRepositoryColony on HiveRepository {
     return next;
   }
 
+  // Patches the scalar state of [targetHive] to Supabase `monitors`, clearing
+  // `_stateDirtyHives` and queued monitor writes once confirmed by the server.
   Future<void> _syncHiveStateToSupabase(HiveData targetHive) async {
     final HiveData hive = _canonicalHive(targetHive);
     final String mac = hive.id;
@@ -544,6 +622,7 @@ extension HiveRepositoryColony on HiveRepository {
     }
   }
 
+  /// Appends an entry to the Supabase `history_logs` audit trail.
   void logHistoryEvent(
     String monitorMac,
     String eventType,
@@ -558,6 +637,10 @@ extension HiveRepositoryColony on HiveRepository {
     });
   }
 
+  /// Records a completed beekeeping treatment in `treatments`, logs a history
+  /// event, optionally updates `hive.protocol`, and persists [hive].
+  ///
+  /// Ignored if [hive] is under HANS quarantine.
   void logTreatmentIntervention({
     required HiveData hive,
     required String category,
@@ -583,6 +666,7 @@ extension HiveRepositoryColony on HiveRepository {
     updateHive(hive);
   }
 
+  /// Returns the canonical [HiveData] matching [id], or `null` if not found.
   HiveData? getHiveById(String id) {
     final String clean = id.trim();
     for (final h in _hives) {
@@ -591,6 +675,8 @@ extension HiveRepositoryColony on HiveRepository {
     return null;
   }
 
+  /// Resolves [fallback] to the live repository instance of the same hive,
+  /// synchronizing mutable fields into [fallback] if they differ.
   HiveData resolveLiveHive(HiveData fallback) {
     final HiveData? canonical = getHiveById(fallback.id);
     if (canonical == null) return fallback;
@@ -600,6 +686,8 @@ extension HiveRepositoryColony on HiveRepository {
     return canonical;
   }
 
+  /// Sorts boxes, recomputes apiary Rekorder badges, and notifies UI listeners
+  /// after an in-place modification to an optional [hive].
   void notifyHiveChanged([HiveData? hive]) {
     if (hive != null) {
       final HiveData canonical = _canonicalHive(hive);
@@ -621,6 +709,8 @@ extension HiveRepositoryColony on HiveRepository {
     return candidate;
   }
 
+  // Copies all mutable telemetry, configuration, evaluation, and box list state
+  // between two HiveData instances representing the same hive.
   void _copyHiveMutableState(HiveData from, HiveData to) {
     if (identical(from, to)) return;
     to.name = from.name;
@@ -679,12 +769,16 @@ extension HiveRepositoryColony on HiveRepository {
     to.towerUpdatedAt = from.towerUpdatedAt;
   }
 
+  /// Persists state changes to [hive] (if [AuthService.canEditHives] is true),
+  /// recomputes Rekorders, syncs queen and monitor state to Supabase, optionally
+  /// logs a history event, and saves locally.
   void updateHive(
     HiveData hive, {
     String? historyEventType,
     String? historyDescription,
     bool skipRelapseCheck = false,
   }) {
+    if (!AuthService.instance.canEditHives) return;
     hive.name = sanitizeHiveDisplayName(hive.name);
     final DateTime nowUtc = DateTime.now().toUtc();
     hive.updatedAt = nowUtc;
@@ -705,7 +799,6 @@ extension HiveRepositoryColony on HiveRepository {
     if (canonical.queen != null && canonical.queen!.id.isNotEmpty) {
       _syncQueenToSupabase(canonical.queen!);
     }
-    final payload = _buildMonitorPayload(canonical);
     _syncHiveStateToSupabase(canonical);
     if (historyEventType != null &&
         historyDescription != null &&
@@ -714,13 +807,20 @@ extension HiveRepositoryColony on HiveRepository {
         canonical.id,
         historyEventType,
         historyDescription,
-        metadata: payload,
+        metadata: {
+          'status': canonical.status,
+          'family_function': canonical.familyFunction,
+          if (canonical.protocol != null) 'protocol': canonical.protocol,
+        },
       );
     }
     saveHivesBoxesLocally(immediate: true);
     _notifyListeners();
   }
 
+  // Recomputes `isApiaryRekorder` across non-quarantined hives: marks up to the
+  // top 20% (minimum 1) of eligible hives that exceed 105% of peer average
+  // comparable nest weight, ranked by positive evaluations and weight.
   void _recomputeApiaryRekorders() {
     for (final h in _hives) {
       h.isApiaryRekorder = false;
@@ -762,11 +862,19 @@ extension HiveRepositoryColony on HiveRepository {
     }
   }
 
+  /// Recomputes apiary Rekorder status after colony changes or strengthening.
   void evaluateColonyRelapses({HiveData? onlyHive, bool notify = false}) {
     _recomputeApiaryRekorders();
     if (notify) _notifyListeners();
   }
 
+  /// Activates the emergency HANS quarantine protocol (American Foulbrood /
+  /// "Nyúlós költésrothadás") on [hive].
+  ///
+  /// Places the entire tower and all boxes into flashing-red quarantine, halts
+  /// syrup feeding and pump pairing, deactivates traps/bottom boards, replaces
+  /// pending tasks with an urgent destruction task, dispatches a priority-5 NTFY
+  /// alert, syncs to Supabase, and evaluates live emergency banners.
   void activateHansProtocol(HiveData hive) {
     final DateTime nowUtc = DateTime.now().toUtc();
     if (!hive.reportedDiseases.contains('nyulos')) {
@@ -854,6 +962,11 @@ extension HiveRepositoryColony on HiveRepository {
     _notifyListeners();
   }
 
+  /// Toggles a reported disease tag ([diseaseId]) on [hive].
+  ///
+  /// Selecting `'nyulos'` (American Foulbrood) irreversibly triggers
+  /// [activateHansProtocol] instead of a reversible toggle. Returns `true` if
+  /// the disease is now active on the hive.
   bool toggleHiveDisease(HiveData hive, String diseaseId) {
     if (diseaseId == 'nyulos') {
       if (!hive.isQuarantined && !hive.reportedDiseases.contains('nyulos')) {
@@ -884,6 +997,14 @@ extension HiveRepositoryColony on HiveRepository {
     return isAdding;
   }
 
+  /// Strengthens a weak or struggling colony ([targetHive]) using sealed
+  /// brood frames and/or nurse bees, optionally attributed to a [donorHive].
+  ///
+  /// Locks the colony for 3 days of undisturbed settling, clears weak-colony
+  /// function labels and negative evaluation scores, restores baseline telemetry
+  /// floors and green box statuses, logs donor depletion if provided, and syncs
+  /// treatment + hive records. Returns `false` if unauthorized, quarantined, or
+  /// neither brood nor nurse bees were selected.
   bool strengthenColony({
     required HiveData targetHive,
     required bool withBroodFrames,
@@ -892,6 +1013,7 @@ extension HiveRepositoryColony on HiveRepository {
     int nurseBeeFrameCount = 1,
     HiveData? donorHive,
   }) {
+    if (!AuthService.instance.canEditHives) return false;
     final HiveData hive = _canonicalHive(targetHive);
     final HiveData? donor = donorHive != null
         ? _canonicalHive(donorHive)
@@ -920,7 +1042,7 @@ extension HiveRepositoryColony on HiveRepository {
     }
     hive.name = sanitizeHiveDisplayName(hive.name);
 
-    // Felerősítés után 3 napos nyugalom (lakat), hogy a család összeszokjon és ne zavarjuk meg
+    // Apply a 3-day quiet lock after strengthening so the colony settles undisturbed.
     final DateTime lockUntil = DateTime.now().add(const Duration(days: 3));
     if (hive.lockedUntil == null || hive.lockedUntil!.isBefore(lockUntil)) {
       hive.lockedUntil = lockUntil;

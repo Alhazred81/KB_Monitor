@@ -73,11 +73,13 @@ void main() {
       );
     });
 
-    test('normalizeSlixUid reverses LSB-first SLIX UID to MSB-first', () {
+    test('normalizeSlixUid reverses LSB-first SLIX UID and rejects non-hex strings', () {
       expect(
         NfcFrameService.normalizeSlixUid('44332211000104E0'),
         'E004010011223344',
       );
+      expect(NfcFrameService.normalizeSlixUid('???&or=(1.eq.1)'), '');
+      expect(NfcFrameService.normalizeSlixUid('E004011'), '');
     });
   });
 

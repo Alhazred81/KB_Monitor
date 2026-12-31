@@ -36,6 +36,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var nfcEventSink: EventChannel.EventSink? = null
     private var isNfcReaderActive = false
+    private var wantNfcReaderMode = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var isSirenRunning = false
@@ -142,9 +143,11 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(adapter != null && adapter.isEnabled)
                     }
                     "startReaderMode" -> {
+                        wantNfcReaderMode = true
                         result.success(startNativeNfcReaderMode())
                     }
                     "stopReaderMode" -> {
+                        wantNfcReaderMode = false
                         stopNativeNfcReaderMode()
                         result.success(true)
                     }
@@ -171,6 +174,7 @@ class MainActivity : FlutterFragmentActivity() {
             NfcAdapter.FLAG_READER_NFC_A or
             NfcAdapter.FLAG_READER_NFC_B or
             NfcAdapter.FLAG_READER_NFC_F or
+            NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or
             NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
         adapter.enableReaderMode(
             this,
@@ -413,6 +417,13 @@ class MainActivity : FlutterFragmentActivity() {
                 vibrator.vibrate(durationMs)
             }
         } catch (_: Exception) {
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (wantNfcReaderMode && !isNfcReaderActive) {
+            startNativeNfcReaderMode()
         }
     }
 

@@ -1,12 +1,22 @@
+/**
+ * @file sensors.cpp
+ * @brief RS-485/Modbus RTU, I2C (MPU6050, AHT20, BMP280, LTR-390), and ADC sensor drivers.
+ *
+ * Implements EEPROM configuration persistence, Modbus RTU CRC-16 and holding-register
+ * polling (including unified SJ57 weather-station block reads), dual-bus I2C drivers,
+ * MPU6050 low-power motion-interrupt wake setup, secret-knock pattern recognition,
+ * calibrated battery-temperature ADC reading, and non-blocking round-robin sensor polling.
+ */
+
 #include "sensors.h"
 
-// ─── Globális változók definíciója ───────────────────────────
+// ─── Global Sensor State Definitions ────────────────────────
 uint8_t gSensEnableMask = 0;
 uint32_t gSensRs485Baud = SENS_RS485_BAUD_DEFAULT;
 unsigned long gLastSensorPoll = 0;
 uint8_t gSensorPollStep = 0;
 
-HardwareSerial rs485Serial(2); // UART2 - a modem mar UART1-et hasznalja
+HardwareSerial rs485Serial(2); // UART2 (UART1 is reserved for the cellular modem).
 bool gRs485Initialized = false;
 
 bool gI2c1Initialized = false;
@@ -16,19 +26,19 @@ String gLastSensTestResult = "";
 bool   gLastSensTestOk     = false;
 String gLastSensTestRaw    = "";
 
-// --- Kopogás változói ---
+// ─── Secret-Knock Detection State ───────────────────────────
 unsigned long gKnockWindowStart = 0;
 int gKnockCount = 0;
 unsigned long gLastKnockTime = 0;
 bool gSecretKnockUnlocked = false;
 unsigned long gLastKnockPoll = 0;
 
-// Tanítás változói
-int gTargetKnockCount = 3; // Alapértelmezett kód: 3 ütés
+// Knock pattern learning state
+int gTargetKnockCount = 3; // Default pattern: 3 knocks
 bool gIsLearning = false;
 unsigned long gLearningStartTime = 0;
 
-// ─── I2C Címek ───────────────────────────────────────────────
+// ─── I2C Device Addresses ───────────────────────────────────
 #define MPU6050_ADDR 0x68
 #define AHT20_ADDR   0x38
 #define BMP280_ADDR  0x77
@@ -38,17 +48,26 @@ Aht20State  gAht20;
 Bmp280State gBmp280;
 BatTempSensorState gBatTemp;
 
-// ─── Függvények megvalósítása ────────────────────────────────
+// ─── Sensor Configuration & Enable Helpers ──────────────────
 
+/**
+ * @brief Checks whether the sensor at bit index `bit` is enabled in `gSensEnableMask`.
+ */
 bool sensEnabled(uint8_t bit) { 
   return (gSensEnableMask >> bit) & 1; 
 }
 
+/**
+ * @brief Sets or clears the enable bit for a sensor in `gSensEnableMask`.
+ */
 void sensSetEnabled(uint8_t bit, bool en) {
   if(en) gSensEnableMask |= (1 << bit);
   else   gSensEnableMask &= ~(1 << bit);
 }
 
+/**
+ * @brief Persists sensor enable mask, RS-485 baud/addresses, rain mode, and battery temp calibration to EEPROM.
+ */
 void saveSensorConfig() {
   EEPROM.write(ADDR_SENS_FLAG, MAGIC_BYTE);
   EEPROM.write(ADDR_SENS_ENABLE_MASK, gSensEnableMask);
@@ -64,6 +83,9 @@ void saveSensorConfig() {
   EEPROM.commit();
 }
 
+/**
+ * @brief Loads sensor configuration and battery temperature calibration from EEPROM.
+ */
 void loadSensorConfig() {
   if(EEPROM.read(ADDR_SENS_FLAG) != MAGIC_BYTE) {
     gSensEnableMask = 0; 
@@ -90,6 +112,9 @@ void loadSensorConfig() {
   }
 }
 
+/**
+ * @brief Computes standard Modbus RTU CRC-16 (polynomial 0xA001, LSB-first).
+ */
 uint16_t modbusCrc16(const uint8_t* data, size_t len) {
   uint16_t crc = 0xFFFF;
   for(size_t i = 0; i < len; i++) {
@@ -102,6 +127,9 @@ uint16_t modbusCrc16(const uint8_t* data, size_t len) {
   return crc;
 }
 
+/**
+ * @brief Initializes UART2 and the MAX3485 DE/RE direction GPIO in receive mode.
+ */
 void rs485Init() {
   pinMode(SENS_RS485_DE_DEFAULT, OUTPUT);
   digitalWrite(SENS_RS485_DE_DEFAULT, LOW);
@@ -109,6 +137,9 @@ void rs485Init() {
   gRs485Initialized = true;
 }
 
+/**
+ * @brief Switches the RS-485 transceiver between transmit (DE HIGH) and receive (DE LOW).
+ */
 void rs485SetDirection(bool transmit) {
   if (transmit) {
     digitalWrite(SENS_RS485_DE_DEFAULT, HIGH);
@@ -119,6 +150,20 @@ void rs485SetDirection(bool transmit) {
   }
 }
 
+/**
+ * @brief Reads one or more contiguous Modbus RTU holding registers (function 0x03).
+ *
+ * Handles DE/RE half-duplex switching, flushes RX beforehand, validates frame length,
+ * slave address, byte count, and CRC-16, and formats raw bytes for diagnostics.
+ *
+ * @param slaveAddr Modbus slave ID (1..247).
+ * @param startReg Starting register address.
+ * @param count Number of 16-bit registers to read (1..28).
+ * @param outValues Caller-allocated array receiving decoded 16-bit big-endian values.
+ * @param rawHexOut Populated with hex-formatted response bytes.
+ * @param errOut Populated with an error message on failure.
+ * @return true if a valid CRC-checked response was received.
+ */
 bool modbusReadHoldingRegisters(uint8_t slaveAddr, uint16_t startReg, uint8_t count,
                                    uint16_t* outValues, String& rawHexOut, String& errOut) {
   if(!gRs485Initialized) rs485Init();
@@ -141,12 +186,12 @@ bool modbusReadHoldingRegisters(uint8_t slaveAddr, uint16_t startReg, uint8_t co
   req[6] = static_cast<uint8_t>(reqCrc & 0xFF);
   req[7] = static_cast<uint8_t>((reqCrc >> 8) & 0xFF);
 
-  // RX puffer ürítése adás előtt
+  // Drain any stale RX bytes prior to transmitting the request frame.
   while(rs485Serial.available() > 0) {
     rs485Serial.read();
   }
 
-  // MAX3485 pontos irányváltás: HIGH + 50us -> write + flush -> 50us + LOW
+  // Precise MAX3485 direction turn-around: DE HIGH + 50 us -> write + flush -> 50 us + DE LOW.
   digitalWrite(SENS_RS485_DE_DEFAULT, HIGH);
   delayMicroseconds(50);
 
@@ -204,7 +249,15 @@ bool modbusReadHoldingRegisters(uint8_t slaveAddr, uint16_t startReg, uint8_t co
   return true;
 }
 
-// SJ57 + Szélmérő egységes 6-regiszteres blokkolvasása (MAX3485, Slave ID 3, 9600 8N1)
+/**
+ * @brief Performs an atomic 6-register block read on a combined SJ57 weather station.
+ *
+ * Updates wind speed, wind direction, rain, humidity, and temperature states together
+ * from a single Modbus transaction (default Slave ID 3, 9600 8N1).
+ *
+ * @param slaveId Modbus slave ID of the SJ57 unit.
+ * @return true if the block read succeeded.
+ */
 bool pollSj57SensorBlock(uint8_t slaveId) {
   uint16_t regs[SJ57_REG_COUNT] = {0};
   String rawHex, err;
@@ -272,6 +325,9 @@ bool pollSj57SensorBlock(uint8_t slaveId) {
   return true;
 }
 
+/**
+ * @brief Polls standalone Modbus wind speed sensor into `gWindSpeed`.
+ */
 void windSpeedPoll() {
   if(!gWindSpeed.enabled) return;
   gWindSpeed.lastPoll = millis();
@@ -291,6 +347,9 @@ void windSpeedPoll() {
   gWindSpeed.lastError = "";
 }
 
+/**
+ * @brief Polls standalone (or shared-SJ57) Modbus wind direction sensor into `gWindDir`.
+ */
 void windDirPoll() {
   if(!gWindDir.enabled) return;
   gWindDir.lastPoll = millis();
@@ -314,6 +373,9 @@ void windDirPoll() {
   gWindDir.lastError = "";
 }
 
+/**
+ * @brief Polls Modbus temperature/humidity sensor into `gSht`.
+ */
 void shtSensorPoll() {
   if(!gSht.enabled) return;
   gSht.lastPoll = millis();
@@ -336,6 +398,9 @@ void shtSensorPoll() {
   gSht.lastError = "";
 }
 
+/**
+ * @brief Polls rain sensor (via Modbus register or analog ADC fallback) into `gRain`.
+ */
 void rainSensorPoll() {
   if(!gRain.enabled) return;
   gRain.lastPoll = millis();
@@ -365,6 +430,9 @@ void rainSensorPoll() {
   gRain.isRaining = gRain.percentWet > 20; 
 }
 
+/**
+ * @brief Writes a single register on the MPU6050 over I2C1 (`Wire`).
+ */
 bool mpu6050WriteReg(uint8_t reg, uint8_t val) {
   Wire.beginTransmission(MPU6050_ADDR);
   Wire.write(reg);
@@ -372,67 +440,81 @@ bool mpu6050WriteReg(uint8_t reg, uint8_t val) {
   return Wire.endTransmission() == 0;
 }
 
+/**
+ * @brief Initializes I2C1 and configures the MPU6050 with latched motion-interrupt detection.
+ */
 void mpu6050Init() {
   Wire.begin(SENS_I2C1_SDA_DEFAULT, SENS_I2C1_SCL_DEFAULT);
   
-  // MPU6050 ébresztés
+  // Wake MPU6050 from sleep mode.
   mpu6050WriteReg(0x6B, 0x00); 
   
-  // --- Játéküzem / Ébresztés kalibráció (Kopogás-érzékelés) ---
-  // High pass filter (5Hz) az egyenáramú gravitáció szűrésére
+  // Configure hardware motion/knock interrupt calibration:
+  // 5 Hz high-pass filter to remove static gravity DC offset.
   mpu6050WriteReg(0x1C, 0x01); 
-  // Ütés/mozgás küszöbérték (1-255). 20 = közepes érzékenység (~40 mg).
+  // Shock/motion threshold (1-255; 20 = medium sensitivity ~40 mg).
   mpu6050WriteReg(0x1F, 20);
-  // Mozgás időtartama (ms) - rövid impulzus elég a riasztáshoz
+  // Minimum motion duration (ms): short impulse triggers the interrupt.
   mpu6050WriteReg(0x20, 2); 
-  // Gyorsulásmérő bekapcsolási késleltetés + számláló csökkentés (adatlap 8.2 szekció)
+  // Accelerometer power-on delay + counter decrement (datasheet section 8.2).
   mpu6050WriteReg(0x69, 0x15);
-  // INT láb: Active HIGH, push-pull, LATCHED (0x20) -> addig tartja HIGH-on, amíg a 0x3A regisztert ki nem olvassuk,
-  // így az ESP32 deep-sleep EXT1 ébresztés egyetlen rövid rántást sem mulaszt el!
+  // INT pin: active HIGH, push-pull, LATCHED (0x20) until 0x3A is read so ESP32 deep-sleep EXT1 never misses short pulses.
   mpu6050WriteReg(0x37, 0x20);
-  // Motion Interrupt (MOT_EN) bekapcsolása
+  // Enable Motion Interrupt (MOT_EN).
   mpu6050WriteReg(0x38, 0x40);
 }
 
-// Ultra-alacsony fogyasztású (~20 uA, a 3800 uA helyett!) hardveres mozgásőr mélyalvás idejére:
-// lekapcsolja mindhárom giroszkópot és a hőmérőt, és 5 Hz-es Cycle Mode-ban figyeli az elmozdulást.
+/**
+ * @brief Switches MPU6050 into ~20 uA 5 Hz Cycle Mode motion watch for ESP32 deep sleep.
+ *
+ * Disables all three gyroscopes and the temperature sensor, arms latched active-HIGH
+ * motion interrupt, and clears INT_STATUS so the INT pin starts LOW before sleep.
+ */
 void mpu6050EnterLowPowerMotionWatch() {
-  // Először aktív állapotban beállítjuk a mozgásküszöböt és töröljük az esetleg bent ragadt INT latch-et
+  // Configure threshold and clear any latched INT while still in active mode.
   mpu6050WriteReg(0x6B, 0x00);
-  mpu6050WriteReg(0x6C, 0x07); // X/Y/Z giroszkóp azonnal standby-ba
+  mpu6050WriteReg(0x6C, 0x07); // Put X/Y/Z gyroscopes into standby immediately.
   mpu6050WriteReg(0x1C, 0x01); // 5 Hz HPF
   mpu6050WriteReg(0x1F, 20);   // MOT_THR
   mpu6050WriteReg(0x20, 2);    // MOT_DUR
   mpu6050WriteReg(0x69, 0x15); // MOT_DETECT_CTRL
   mpu6050WriteReg(0x37, 0x20); // LATCH_INT_EN = 1 (Active HIGH)
   mpu6050WriteReg(0x38, 0x40); // MOT_EN = 1
-  (void)isKnockDetected();     // 0x3A olvasása -> INT láb garantáltan LOW szintre áll elalvás előtt!
+  (void)isKnockDetected();     // Read 0x3A so the INT pin is guaranteed LOW before sleeping.
 
-  // LP_WAKE_CTRL = 01 (5 Hz mintavétel ~20 uA) + mindhárom giroszkóp kikapcsolva (0x47)
+  // LP_WAKE_CTRL = 01 (5 Hz sampling ~20 uA) + all gyro axes disabled (0x47).
   mpu6050WriteReg(0x6C, 0x47);
-  // CYCLE = 1 (bit 5) + TEMP_DIS = 1 (bit 3) -> ~20 uA fogyasztás!
+  // CYCLE = 1 (bit 5) + TEMP_DIS = 1 (bit 3) for ~20 uA standby power draw.
   mpu6050WriteReg(0x6B, 0x28);
 }
 
-// Játszóüzem: Kopogás detektálása a regiszterből
+/**
+ * @brief Reads and clears MPU6050 INT_STATUS (0x3A), returning true if MOT_INT (bit 6) fired.
+ */
 bool isKnockDetected() {
   Wire.beginTransmission(MPU6050_ADDR);
-  Wire.write(0x3A); // INT_STATUS olvasása (és törlése)
+  Wire.write(0x3A); // Reading INT_STATUS also clears the latched interrupt flag.
   Wire.endTransmission(false);
   Wire.requestFrom((int)MPU6050_ADDR, 1);
   if(Wire.available()) {
     uint8_t intStatus = Wire.read();
-    return (intStatus & 0x40); // Bit 6 (MOT_INT) aktív?
+    return (intStatus & 0x40); // Bit 6 = MOT_INT
   }
   return false;
 }
 
+/**
+ * @brief Reads 3-axis accelerometer, gyroscope, and die temperature from MPU6050 into `gMpu`.
+ *
+ * On monitor role, briefly exits Cycle Mode for 2 ms so fresh 3D gravity and temperature
+ * registers are sampled.
+ */
 void mpu6050Poll() {
   if(!gMpu.enabled) return;
   gMpu.lastPoll = millis();
 
 #if CURRENT_DEVICE_ROLE == ROLE_MONITOR
-  // Ha Cycle Mode-ban aludt a szenzor, 2 ms-ra felébresztjük a friss 3D gravitációs vektor + hőmérséklet olvasásához
+  // If sleeping in Cycle Mode, wake briefly for 2 ms to capture fresh 3D gravity + temperature.
   mpu6050WriteReg(0x6B, 0x00);
   mpu6050WriteReg(0x6C, 0x07);
   delay(2);
@@ -473,6 +555,9 @@ void mpu6050Poll() {
   gMpu.lastError = "";
 }
 
+/**
+ * @brief Initializes secondary I2C bus (`Wire1`) and sends init commands to AHT20, BMP280, and LTR-390.
+ */
 void i2c2Init() {
   Wire1.begin(SENS_I2C2_SDA_DEFAULT, SENS_I2C2_SCL_DEFAULT);
   
@@ -494,6 +579,9 @@ void i2c2Init() {
   Wire1.endTransmission();
 }
 
+/**
+ * @brief Triggers an AHT20 measurement over I2C2 and updates `gAht20` humidity and temperature.
+ */
 void aht20Poll() {
   if(!gAht20.enabled) return;
   gAht20.lastPoll = millis();
@@ -526,11 +614,14 @@ void aht20Poll() {
   gAht20.lastError = "";
 }
 
+/**
+ * @brief Reads BMP280 calibration coefficients, triggers pressure/temp conversion, and compensates values.
+ */
 void bmp280Poll() {
   if(!gBmp280.enabled) return;
   gBmp280.lastPoll = millis();
 
-  // 1. Kalibrációs adatok beolvasása a BMP280-ból (0x88-tól 24 bájt)
+  // 1. Read 24-byte factory trimming calibration parameters from BMP280 (0x88..0x9F).
   Wire1.beginTransmission(BMP280_ADDR);
   Wire1.write(0x88);
   if(Wire1.endTransmission(false) != 0 || Wire1.requestFrom((int)BMP280_ADDR, 24) < 24) {
@@ -553,7 +644,7 @@ void bmp280Poll() {
   int16_t  dig_P8 = Wire1.read() | (Wire1.read() << 8);
   int16_t  dig_P9 = Wire1.read() | (Wire1.read() << 8);
 
-  // 2. Mérés indítása (Normal mode, temp x1, press x1)
+  // 2. Start measurement (Normal mode, temp x1, pressure x1).
   Wire1.beginTransmission(BMP280_ADDR);
   Wire1.write(0xF4); Wire1.write(0x27); 
   if(Wire1.endTransmission() != 0) {
@@ -563,7 +654,7 @@ void bmp280Poll() {
   }
   delay(20);
 
-  // 3. Adatok beolvasása (0xF7-től 6 bájt: nyomás + hőmérséklet)
+  // 3. Read 6 raw ADC bytes from 0xF7 (20-bit pressure + 20-bit temperature).
   Wire1.beginTransmission(BMP280_ADDR);
   Wire1.write(0xF7); 
   if(Wire1.endTransmission(false) != 0 || Wire1.requestFrom((int)BMP280_ADDR, 6) < 6) {
@@ -575,14 +666,14 @@ void bmp280Poll() {
   uint32_t adc_p = ((uint32_t)Wire1.read() << 12) | ((uint32_t)Wire1.read() << 4) | (Wire1.read() >> 4);
   int32_t  adc_t = ((int32_t)Wire1.read() << 12) | ((int32_t)Wire1.read() << 4) | (Wire1.read() >> 4);
 
-  // 4. Bosch hivatalos hőmérséklet kompenzációs képlete
+  // 4. Bosch datasheet fixed-point temperature compensation formula.
   int32_t var1 = ((((adc_t >> 3) - ((int32_t)dig_T1 << 1))) * ((int32_t)dig_T2)) >> 11;
   int32_t var2 = (((((adc_t >> 4) - ((int32_t)dig_T1)) * ((adc_t >> 4) - ((int32_t)dig_T1))) >> 12) * ((int32_t)dig_T3)) >> 14;
   int32_t t_fine = var1 + var2;
   float tempC = (t_fine * 5 + 128) >> 8;
   gBmp280.tempC = tempC / 100.0f;
 
-  // 5. Bosch hivatalos nyomás kompenzációs képlete
+  // 5. Bosch datasheet 64-bit integer pressure compensation formula.
   int64_t p_var1, p_var2, p;
   p_var1 = ((int64_t)t_fine) - 128000;
   p_var2 = p_var1 * p_var1 * (int64_t)dig_P6;
@@ -592,7 +683,7 @@ void bmp280Poll() {
   p_var1 = (((int64_t)1 << 47) + p_var1) * ((int64_t)dig_P1) >> 33;
   
   if (p_var1 == 0) {
-    gBmp280.pressureHpa = 0; // Nullával való osztás elkerülése
+    gBmp280.pressureHpa = 0; // Guard against division by zero.
   } else {
     p = 1048576 - adc_p;
     p = (((p << 31) - p_var2) * 3125) / p_var1;
@@ -607,6 +698,9 @@ void bmp280Poll() {
   gBmp280.lastError = "";
 }
 
+/**
+ * @brief Reads ambient light (ALS -> lux) and UV index sequentially from LTR-390 over I2C2.
+ */
 void ltr390Poll() {
   if(!gLtr.enabled) return;
   gLtr.lastPoll = millis();
@@ -650,7 +744,15 @@ void ltr390Poll() {
   gLtr.lastError = "";
 }
 
-// ─── Akkumulátor hőmérséklet (Szerver IO21 ADC) ──────────────
+// ─── Battery Temperature ADC Sensor (Server IO21) ────────────
+
+/**
+ * @brief Updates linear gain/offset calibration for the battery temperature ADC channel.
+ *
+ * @param gain Scale factor multiplied against raw 12-bit ADC counts.
+ * @param offset Additive temperature offset in degrees Celsius.
+ * @param saveToEeprom When true, persists calibration immediately to EEPROM.
+ */
 void setBatTempCalibration(float gain, float offset, bool saveToEeprom) {
   gBatTemp.gain = gain;
   gBatTemp.offset = offset;
@@ -662,11 +764,21 @@ void setBatTempCalibration(float gain, float offset, bool saveToEeprom) {
   }
 }
 
+/**
+ * @brief Returns the active gain and offset calibration constants for battery temperature.
+ */
 void getBatTempCalibration(float& outGain, float& outOffset) {
   outGain = gBatTemp.gain;
   outOffset = gBatTemp.offset;
 }
 
+/**
+ * @brief Reads and averages 10 ADC samples from `PIN_BAT_TEMP_ADC` into `gBatTemp`.
+ *
+ * Guards against pin conflicts with I2C1 SDA/SCL or non-ADC pins before sampling.
+ *
+ * @return Calibrated temperature in degrees Celsius (or 0.0f on pin error/unsupported role).
+ */
 float readBatteryTemperature() {
 #if defined(PIN_BAT_TEMP_ADC)
   if (PIN_BAT_TEMP_ADC == SENS_I2C1_SDA_DEFAULT ||
@@ -677,7 +789,7 @@ float readBatteryTemperature() {
     gBatTemp.lastError = "PIN_BAT_TEMP_ADC ütközik az I2C lábbal vagy nem ADC láb";
     return 0.0f;
   }
-  // 10 mintás átlagolás az analóg zaj kiszűrésére
+  // Average 10 consecutive samples to suppress analog front-end noise.
   uint32_t sum = 0;
   const int samples = 10;
   for (int i = 0; i < samples; i++) {
@@ -687,7 +799,7 @@ float readBatteryTemperature() {
   gBatTemp.rawAdc = (int)(sum / samples);
   gBatTemp.voltageMv = ((float)gBatTemp.rawAdc / 4095.0f) * 3300.0f;
 
-  // Kalibrált akku hőmérséklet: T (°C) = (nyers_adc * gain) + offset
+  // Apply linear calibration: T (°C) = (raw_adc * gain) + offset.
   gBatTemp.tempC = ((float)gBatTemp.rawAdc * gBatTemp.gain) + gBatTemp.offset;
 
   gBatTemp.lastReadOk = true;
@@ -702,10 +814,16 @@ float readBatteryTemperature() {
 #endif
 }
 
+/**
+ * @brief Wrapper polling battery temperature into `gBatTemp`.
+ */
 void batTempPoll() {
   readBatteryTemperature();
 }
 
+/**
+ * @brief Applies `gSensEnableMask` to hardware buses (RS-485, I2C1, I2C2, ADC) and sensor flags.
+ */
 void sensorsApplyEnabled() {
 #if defined(PIN_BAT_TEMP_ADC)
   if (PIN_BAT_TEMP_ADC != SENS_I2C1_SDA_DEFAULT &&
@@ -733,6 +851,12 @@ void sensorsApplyEnabled() {
   gLtr.enabled     = sensEnabled(SENS_BIT_LTR390);
 }
 
+/**
+ * @brief Executes an on-demand diagnostic read for a named sensor and stores results globally.
+ *
+ * @param which Sensor identifier ("sj57", "windspeed", "winddir", "sht", "rain", "mpu",
+ *              "aht20", "bmp280", "ltr", "bat_temp"/"batt_temp").
+ */
 void sensTestRun(const String& which) {
   gLastSensTestResult = "";
   gLastSensTestOk = false;
@@ -834,8 +958,15 @@ void sensTestRun(const String& which) {
   }
 }
 
+/**
+ * @brief Non-blocking round-robin sensor scheduler invoked from the main loop.
+ *
+ * Refreshes battery temperature every 5 s and polls one enabled bus/sensor per
+ * `SENS_POLL_INTERVAL_MS` tick (coalescing shared-address SJ57 RS-485 sensors into
+ * one atomic block read).
+ */
 void sensorsLoop() {
-  // Akku hőmérséklet periodikus frissítése (ha elérhető és eltelt 5 másodperc)
+  // Periodically refresh battery temperature every 5 seconds if enabled.
   if(gBatTemp.enabled && (millis() - gBatTemp.lastPoll >= 5000)) {
     readBatteryTemperature();
   }
@@ -843,8 +974,7 @@ void sensorsLoop() {
   if(millis() - gLastSensorPoll < SENS_POLL_INTERVAL_MS) return;
   gLastSensorPoll = millis();
 
-  // Ha az RS485 szenzorok közös SJ57 egységen vannak (alapértelmezetten Slave ID 3),
-  // egyetlen atomi 6-regiszteres blokkolvasással kérdezzük le az összeset (2500 ms ciklussal)!
+  // When RS-485 sensors share a unified SJ57 slave ID, read all 6 registers atomically in one transaction.
   const bool anyRs485Enabled = gWindSpeed.enabled || gWindDir.enabled || gSht.enabled || (gRain.enabled && gRain.isModbus);
   const bool unifiedSj57 = anyRs485Enabled &&
       (gWindSpeed.modbusAddr == gWindDir.modbusAddr) &&
@@ -872,6 +1002,9 @@ void sensorsLoop() {
   }
 }
 
+/**
+ * @brief Scans both I2C1 (MPU6050) and I2C2 (environmental sensors) and returns a summary report.
+ */
 String performI2cScan() {
   String out = "";
   
@@ -901,6 +1034,9 @@ String performI2cScan() {
   return out;
 }
 
+/**
+ * @brief Enters a 10-second knock-pattern learning window to record a new `gTargetKnockCount`.
+ */
 void startKnockLearning() {
   gIsLearning = true;
   gLearningStartTime = millis();
@@ -908,22 +1044,28 @@ void startKnockLearning() {
   gSecretKnockUnlocked = false;
 }
 
+/**
+ * @brief Polls MPU6050 motion interrupts every 50 ms to learn or match secret-knock sequences.
+ *
+ * Debounces consecutive impacts by 300 ms and evaluates the knock count after a 7-second
+ * recognition window (or updates `gTargetKnockCount` after a 10-second learning window).
+ */
 void knockLoop() {
   if (!gMpu.enabled && !gIsLearning) return;
 
-  // Csak 50 ms-enként kérdezzük le
+  // Poll hardware motion latch at most once every 50 ms.
   if (millis() - gLastKnockPoll < 50) return;
   gLastKnockPoll = millis();
 
   bool knocked = isKnockDetected(); 
 
   if (gIsLearning) {
-    // === TANULÓ ÜZEMMÓD ===
+    // === LEARNING MODE ===
     if (millis() - gLearningStartTime > 10000) { 
-      // 10 mp lejárt!
+      // 10 s learning window elapsed: save non-zero knock count as new target pattern.
       gIsLearning = false;
       if (gKnockCount > 0) {
-        gTargetKnockCount = gKnockCount; // Megtanulta az új kódot!
+        gTargetKnockCount = gKnockCount;
       }
       gKnockCount = 0; 
     } 
@@ -933,14 +1075,14 @@ void knockLoop() {
     }
   } 
   else {
-    // === NORMÁL ÜZEMMÓD ===
+    // === NORMAL RECOGNITION MODE ===
     if (gKnockCount > 0) {
       if (millis() - gKnockWindowStart > 7000) { 
-        // 7mp ablak vége -> PONTOS egyezést várunk
+        // 7 s window ended: require an exact match against the target knock count.
         if (gKnockCount == gTargetKnockCount) { 
           gSecretKnockUnlocked = true;
         }
-        gKnockCount = 0; // Ablak bezár, számláló nullázódik
+        gKnockCount = 0; // Reset window state.
       } 
       else if (knocked && (millis() - gLastKnockTime > 300)) { 
         gKnockCount++;
@@ -948,7 +1090,7 @@ void knockLoop() {
       }
     } 
     else {
-      // Első ütés várása
+      // Wait for initial knock to start the 7 s recognition window.
       if (knocked) {
         gKnockCount = 1;
         gKnockWindowStart = millis();
@@ -958,10 +1100,16 @@ void knockLoop() {
   }
 }
 
+/**
+ * @brief Returns true if the secret-knock sequence has been matched and not yet cleared.
+ */
 bool isSecretKnockUnlocked() {
   return gSecretKnockUnlocked;
 }
 
+/**
+ * @brief Resets the secret-knock unlock flag after handling.
+ */
 void clearSecretKnock() {
   gSecretKnockUnlocked = false;
 }

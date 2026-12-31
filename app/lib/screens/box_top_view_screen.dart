@@ -1,3 +1,11 @@
+// Top-down box inspection and live NFC SLIX frame sweep screen.
+//
+// In normal mode, renders a traffic-light color-coded top-down frame rack
+// (based on comb age for brood frames and dwell days for varroa traps) plus
+// an ordered list of frames with reordering and quick-edit actions.
+// In live SLIX sweep mode, listens to continuous NFC tag reads (plus manual/HID
+// and test simulation inputs), turning each scanned slot green immediately
+// until the user confirms or cancels.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -8,11 +16,7 @@ import '../services/hive_repository.dart';
 import '../services/nfc_frame_service.dart';
 import 'brood_box_control_screen.dart';
 
-/// Fiók felsőnézet képernyő:
-/// - Normál nézetben a megszokott piros-sárga-zöld színkódolással mutatja a keretek állapotát
-///   (kiemelten fészekkereteknél a lépkora, atkacsapdánál a benntartózkodási napok alapján).
-/// - Élő SLIX végighúzás módban közvetlenül a felsőnézeten, minden sikeres beolvasásnál
-///   az adott keret azonnal ZÖLDRE vált; az olvasás folyamatosan fut az OK / Mégse gombig.
+/// Interactive top-down view for a specific [box] inside a [hive].
 class BoxTopViewScreen extends StatefulWidget {
   final HiveData hive;
   final BoxElement box;
@@ -29,6 +33,7 @@ class BoxTopViewScreen extends StatefulWidget {
   State<BoxTopViewScreen> createState() => _BoxTopViewScreenState();
 }
 
+/// Manages selected frame state, live NFC batch sweep session, and frame ordering/edits.
 class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
   final NfcFrameService _nfcService = NfcFrameService.instance;
   final TextEditingController _hidCtrl = TextEditingController();
@@ -36,7 +41,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
 
   String? _selectedUid;
 
-  // Élő végighúzásos SLIX állapot (közvetlenül a felsőnézeten)
+  // Live sweep SLIX session state (rendered directly on the top-down rack).
   bool _isLiveSweepActive = false;
   bool _nfcAvailable = false;
   bool _replaceExistingOnSave = true;
@@ -50,6 +55,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
   static const Color _yellowColor = Color(0xFFEAB308);
   static const Color _redColor = Color(0xFFEF4444);
 
+  /// Maps a frame's traffic-light status level to its display color.
   Color _trafficLightColor(BeeFrame frame) {
     switch (widget.repository.getFrameTrafficLightLevel(frame)) {
       case 'red':
@@ -66,12 +72,14 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     }
   }
 
+  /// Formats a nullable [DateTime] into `YYYY.MM.DD.` local date notation.
   String _formatDate(DateTime? dt) {
     if (dt == null) return '—';
     final d = dt.toLocal();
     return '${d.year}.${d.month.toString().padLeft(2, '0')}.${d.day.toString().padLeft(2, '0')}.';
   }
 
+  /// Returns the localized Hungarian display label for a resolved box role.
   String _resolvedRoleLabel(String role) {
     switch (role) {
       case 'honey':
@@ -84,12 +92,14 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     }
   }
 
+  /// Resolves the live functional role (`honey`, `demaree`, `brood_box`) of [widget.box].
   String _currentResolvedRole() {
     final HiveData liveHive =
         widget.repository.getHiveById(widget.hive.id) ?? widget.hive;
     return liveHive.resolveBoxRole(widget.box);
   }
 
+  /// Evaluates placement compatibility and warnings for [uid] in the current box.
   FramePlacementCheck _evaluateForCurrentBox(String uid) {
     final BeeFrame? known = widget.repository.getFrameByUid(uid);
     return BeeFrame.evaluatePlacement(
@@ -100,6 +110,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     );
   }
 
+  /// Enters live NFC sweep mode, preloads existing box frame UIDs, and starts the batch NFC session.
   Future<void> _startLiveSweep() async {
     if (_isLiveSweepActive) return;
 
@@ -131,6 +142,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     });
   }
 
+  /// Cancels the active NFC sweep session and clears transient sweep state.
   Future<void> _cancelLiveSweep() async {
     await _tagSub?.cancel();
     _tagSub = null;
@@ -146,6 +158,8 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     });
   }
 
+  /// Records a scanned SLIX [uid] into the sweep buffer, evaluates placement rules,
+  /// and triggers haptic + status feedback.
   void _recordSweepUid(String uid) {
     int slotIdx = _sweepUids.indexOf(uid);
     if (slotIdx < 0) {
@@ -175,6 +189,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     }
   }
 
+  /// Handles incoming native NFC tag read events while live sweep mode is active.
   void _onLiveTagRead(NfcTagReadEvent event) {
     if (!mounted || !_isLiveSweepActive) return;
     setState(() {
@@ -182,6 +197,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     });
   }
 
+  /// Parses whitespace/comma/semicolon-separated UIDs from the HID/manual text field into the sweep.
   void _addManualOrHidToSweep() {
     final String raw = _hidCtrl.text.trim();
     if (raw.isEmpty) return;
@@ -200,6 +216,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     });
   }
 
+  /// Simulates [count] sequential NFC reads for testing when native NFC is unavailable.
   void _simulateSweepReads(int count) {
     setState(() {
       int left = count;
@@ -232,6 +249,8 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     });
   }
 
+  /// Confirms and persists the swept frame order to [HiveRepository], prompting the user
+  /// if any placement or size warnings were detected.
   Future<void> _confirmLiveSweep() async {
     final String resolvedRole = _currentResolvedRole();
     final List<String> finalUids = List<String>.from(_sweepUids);
@@ -397,6 +416,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     );
   }
 
+  /// Moves a saved frame up or down by [delta] positions and persists the updated slot order.
   void _reorderFrame(List<BeeFrame> frames, int index, int delta) {
     final int target = index + delta;
     if (target < 0 || target >= frames.length) return;
@@ -410,6 +430,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     );
   }
 
+  /// Moves a frame UID within the active sweep list by [delta] positions.
   void _reorderSweepUid(int index, int delta) {
     final int target = index + delta;
     if (target < 0 || target >= _sweepUids.length) return;
@@ -419,6 +440,8 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     });
   }
 
+  /// Opens a quick-edit dialog allowing the user to change a frame's function type
+  /// or remove it from the box, with warnings for incompatible honey-super placements.
   Future<void> _showFrameQuickEditDialog(
     BeeFrame frame,
     String resolvedRole,
@@ -616,6 +639,8 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     }
   }
 
+  /// Builds the top-down schematic rack visualization showing all frame slots
+  /// in either live-sweep highlight mode or traffic-light inspection mode.
   Widget _buildTopDownRack(List<BeeFrame> savedFrames, String resolvedRole) {
     final int activeCount = _isLiveSweepActive
         ? _sweepUids.length
@@ -680,7 +705,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
             ],
           ),
           const SizedBox(height: 10),
-          // Fiók felülnézete
+          // Top-down box frame container bounded by wooden hive wall styling.
           Container(
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
             decoration: BoxDecoration(
@@ -817,7 +842,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
                         );
                       }
 
-                      // Normál mód: piros-sárga-zöld színkódolás
+                      // Normal mode: traffic-light color coding per frame slot.
                       final BeeFrame? f = i < savedFrames.length
                           ? savedFrames[i]
                           : null;
@@ -1022,6 +1047,8 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     );
   }
 
+  /// Builds the live sweep status banner, HID/manual input, test simulators,
+  /// replace-existing toggle, and Cancel/OK action bar.
   Widget _buildLiveSweepControls() {
     final int warningCount = _sweepUids
         .map(_evaluateForCurrentBox)
@@ -1229,6 +1256,7 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     );
   }
 
+  /// Cancels any active NFC subscription/session and disposes text controllers.
   @override
   void dispose() {
     _tagSub?.cancel();
@@ -1239,6 +1267,8 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
     super.dispose();
   }
 
+  /// Builds the top-down rack view, action controls, warning banner, and scrollable
+  /// sweep or saved-frame list bound to [widget.repository].
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -1861,12 +1891,14 @@ class _BoxTopViewScreenState extends State<BoxTopViewScreen> {
   }
 }
 
+/// Small colored dot with descriptive text used in the traffic-light legend.
 class _LegendDot extends StatelessWidget {
   final Color color;
   final String label;
 
   const _LegendDot({required this.color, required this.label});
 
+  /// Builds a single legend entry row.
   @override
   Widget build(BuildContext context) {
     return Row(

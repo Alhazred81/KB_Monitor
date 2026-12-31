@@ -1,6 +1,19 @@
+// ============================================================================
+// hive_repository_sync_queue.dart
+//
+// Purpose: Implements the resilient offline write-ahead queue and PostgREST
+// schema-fallback HTTP helpers for Supabase mutations (POST, UPSERT,
+// POST_BATCH, PATCH, DELETE), plus local/remote history log & meter merging
+// and weather history retrieval with synthetic diurnal fallback.
+// ============================================================================
+
 part of 'hive_repository.dart';
 
+/// Write-ahead offline sync queue, schema-fallback HTTP helpers, and history/
+/// weather log synchronization extensions for [HiveRepository].
 extension HiveRepositorySyncQueue on HiveRepository {
+  // Returns a shallow copy of [data] stripped of any columns previously
+  // discovered to be absent from the remote [table] schema.
   Map<String, dynamic> _filterKnownSupportedColumns(
     String table,
     Map<String, dynamic> data,
@@ -16,6 +29,27 @@ extension HiveRepositorySyncQueue on HiveRepository {
     return filtered;
   }
 
+  // Guards against accidental unfiltered table-wide PATCH/DELETE requests by
+  // requiring an explicit PostgREST comparison operator in [queryFilter].
+  bool _isValidPostgrestFilter(String? queryFilter) {
+    if (queryFilter == null) return false;
+    final String trimmed = queryFilter.trim();
+    if (trimmed.isEmpty) return false;
+    return trimmed.contains('=eq.') ||
+        trimmed.contains('=neq.') ||
+        trimmed.contains('=in.') ||
+        trimmed.contains('=ilike.') ||
+        trimmed.contains('=like.') ||
+        trimmed.contains('=gt.') ||
+        trimmed.contains('=gte.') ||
+        trimmed.contains('=lt.') ||
+        trimmed.contains('=lte.') ||
+        trimmed.contains('=is.');
+  }
+
+  // Parses PostgREST / PostgreSQL missing-column errors (PGRST204 / 42703).
+  // ONLY strips a column on confirmed missing-column schema mismatches;
+  // data or constraint errors must never suppress real payload fields.
   String? _detectMissingColumnFromError(
     String body,
     Map<String, dynamic> attemptedData,
@@ -24,40 +58,19 @@ extension HiveRepositorySyncQueue on HiveRepository {
     if (m1 != null && attemptedData.containsKey(m1.group(1))) {
       return m1.group(1);
     }
-    final m2 = RegExp(r'column "([^"]+)"').firstMatch(body);
-    if (m2 != null && attemptedData.containsKey(m2.group(1))) {
-      return m2.group(1);
-    }
-    for (final key in attemptedData.keys) {
-      if (body.contains("'$key'") ||
-          body.contains('"$key"') ||
-          body.contains('.$key ')) {
-        return key;
-      }
-    }
-    if (body.contains('22P02') || body.contains('invalid input syntax')) {
-      for (final entry in attemptedData.entries) {
-        final val = entry.value;
-        if (val != null) {
-          final s = val.toString();
-          if (s.isNotEmpty && body.contains('"$s"')) {
-            return entry.key;
-          }
-        }
-      }
-      for (final entry in attemptedData.entries) {
-        final val = entry.value;
-        if (val is String && val.isNotEmpty && body.contains(val)) {
-          return entry.key;
-        }
-      }
-      if (attemptedData.containsKey('queen_id')) {
-        return 'queen_id';
+    if (body.contains('42703') || body.contains('does not exist')) {
+      final m2 = RegExp(
+        r'column "([^"]+)"(?: of relation "[^"]+")? does not exist',
+      ).firstMatch(body);
+      if (m2 != null && attemptedData.containsKey(m2.group(1))) {
+        return m2.group(1);
       }
     }
     return null;
   }
 
+  // Sends a POST request to [table], automatically learning and stripping
+  // unsupported columns if the remote schema lacks newer client fields.
   Future<http.Response> _postWithSchemaFallback(
     String table,
     Map<String, dynamic> data,
@@ -102,11 +115,20 @@ extension HiveRepositorySyncQueue on HiveRepository {
     return res;
   }
 
+  // Sends a PATCH request to [table] filtered by [queryFilter], stripping any
+  // unsupported columns, retrying on queen_id FK 409 conflicts, and falling
+  // back to UPSERT/POST when PATCH matches zero rows (`[]`).
   Future<http.Response> _patchWithSchemaFallback(
     String table,
     String queryFilter,
     Map<String, dynamic> data,
   ) async {
+    if (!_isValidPostgrestFilter(queryFilter)) {
+      return http.Response(
+        '{"error":"invalid_or_empty_postgrest_filter","table":"$table"}',
+        422,
+      );
+    }
     final payload = _filterKnownSupportedColumns(table, data);
     if (payload.isEmpty) {
       return http.Response(
@@ -123,13 +145,16 @@ extension HiveRepositorySyncQueue on HiveRepository {
         .timeout(const Duration(seconds: 6));
 
     int guards = 0;
-    while (res.statusCode == 400 && payload.isNotEmpty && guards < 45) {
+    while (res.statusCode == 400 && payload.isNotEmpty && guards < 12) {
       final missingCol = _detectMissingColumnFromError(res.body, payload);
       if (missingCol == null) break;
       _unsupportedCols.putIfAbsent(table, () => <String>{}).add(missingCol);
       payload.remove(missingCol);
       if (payload.isEmpty) {
-        return http.Response('[]', 200);
+        return http.Response(
+          '{"error":"no_supported_columns","table":"$table"}',
+          422,
+        );
       }
       res = await _httpClient
           .patch(
@@ -141,6 +166,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
       guards++;
     }
 
+    // Retry without `queen_id` if a foreign-key 409 conflict occurs on monitors.
     if (table == 'monitors' &&
         res.statusCode == 409 &&
         payload.containsKey('queen_id')) {
@@ -168,9 +194,10 @@ extension HiveRepositorySyncQueue on HiveRepository {
           '($queryFilter) — a helyi családfunkció (${data['family_function']}) nem lett a szerverre mentve!',
         );
       }
+      // If PATCH matched zero rows (`[]`), upsert/insert the missing record.
       if (res.body.trim() == '[]') {
       if (table == 'monitors' && queryFilter.startsWith('mac_address=eq.')) {
-        final String mac = Uri.decodeComponent(
+        final String mac = Uri.decodeQueryComponent(
           queryFilter.substring('mac_address=eq.'.length),
         );
         if (mac.isNotEmpty) {
@@ -204,7 +231,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
         }
       } else if (table == 'queens' &&
           queryFilter.startsWith('queen_number=eq.')) {
-        final String qNum = Uri.decodeComponent(
+        final String qNum = Uri.decodeQueryComponent(
           queryFilter.substring('queen_number=eq.'.length),
         );
         if (qNum.isNotEmpty) {
@@ -215,7 +242,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
         }
       } else if ((table == 'syrup_pumps' || table == 'honey_containers') &&
           queryFilter.startsWith('id=eq.')) {
-        final String pId = Uri.decodeComponent(
+        final String pId = Uri.decodeQueryComponent(
           queryFilter.substring('id=eq.'.length),
         );
         if (pId.isNotEmpty) {
@@ -226,7 +253,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
         }
       } else if (table == 'frames' &&
           queryFilter.startsWith('nfc_uid=eq.')) {
-        final String uid = Uri.decodeComponent(
+        final String uid = Uri.decodeQueryComponent(
           queryFilter.substring('nfc_uid=eq.'.length),
         );
         if (uid.isNotEmpty) {
@@ -241,6 +268,10 @@ extension HiveRepositorySyncQueue on HiveRepository {
     return res;
   }
 
+  // Drains queued offline write-ahead operations in order, skipping items
+  // currently in-flight, coalescing retries on 404/409 (up to 3 attempts),
+  // quarantining permanent 400/422 rejections, and pausing on transient network
+  // or 401/403/408/429/5xx errors.
   Future<void> _processOfflineQueue() async {
     if (_offlineQueue.isEmpty ||
         _isProcessingQueue ||
@@ -260,13 +291,23 @@ extension HiveRepositorySyncQueue on HiveRepository {
     try {
       for (int idx = 0; idx < snapshot.length; idx++) {
         final item = snapshot[idx];
+        if (item['inFlight'] == true) {
+          continue;
+        }
         final String? opId = item['opId']?.toString();
         final String method = (item['method'] ?? '').toString();
         final String table = (item['table'] ?? '').toString();
         final String? queryFilter = item['queryFilter']?.toString();
+        final String? onConflict = item['onConflict']?.toString();
         final Map<String, dynamic> data = item['data'] is Map
             ? Map<String, dynamic>.from(item['data'] as Map)
             : <String, dynamic>{};
+        final List<Map<String, dynamic>>? rows = item['rows'] is List
+            ? (item['rows'] as List)
+                  .whereType<Map>()
+                  .map((r) => Map<String, dynamic>.from(r))
+                  .toList()
+            : null;
 
         void markDone() {
           if (opId != null && opId.isNotEmpty) {
@@ -280,12 +321,70 @@ extension HiveRepositorySyncQueue on HiveRepository {
           markDone();
           continue;
         }
+        if ((method == 'PATCH' || method == 'DELETE') &&
+            !_isValidPostgrestFilter(queryFilter)) {
+          _recordFailedSyncOp(
+            method: method,
+            table: table,
+            queryFilter: queryFilter,
+            data: data,
+            statusCode: 422,
+            responseBody: 'Üres vagy hibás PostgREST szűrő blokkolva',
+          );
+          markDone();
+          continue;
+        }
 
         try {
           int statusCode = 200;
           String respBody = '';
           if (method == 'POST') {
             final res = await _postWithSchemaFallback(table, data);
+            statusCode = res.statusCode;
+            respBody = res.body;
+          } else if (method == 'UPSERT') {
+            final payload = _filterKnownSupportedColumns(table, data);
+            final String conflictParam =
+                (onConflict != null && onConflict.isNotEmpty)
+                ? '?on_conflict=${Uri.encodeQueryComponent(onConflict)}'
+                : '';
+            final res = await _httpClient
+                .post(
+                  Uri.parse('$_supabaseUrl/rest/v1/$table$conflictParam'),
+                  headers: {
+                    ..._headers,
+                    'Prefer':
+                        'resolution=merge-duplicates,return=representation',
+                  },
+                  body: jsonEncode(payload),
+                )
+                .timeout(const Duration(seconds: 6));
+            statusCode = res.statusCode;
+            respBody = res.body;
+          } else if (method == 'POST_BATCH') {
+            if (rows == null || rows.isEmpty) {
+              markDone();
+              continue;
+            }
+            final filteredRows = rows
+                .map((r) => _filterKnownSupportedColumns(table, r))
+                .toList();
+            final String conflictParam =
+                (onConflict != null && onConflict.isNotEmpty)
+                ? '?on_conflict=${Uri.encodeQueryComponent(onConflict)}'
+                : '';
+            final res = await _httpClient
+                .post(
+                  Uri.parse('$_supabaseUrl/rest/v1/$table$conflictParam'),
+                  headers: {
+                    ..._headers,
+                    if (onConflict != null && onConflict.isNotEmpty)
+                      'Prefer':
+                          'resolution=merge-duplicates,return=representation',
+                  },
+                  body: jsonEncode(filteredRows),
+                )
+                .timeout(const Duration(seconds: 8));
             statusCode = res.statusCode;
             respBody = res.body;
           } else if (method == 'PATCH') {
@@ -310,10 +409,23 @@ extension HiveRepositorySyncQueue on HiveRepository {
           if (statusCode >= 200 && statusCode < 300) {
             markDone();
             _clearConnectionError();
-          } else if (statusCode == 400 ||
-              statusCode == 404 ||
-              statusCode == 409 ||
-              statusCode == 422) {
+          } else if (statusCode == 404 || statusCode == 409) {
+            final int attempts = ((item['retryCount'] as num?)?.toInt() ?? 0) + 1;
+            item['retryCount'] = attempts;
+            if (attempts >= 3) {
+              _recordFailedSyncOp(
+                method: method,
+                table: table,
+                queryFilter: queryFilter,
+                data: data,
+                statusCode: statusCode,
+                responseBody: respBody,
+              );
+              markDone();
+            } else {
+              break;
+            }
+          } else if (statusCode == 400 || statusCode == 422) {
             debugPrint(
               'Offline queue elem elutasítva végleges szerverválasz miatt ($method $table, HTTP $statusCode): $respBody',
             );
@@ -321,6 +433,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
               method: method,
               table: table,
               queryFilter: queryFilter,
+              data: data,
               statusCode: statusCode,
               responseBody: respBody,
             );
@@ -357,6 +470,8 @@ extension HiveRepositorySyncQueue on HiveRepository {
     _notifyListeners();
   }
 
+  // Appends an optimistic local HistoryLogEntry immediately so UI timelines
+  // reflect user actions prior to remote confirmation.
   HistoryLogEntry _recordLocalHistoryEntry(Map<String, dynamic> data) {
     final DateTime now = DateTime.now();
     Map<String, dynamic>? meta;
@@ -379,6 +494,8 @@ extension HiveRepositorySyncQueue on HiveRepository {
     return entry;
   }
 
+  // Merges remote `history_logs` rows into [historyLogs], reconciling with
+  // optimistic local entries by DB ID or matching event within a 60s window.
   void _mergeRemoteHistoryLogs(List<dynamic> histList) {
     for (final raw in histList) {
       if (raw is! Map) continue;
@@ -421,6 +538,8 @@ extension HiveRepositorySyncQueue on HiveRepository {
     _sortAndTrimHistoryLogs();
   }
 
+  // Merges remote `hive_meters` telemetry rows into [historyLogs] and
+  // optionally captures the latest meter snapshot per MAC address.
   void _mergeRemoteHiveMeters(
     List<dynamic> meterList, {
     Map<String, Map<String, dynamic>>? latestMeterByMacOut,
@@ -449,6 +568,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
     _sortAndTrimHistoryLogs();
   }
 
+  // Keeps history logs newest-first and caps memory retention at 600 entries.
   void _sortAndTrimHistoryLogs() {
     historyLogs.sort((a, b) {
       final cmp = b.createdAt.compareTo(a.createdAt);
@@ -460,6 +580,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
     }
   }
 
+  // Returns a finite positive double from a raw JSON numeric sensor value.
   double? _validPositiveSensor(dynamic raw) {
     if (raw is num) {
       final d = raw.toDouble();
@@ -468,6 +589,9 @@ extension HiveRepositorySyncQueue on HiveRepository {
     return null;
   }
 
+  /// Fetches recent `history_logs` and `hive_meters` from Supabase after
+  /// flushing the offline queue, updates live hive sensor readings if newer
+  /// than the last strengthening event, and persists locally.
   Future<bool> refreshHistoryFromSupabase({int limit = 300}) async {
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) return false;
     try {
@@ -560,17 +684,24 @@ extension HiveRepositorySyncQueue on HiveRepository {
     return false;
   }
 
+  /// Fetches weather station logs for the past [days] from Supabase
+  /// `weather_logs`, updates [weatherLogs], and persists locally.
   Future<bool> refreshWeatherHistoryFromSupabase({int days = 32}) async {
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) return false;
     try {
-      final sinceIso = DateTime.now()
-          .toUtc()
-          .subtract(Duration(days: days))
-          .toIso8601String();
+      final sinceIso = Uri.encodeQueryComponent(
+        DateTime.now()
+            .toUtc()
+            .subtract(Duration(days: days))
+            .toIso8601String(),
+      );
+      final stationFilter = _weatherStation.id.trim().isNotEmpty
+          ? '&station_id=eq.${Uri.encodeQueryComponent(_weatherStation.id.trim())}'
+          : '';
       final res = await _httpClient
           .get(
             Uri.parse(
-              '$_supabaseUrl/rest/v1/weather_logs?select=*&created_at=gte.$sinceIso&order=created_at.asc&limit=1000',
+              '$_supabaseUrl/rest/v1/weather_logs?select=*&created_at=gte.$sinceIso$stationFilter&order=created_at.asc&limit=1000',
             ),
             headers: _headers,
           )
@@ -600,6 +731,9 @@ extension HiveRepositorySyncQueue on HiveRepository {
     return false;
   }
 
+  /// Returns logged weather points within the past [days] when available, or
+  /// generates a deterministic synthetic hourly diurnal series anchored to the
+  /// current live weather station readings.
   List<WeatherLogPoint> getEffectiveWeatherHistory({int days = 32}) {
     if (weatherLogs.isNotEmpty) {
       final cutoff = DateTime.now().subtract(Duration(days: days));
@@ -701,40 +835,80 @@ extension HiveRepositorySyncQueue on HiveRepository {
     return generated;
   }
 
+  // Toggles the transient `inFlight` marker on a queued operation by [opId].
+  void _setQueueItemInFlight(String opId, bool inFlight) {
+    for (final q in _offlineQueue) {
+      if (q['opId'] == opId) {
+        if (inFlight) {
+          q['inFlight'] = true;
+        } else {
+          q.remove('inFlight');
+        }
+        break;
+      }
+    }
+  }
+
+  // Appends a write-ahead operation to [_offlineQueue] and persists it.
+  // Coalesces consecutive non-in-flight PATCH operations targeting the same
+  // table and filter unless separated by a DELETE/POST/UPSERT barrier.
   Future<String> _enqueueWriteAheadOp({
     required String method,
     required String table,
     String? queryFilter,
+    String? onConflict,
     required Map<String, dynamic> data,
+    List<Map<String, dynamic>>? rows,
+    bool markInFlight = false,
   }) async {
     final int seq = (_writeAheadSeqCounter ?? 0) + 1;
     _writeAheadSeqCounter = seq;
     final String opId = 'OP_${DateTime.now().microsecondsSinceEpoch}_$seq';
 
-    if (method == 'PATCH' && queryFilter != null && queryFilter.isNotEmpty) {
-      final int existingIdx = _offlineQueue.indexWhere(
+    if (method == 'PATCH' &&
+        !markInFlight &&
+        queryFilter != null &&
+        queryFilter.isNotEmpty) {
+      final int existingIdx = _offlineQueue.lastIndexWhere(
         (q) =>
+            q['inFlight'] != true &&
             q['method'] == 'PATCH' &&
             q['table'] == table &&
             q['queryFilter'] == queryFilter,
       );
       if (existingIdx >= 0) {
-        final mergedData = <String, dynamic>{
-          if (_offlineQueue[existingIdx]['data'] is Map)
-            ...Map<String, dynamic>.from(
-              _offlineQueue[existingIdx]['data'] as Map,
-            ),
-          ...data,
-        };
-        _offlineQueue[existingIdx] = {
-          'opId': opId,
-          'method': method,
-          'table': table,
-          'queryFilter': queryFilter,
-          'data': mergedData,
-        };
-        await _saveOfflineQueue();
-        return opId;
+        // Only coalesce in place if no DELETE/POST/UPSERT follows on the same table.
+        bool hasInterveningBarrier = false;
+        for (int i = existingIdx + 1; i < _offlineQueue.length; i++) {
+          final nextOp = _offlineQueue[i];
+          if (nextOp['table'] == table &&
+              (nextOp['method'] == 'DELETE' ||
+                  nextOp['method'] == 'POST' ||
+                  nextOp['method'] == 'UPSERT')) {
+            hasInterveningBarrier = true;
+            break;
+          }
+        }
+        if (!hasInterveningBarrier) {
+          final existingOpId =
+              _offlineQueue[existingIdx]['opId']?.toString() ?? opId;
+          final mergedData = <String, dynamic>{
+            if (_offlineQueue[existingIdx]['data'] is Map)
+              ...Map<String, dynamic>.from(
+                _offlineQueue[existingIdx]['data'] as Map,
+              ),
+            ...data,
+          };
+          _offlineQueue[existingIdx] = {
+            'opId': existingOpId,
+            'method': method,
+            'table': table,
+            'queryFilter': queryFilter,
+            'data': mergedData,
+          };
+          await _saveOfflineQueue();
+          return existingOpId;
+        }
       }
     }
 
@@ -743,12 +917,17 @@ extension HiveRepositorySyncQueue on HiveRepository {
       'method': method,
       'table': table,
       'queryFilter': ?queryFilter,
+      'onConflict': ?onConflict,
       'data': Map<String, dynamic>.from(data),
+      if (rows != null)
+        'rows': rows.map((r) => Map<String, dynamic>.from(r)).toList(),
+      if (markInFlight) 'inFlight': true,
     });
     await _saveOfflineQueue();
     return opId;
   }
 
+  // Removes a completed or permanently rejected operation from [_offlineQueue].
   Future<void> _dequeueWriteAheadOp(String opId) async {
     final int before = _offlineQueue.length;
     _offlineQueue.removeWhere((q) => q['opId'] == opId);
@@ -758,6 +937,187 @@ extension HiveRepositorySyncQueue on HiveRepository {
     }
   }
 
+  // Performs an UPSERT (merge-duplicates) against [table] using [onConflict],
+  // backed by the write-ahead queue for offline resilience.
+  Future<Map<String, dynamic>?> _upsertToSupabase(
+    String table,
+    String onConflict,
+    Map<String, dynamic> data,
+  ) async {
+    final bool canSendDirectly =
+        _isOnline && _supabaseUrl.isNotEmpty && _supabaseAnonKey.isNotEmpty;
+    final String opId = await _enqueueWriteAheadOp(
+      method: 'UPSERT',
+      table: table,
+      onConflict: onConflict,
+      data: data,
+      markInFlight: canSendDirectly,
+    );
+
+    if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
+      _setMissingConfigError();
+      _notifyListeners();
+      return null;
+    }
+    if (!canSendDirectly) {
+      _notifyListeners();
+      return null;
+    }
+
+    try {
+      final payload = _filterKnownSupportedColumns(table, data);
+      final res = await _httpClient
+          .post(
+            Uri.parse(
+              '$_supabaseUrl/rest/v1/$table?on_conflict=${Uri.encodeQueryComponent(onConflict)}',
+            ),
+            headers: {
+              ..._headers,
+              'Prefer': 'resolution=merge-duplicates,return=representation',
+            },
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        _setQueueItemInFlight(opId, false);
+        if (res.statusCode == 401 ||
+            res.statusCode == 403 ||
+            res.statusCode == 408 ||
+            res.statusCode == 429 ||
+            res.statusCode >= 500) {
+          _recordHttpConnectionError(res.statusCode, res.body);
+          _notifyListeners();
+          return null;
+        }
+        _recordFailedSyncOp(
+          method: 'UPSERT',
+          table: table,
+          data: data,
+          statusCode: res.statusCode,
+          responseBody: res.body,
+        );
+        await _dequeueWriteAheadOp(opId);
+        _notifyListeners();
+        return null;
+      }
+      await _dequeueWriteAheadOp(opId);
+      _clearConnectionError();
+      if (res.body.isNotEmpty) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+          return Map<String, dynamic>.from(decoded.first as Map);
+        } else if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      }
+      return null;
+    } catch (e) {
+      _setQueueItemInFlight(opId, false);
+      _recordExceptionConnectionError(e);
+      _notifyListeners();
+      return null;
+    }
+  }
+
+  /// Inserts a batch of [rows] into [table] (optionally upserting on
+  /// [onConflict]), recording local optimistic history entries when targeting
+  /// `history_logs` and enqueueing via the write-ahead offline queue.
+  Future<List<Map<String, dynamic>>?> postBatchToSupabase(
+    String table,
+    List<Map<String, dynamic>> rows, {
+    String? onConflict,
+  }) async {
+    if (rows.isEmpty) return const <Map<String, dynamic>>[];
+    if (table == 'history_logs') {
+      for (final r in rows) {
+        _recordLocalHistoryEntry(r);
+      }
+    }
+
+    final bool canSendDirectly =
+        _isOnline && _supabaseUrl.isNotEmpty && _supabaseAnonKey.isNotEmpty;
+    final String opId = await _enqueueWriteAheadOp(
+      method: 'POST_BATCH',
+      table: table,
+      onConflict: onConflict,
+      data: const <String, dynamic>{},
+      rows: rows,
+      markInFlight: canSendDirectly,
+    );
+
+    if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
+      _setMissingConfigError();
+      _notifyListeners();
+      return null;
+    }
+    if (!canSendDirectly) {
+      _notifyListeners();
+      return null;
+    }
+
+    try {
+      final filteredRows = rows
+          .map((r) => _filterKnownSupportedColumns(table, r))
+          .toList();
+      final String conflictParam =
+          (onConflict != null && onConflict.isNotEmpty)
+          ? '?on_conflict=${Uri.encodeQueryComponent(onConflict)}'
+          : '';
+      final res = await _httpClient
+          .post(
+            Uri.parse('$_supabaseUrl/rest/v1/$table$conflictParam'),
+            headers: {
+              ..._headers,
+              'Prefer': (onConflict != null && onConflict.isNotEmpty)
+                  ? 'resolution=merge-duplicates,return=representation'
+                  : 'return=representation',
+            },
+            body: jsonEncode(filteredRows),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        _setQueueItemInFlight(opId, false);
+        if (res.statusCode == 401 ||
+            res.statusCode == 403 ||
+            res.statusCode == 408 ||
+            res.statusCode == 429 ||
+            res.statusCode >= 500) {
+          _recordHttpConnectionError(res.statusCode, res.body);
+          _notifyListeners();
+          return null;
+        }
+        _recordFailedSyncOp(
+          method: 'POST_BATCH',
+          table: table,
+          statusCode: res.statusCode,
+          responseBody: res.body,
+        );
+        await _dequeueWriteAheadOp(opId);
+        _notifyListeners();
+        return null;
+      }
+      await _dequeueWriteAheadOp(opId);
+      _clearConnectionError();
+      if (res.body.isNotEmpty) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+      return const <Map<String, dynamic>>[];
+    } catch (e) {
+      _setQueueItemInFlight(opId, false);
+      _recordExceptionConnectionError(e);
+      _notifyListeners();
+      return null;
+    }
+  }
+
+  // Inserts a single row into [table] via the write-ahead queue and schema
+  // fallback, reconciling optimistic local history entries with returned IDs.
   Future<Map<String, dynamic>?> _postToSupabase(
     String table,
     Map<String, dynamic> data,
@@ -767,10 +1127,13 @@ extension HiveRepositorySyncQueue on HiveRepository {
       localHistoryEntry = _recordLocalHistoryEntry(data);
     }
 
+    final bool canSendDirectly =
+        _isOnline && _supabaseUrl.isNotEmpty && _supabaseAnonKey.isNotEmpty;
     final String opId = await _enqueueWriteAheadOp(
       method: 'POST',
       table: table,
       data: data,
+      markInFlight: canSendDirectly,
     );
 
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
@@ -779,7 +1142,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
       return null;
     }
 
-    if (!_isOnline) {
+    if (!canSendDirectly) {
       _notifyListeners();
       return null;
     }
@@ -787,6 +1150,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
     try {
       final res = await _postWithSchemaFallback(table, data);
       if (res.statusCode < 200 || res.statusCode >= 300) {
+        _setQueueItemInFlight(opId, false);
         debugPrint(
           'Supabase POST elutasítva ($table, ${res.statusCode}): ${res.body}',
         );
@@ -802,6 +1166,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
         _recordFailedSyncOp(
           method: 'POST',
           table: table,
+          data: data,
           statusCode: res.statusCode,
           responseBody: res.body,
         );
@@ -838,6 +1203,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
       }
       return insertedRow;
     } catch (e) {
+      _setQueueItemInFlight(opId, false);
       _recordExceptionConnectionError(e);
       debugPrint('Supabase offline rögzítés ($table): $e');
       _notifyListeners();
@@ -845,16 +1211,25 @@ extension HiveRepositorySyncQueue on HiveRepository {
     }
   }
 
+  // Updates rows in [table] matching [queryFilter] via the write-ahead queue
+  // and schema fallback.
   Future<void> _patchToSupabase(
     String table,
     String queryFilter,
     Map<String, dynamic> data,
   ) async {
+    if (!_isValidPostgrestFilter(queryFilter)) {
+      debugPrint('Érvénytelen PATCH queryFilter blokkolva ($table): $queryFilter');
+      return;
+    }
+    final bool canSendDirectly =
+        _isOnline && _supabaseUrl.isNotEmpty && _supabaseAnonKey.isNotEmpty;
     final String opId = await _enqueueWriteAheadOp(
       method: 'PATCH',
       table: table,
       queryFilter: queryFilter,
       data: data,
+      markInFlight: canSendDirectly,
     );
 
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
@@ -863,7 +1238,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
       return;
     }
 
-    if (!_isOnline) {
+    if (!canSendDirectly) {
       _notifyListeners();
       return;
     }
@@ -871,6 +1246,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
     try {
       final res = await _patchWithSchemaFallback(table, queryFilter, data);
       if (res.statusCode < 200 || res.statusCode >= 300) {
+        _setQueueItemInFlight(opId, false);
         debugPrint(
           'Supabase PATCH elutasítva ($table, ${res.statusCode}): ${res.body}',
         );
@@ -887,6 +1263,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
           method: 'PATCH',
           table: table,
           queryFilter: queryFilter,
+          data: data,
           statusCode: res.statusCode,
           responseBody: res.body,
         );
@@ -897,12 +1274,15 @@ extension HiveRepositorySyncQueue on HiveRepository {
       await _dequeueWriteAheadOp(opId);
       _clearConnectionError();
     } catch (e) {
+      _setQueueItemInFlight(opId, false);
       _recordExceptionConnectionError(e);
       debugPrint('Supabase offline frissítés ($table): $e');
       _notifyListeners();
     }
   }
 
+  // Infers a hive's most recent status color from its descending history log
+  // events when the `monitors` row lacks an explicit status value.
   String? _resolveStatusFromHistoryLogs(
     List<Map<String, dynamic>>? logsForMac,
   ) {
@@ -941,12 +1321,20 @@ extension HiveRepositorySyncQueue on HiveRepository {
     return null;
   }
 
+  // Deletes rows in [table] matching [queryFilter] via the write-ahead queue.
   Future<void> _deleteFromSupabase(String table, String queryFilter) async {
+    if (!_isValidPostgrestFilter(queryFilter)) {
+      debugPrint('Érvénytelen DELETE queryFilter blokkolva ($table): $queryFilter');
+      return;
+    }
+    final bool canSendDirectly =
+        _isOnline && _supabaseUrl.isNotEmpty && _supabaseAnonKey.isNotEmpty;
     final String opId = await _enqueueWriteAheadOp(
       method: 'DELETE',
       table: table,
       queryFilter: queryFilter,
       data: const {},
+      markInFlight: canSendDirectly,
     );
 
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
@@ -955,7 +1343,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
       return;
     }
 
-    if (!_isOnline) {
+    if (!canSendDirectly) {
       _notifyListeners();
       return;
     }
@@ -969,6 +1357,7 @@ extension HiveRepositorySyncQueue on HiveRepository {
           .timeout(const Duration(seconds: 4));
 
       if (res.statusCode < 200 || res.statusCode >= 300) {
+        _setQueueItemInFlight(opId, false);
         if (res.statusCode == 401 ||
             res.statusCode == 403 ||
             res.statusCode == 408 ||
@@ -992,12 +1381,15 @@ extension HiveRepositorySyncQueue on HiveRepository {
       await _dequeueWriteAheadOp(opId);
       _clearConnectionError();
     } catch (e) {
+      _setQueueItemInFlight(opId, false);
       _recordExceptionConnectionError(e);
       debugPrint('Supabase offline törlés ($table): $e');
       _notifyListeners();
     }
   }
 
+  // Inspects a fetched sample row from [table] and marks any candidate payload
+  // columns missing from the row as unsupported to avoid unnecessary 400s.
   void _learnUnsupportedColumnsFromSampleRow(
     String table,
     Map<String, dynamic> sampleRow,

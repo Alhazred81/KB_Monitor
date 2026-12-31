@@ -1,6 +1,66 @@
+// ============================================================================
+// hive_repository_sync.dart
+//
+// Purpose: Implements full bidirectional synchronization with Supabase across
+// monitors, bodies, queens, treatments, frames, syrup pumps, catalogs, honey
+// inventory, history logs, and hive meters, as well as tower standardization,
+// apiary presence heartbeats, gateway token registration, and BLE data-mule
+// telemetry ingestion.
+// ============================================================================
+
 part of 'hive_repository.dart';
 
+/// Full Supabase synchronization, tower standardization, apiary presence, and
+/// BLE data-mule ingestion extensions for [HiveRepository].
 extension HiveRepositorySync on HiveRepository {
+  // Paginated PostgREST query so Supabase's default 1000-row limit never
+  // silently truncates data across 160–200 hives (1500+ boxes, 6000+ frames).
+  Future<http.Response?> _fetchPaginatedFromSupabase(
+    String pathWithQuery, {
+    int pageSize = 1000,
+    int maxPages = 25,
+    Duration timeout = const Duration(seconds: 7),
+  }) async {
+    try {
+      final List<dynamic> combined = <dynamic>[];
+      int lastStatus = 200;
+      for (int page = 0; page < maxPages; page++) {
+        final int offset = page * pageSize;
+        final String sep = pathWithQuery.contains('?') ? '&' : '?';
+        final Uri uri = Uri.parse(
+          '$_supabaseUrl/rest/v1/$pathWithQuery${sep}limit=$pageSize&offset=$offset',
+        );
+        final res = await _httpClient
+            .get(uri, headers: _headers)
+            .timeout(timeout);
+        lastStatus = res.statusCode;
+        if (res.statusCode != 200) {
+          return page == 0 ? res : http.Response(jsonEncode(combined), 200);
+        }
+        final dynamic decoded = jsonDecode(res.body);
+        if (decoded is! List) {
+          return res;
+        }
+        combined.addAll(decoded);
+        if (decoded.length < pageSize) {
+          break;
+        }
+      }
+      return http.Response(
+        jsonEncode(combined),
+        lastStatus,
+        headers: const {'content-type': 'application/json; charset=utf-8'},
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Performs a full synchronization cycle with Supabase: awaits startup load,
+  /// drains the offline write-ahead queue, syncs workflows and notifications,
+  /// fetches remote tables in bounded concurrency waves, reconciles local vs.
+  /// remote timestamps/dirty flags, pushes pending dirty hives, and saves
+  /// a local snapshot.
   Future<void> syncWithSupabase() async {
     if (_startupLoadFuture != null) {
       await _startupLoadFuture;
@@ -22,104 +82,84 @@ extension HiveRepositorySync on HiveRepository {
       unawaited(NtfyService.instance.fetchAllFromSupabase());
       await _syncWorkflowsFromSupabase();
 
-      final Future<http.Response?> allBodiesFuture = _httpClient
-          .get(
-            Uri.parse(
-              '$_supabaseUrl/rest/v1/bodies?select=*&order=position_index.asc',
-            ),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 6))
-          .then<http.Response?>((r) => r, onError: (_) => null);
+      // Fetch tables in bounded waves (max 5-6 concurrent requests per wave)
+      // so requests do not time out waiting behind the maxConnectionsPerHost=6 pool.
+      final monitorsRes = await _fetchPaginatedFromSupabase(
+        'monitors?select=*&order=mac_address.asc',
+      );
+      if (monitorsRes == null) {
+        throw TimeoutException('Supabase monitors lekérdezés időtúllépés');
+      }
 
-      final Future<http.Response?> queensFuture = _httpClient
-          .get(
-            Uri.parse('$_supabaseUrl/rest/v1/queens?select=*'),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 5))
-          .then<http.Response?>((r) => r, onError: (_) => null);
+      final wave1 = await Future.wait<http.Response?>([
+        _fetchPaginatedFromSupabase(
+          'bodies?select=*&order=monitor_mac.asc,position_index.asc',
+        ),
+        _fetchPaginatedFromSupabase('queens?select=*&order=queen_number.asc'),
+        _fetchPaginatedFromSupabase(
+          'treatments?select=*&is_completed=eq.false&order=id.asc',
+        ),
+        _fetchPaginatedFromSupabase(
+          'frames?select=*&status=neq.selejtezve&order=code.asc',
+        ),
+      ]);
+      final Future<http.Response?> allBodiesFuture = Future.value(wave1[0]);
+      final Future<http.Response?> queensFuture = Future.value(wave1[1]);
+      final Future<http.Response?> openTreatmentsFuture = Future.value(
+        wave1[2],
+      );
+      final Future<http.Response?> framesFuture = Future.value(wave1[3]);
 
-      final Future<http.Response?> openTreatmentsFuture = _httpClient
-          .get(
-            Uri.parse(
-              '$_supabaseUrl/rest/v1/treatments?select=*&is_completed=eq.false',
-            ),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 5))
-          .then<http.Response?>((r) => r, onError: (_) => null);
-
-      final Future<http.Response?> pumpsFuture = _httpClient
-          .get(
-            Uri.parse('$_supabaseUrl/rest/v1/syrup_pumps?select=*'),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 5))
-          .then<http.Response?>((r) => r, onError: (_) => null);
-
-      final Future<http.Response?> catalogsFuture = _httpClient
-          .get(
-            Uri.parse('$_supabaseUrl/rest/v1/catalogs?select=*'),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 5))
-          .then<http.Response?>((r) => r, onError: (_) => null);
-
-      final Future<http.Response?> containersFuture = _httpClient
-          .get(
-            Uri.parse('$_supabaseUrl/rest/v1/honey_containers?select=*'),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 5))
-          .then<http.Response?>((r) => r, onError: (_) => null);
-
-      final Future<http.Response?> honeyTypesFuture = _httpClient
-          .get(
-            Uri.parse(
-              '$_supabaseUrl/rest/v1/honey_types?select=*&is_active=eq.true&order=sort_order.asc,name.asc',
-            ),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 5))
-          .then<http.Response?>((r) => r, onError: (_) => null);
-
-      final Future<http.Response?> framesFuture = _httpClient
-          .get(
-            Uri.parse('$_supabaseUrl/rest/v1/frames?select=*&order=code.asc'),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 5))
-          .then<http.Response?>((r) => r, onError: (_) => null);
-
-      final Future<http.Response?> recentHistoryFuture = _httpClient
-          .get(
-            Uri.parse(
-              '$_supabaseUrl/rest/v1/history_logs?select=*&order=id.desc&limit=250',
-            ),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 5))
-          .then<http.Response?>((r) => r, onError: (_) => null);
-
-      final Future<http.Response?> recentMetersFuture = _httpClient
-          .get(
-            Uri.parse(
-              '$_supabaseUrl/rest/v1/hive_meters?select=*&order=id.desc&limit=200',
-            ),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 5))
-          .then<http.Response?>((r) => r, onError: (_) => null);
-
-      final monitorsRes = await _httpClient
-          .get(
-            Uri.parse(
-              '$_supabaseUrl/rest/v1/monitors?select=*&order=mac_address.asc',
-            ),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 6));
+      final wave2 = await Future.wait<http.Response?>([
+        _httpClient
+            .get(
+              Uri.parse('$_supabaseUrl/rest/v1/syrup_pumps?select=*'),
+              headers: _headers,
+            )
+            .timeout(const Duration(seconds: 6))
+            .then<http.Response?>((r) => r, onError: (_) => null),
+        _httpClient
+            .get(
+              Uri.parse('$_supabaseUrl/rest/v1/catalogs?select=*'),
+              headers: _headers,
+            )
+            .timeout(const Duration(seconds: 6))
+            .then<http.Response?>((r) => r, onError: (_) => null),
+        _fetchPaginatedFromSupabase('honey_containers?select=*&order=id.asc'),
+        _httpClient
+            .get(
+              Uri.parse(
+                '$_supabaseUrl/rest/v1/honey_types?select=*&is_active=eq.true&order=sort_order.asc,name.asc',
+              ),
+              headers: _headers,
+            )
+            .timeout(const Duration(seconds: 6))
+            .then<http.Response?>((r) => r, onError: (_) => null),
+        _httpClient
+            .get(
+              Uri.parse(
+                '$_supabaseUrl/rest/v1/history_logs?select=id,monitor_mac,event_type,description,created_at&order=id.desc&limit=250',
+              ),
+              headers: _headers,
+            )
+            .timeout(const Duration(seconds: 6))
+            .then<http.Response?>((r) => r, onError: (_) => null),
+        _httpClient
+            .get(
+              Uri.parse(
+                '$_supabaseUrl/rest/v1/hive_meters?select=*&order=id.desc&limit=600',
+              ),
+              headers: _headers,
+            )
+            .timeout(const Duration(seconds: 6))
+            .then<http.Response?>((r) => r, onError: (_) => null),
+      ]);
+      final Future<http.Response?> pumpsFuture = Future.value(wave2[0]);
+      final Future<http.Response?> catalogsFuture = Future.value(wave2[1]);
+      final Future<http.Response?> containersFuture = Future.value(wave2[2]);
+      final Future<http.Response?> honeyTypesFuture = Future.value(wave2[3]);
+      final Future<http.Response?> recentHistoryFuture = Future.value(wave2[4]);
+      final Future<http.Response?> recentMetersFuture = Future.value(wave2[5]);
 
       if (monitorsRes.statusCode == 200) {
         _clearConnectionError();
@@ -135,6 +175,7 @@ extension HiveRepositorySync on HiveRepository {
           for (var h in _hives) h.id: h,
         };
 
+        // Merge remote queens into local _queens cache.
         final Map<String, QueenData> queensById = {
           for (final q in _queens) q.id: q,
         };
@@ -161,6 +202,8 @@ extension HiveRepositorySync on HiveRepository {
           debugPrint('Kötegelt queens lekérés hiba: $e');
         }
 
+        // Merge incomplete remote treatments into _scheduledTasks; push back any
+        // matching tasks already completed locally.
         try {
           final http.Response? trRes = await openTreatmentsFuture;
           if (trRes != null && trRes.statusCode == 200) {
@@ -215,6 +258,7 @@ extension HiveRepositorySync on HiveRepository {
           debugPrint('Kötegelt treatments lekérés hiba: $e');
         }
 
+        // Update central syrup pump, weather station, and waterer telemetry.
         try {
           final http.Response? pumpsRes = await pumpsFuture;
           if (pumpsRes != null && pumpsRes.statusCode == 200) {
@@ -273,6 +317,7 @@ extension HiveRepositorySync on HiveRepository {
           debugPrint('Kötegelt syrup_pumps lekérés hiba: $e');
         }
 
+        // Merge custom catalogs, honey containers, active honey types, and SLIX frames.
         try {
           final http.Response? catRes = await catalogsFuture;
           if (catRes != null && catRes.statusCode == 200) {
@@ -367,6 +412,7 @@ extension HiveRepositorySync on HiveRepository {
           debugPrint('Kötegelt frames lekérés hiba: $e');
         }
 
+        // Group fetched bodies by monitor MAC address and learn unsupported columns.
         final Map<String, List<dynamic>> bodiesByMac = {};
         try {
           final http.Response? allBodiesRes = await allBodiesFuture;
@@ -397,6 +443,8 @@ extension HiveRepositorySync on HiveRepository {
           debugPrint('Kötegelt bodies lekérés hiba: $e');
         }
 
+        // Fetch recent history logs (falling back to created_at ordering on 400)
+        // and index them by monitor MAC.
         final Map<String, List<Map<String, dynamic>>> historyByMac = {};
         try {
           http.Response? histRes = await recentHistoryFuture;
@@ -428,6 +476,7 @@ extension HiveRepositorySync on HiveRepository {
           debugPrint('Kötegelt history_logs lekérés hiba: $e');
         }
 
+        // Fetch latest hive_meters telemetry and extract per-MAC newest rows.
         final Map<String, Map<String, dynamic>> latestMeterByMac = {};
         try {
           http.Response? metersRes = await recentMetersFuture;
@@ -453,6 +502,7 @@ extension HiveRepositorySync on HiveRepository {
           debugPrint('Kötegelt hive_meters lekérés hiba: $e');
         }
 
+        // Reconcile each remote monitor row with local dirty/timestamp precedence.
         final List<HiveData> syncedHives = [];
 
         int index = 0;
@@ -468,18 +518,32 @@ extension HiveRepositorySync on HiveRepository {
           final DateTime? localStateAt = _userStateAt[mac];
           final DateTime? localTowerAt = _userTowerAt[mac];
 
+          final String encMacQuery = Uri.encodeQueryComponent(mac);
+          final String encMacComp = Uri.encodeComponent(mac);
+          bool filterTargetsMac(String? qf, String col) {
+            if (qf == null || qf.isEmpty) return false;
+            return qf == '$col=eq.$encMacQuery' ||
+                qf == '$col=eq.$encMacComp' ||
+                qf == '$col=eq.$mac' ||
+                qf.startsWith('$col=eq.$encMacQuery&') ||
+                qf.startsWith('$col=eq.$encMacComp&') ||
+                qf.startsWith('$col=eq.$mac&');
+          }
+
           final bool hasPendingOfflineMonitorOp = _offlineQueue.any(
             (q) =>
                 q['table'] == 'monitors' &&
-                q['queryFilter']?.toString().contains(mac) == true,
+                filterTargetsMac(q['queryFilter']?.toString(), 'mac_address'),
           );
           final bool hasPendingOfflineTowerOp = _offlineQueue.any(
             (q) =>
                 q['table'] == 'bodies' &&
-                (q['queryFilter']?.toString().contains(mac) == true ||
+                (filterTargetsMac(q['queryFilter']?.toString(), 'monitor_mac') ||
                     (q['data'] is Map && q['data']['monitor_mac'] == mac)),
           );
 
+          // Resolve whether local hive state or box tower takes precedence over
+          // remote DB values based on dirty flags, pending queue ops, and timestamps.
           final bool isStateDirty = _stateDirtyHives.contains(mac);
           final bool isTowerDirty = _towerDirtyHives.contains(mac);
           final bool dbHasStateCols =
@@ -574,12 +638,14 @@ extension HiveRepositorySync on HiveRepository {
                 name: 'Fészekfiók',
                 code: '${mac}_BROOD',
                 type: 'brood_box',
-                size: 'hunor',
+                size: 'dadant',
                 status: 'green',
               ),
             ];
           }
 
+          // Normalize remote body_function strings/codes into canonical BoxElement
+          // types and Hungarian display names.
           final List<dynamic>? bodiesData = bodiesByMac[mac];
           if (!preferLocalTower && bodiesData != null && bodiesData.isNotEmpty) {
             loadedBoxes.clear();
@@ -839,6 +905,8 @@ extension HiveRepositorySync on HiveRepository {
             );
           }
 
+          // Ensure every hive tower has a bottom board and roof, deduplicate queen
+          // excluders, and sort boxes bottom-to-top.
           if (!loadedBoxes.any((b) => isBottomBox(b))) {
             loadedBoxes.insert(
               0,
@@ -877,6 +945,8 @@ extension HiveRepositorySync on HiveRepository {
           }
           sortHiveBoxes(loadedBoxes);
 
+          // Reconcile feeder auto-pairing and feeding mode against physical feeder
+          // box presence and central syrup tank health.
           final bool hasFeederOnHive = loadedBoxes.any(
             (b) =>
                 b.type == 'feeder' ||
@@ -969,6 +1039,8 @@ extension HiveRepositorySync on HiveRepository {
               ? prevHive.relapseReason
               : (row['relapse_reason']?.toString() ?? prevHive?.relapseReason);
 
+          // Enforce HANS quarantine protocol state (flashing red, feeding off,
+          // all boxes quarantined) when flagged by protocol or familyFunction.
           final String? protocol = (preferLocalState && prevHive != null)
               ? prevHive.protocol
               : (row['protocol']?.toString() ?? prevHive?.protocol);
@@ -1006,6 +1078,7 @@ extension HiveRepositorySync on HiveRepository {
               : (_validPositiveSensor(row['weight_at_strengthening']) ??
                     prevHive?.weightAtStrengthening);
 
+          // Raise an unacknowledged tilt/knockover alert if telemetry reports >= 25 deg.
           final latestMeter = latestMeterByMac[mac];
           final double? rawTiltDeg =
               (latestMeter?['tilt_deg'] as num?)?.toDouble() ??
@@ -1061,7 +1134,8 @@ extension HiveRepositorySync on HiveRepository {
               34.5;
           final double resolvedHumidity =
               (meterIsNewerThanStrengthening
-                  ? _validPositiveSensor(latestMeter?['humidity'])
+                  ? (_validPositiveSensor(latestMeter?['inner_hum']) ??
+                        _validPositiveSensor(latestMeter?['humidity']))
                   : null) ??
               ((preferLocalState && prevHive != null)
                   ? _validPositiveSensor(prevHive.humidity)
@@ -1070,7 +1144,8 @@ extension HiveRepositorySync on HiveRepository {
               60.0;
           double resolvedZcr =
               (meterIsNewerThanStrengthening
-                  ? _validPositiveSensor(latestMeter?['noise'])
+                  ? (_validPositiveSensor(latestMeter?['audio_zcr']) ??
+                        _validPositiveSensor(latestMeter?['noise']))
                   : null) ??
               ((preferLocalState && prevHive != null)
                   ? _validPositiveSensor(prevHive.zcr)
@@ -1079,14 +1154,23 @@ extension HiveRepositorySync on HiveRepository {
               3800.0;
           double weight =
               (meterIsNewerThanStrengthening
-                  ? _validPositiveSensor(latestMeter?['weight'])
+                  ? (_validPositiveSensor(latestMeter?['weight_kg']) ??
+                        _validPositiveSensor(latestMeter?['weight']))
                   : null) ??
               ((preferLocalState && prevHive != null)
                   ? _validPositiveSensor(prevHive.weight)
                   : _validPositiveSensor(row['weight'])) ??
               _validPositiveSensor(prevHive?.weight) ??
               35.0;
+          final double resolvedBatteryVoltage =
+              _validPositiveSensor(latestMeter?['battery_voltage']) ??
+              _validPositiveSensor(latestMeter?['vbat']) ??
+              _validPositiveSensor(row['battery_voltage']) ??
+              _validPositiveSensor(prevHive?.batteryVoltage) ??
+              4.1;
 
+          // When a hive was recently strengthened and no newer telemetry exists,
+          // guard baseline weight/temp/ZCR against stale pre-strengthening readings.
           if (dbLastStrengthenedAt != null &&
               !meterIsNewerThanStrengthening &&
               !dbHasRelapsed) {
@@ -1230,6 +1314,8 @@ extension HiveRepositorySync on HiveRepository {
               : (row['lock_reason']?.toString() ??
                     (dbHasLockedUntilCol ? null : prevHive?.lockReason));
 
+          // Reconstruct queen replacement/lock state from history logs when the
+          // monitors table lacks dedicated queen_replacement_state columns.
           final List<Map<String, dynamic>>? macLogs = historyByMac[mac];
           if (!preferLocalState &&
               !dbHasQueenRepCol &&
@@ -1337,7 +1423,7 @@ extension HiveRepositorySync on HiveRepository {
             prevHive.extTemp = _weatherStation.temp;
             prevHive.extHumidity = _weatherStation.humidity;
             prevHive.weight = weight;
-            prevHive.batteryVoltage = 4.1;
+            prevHive.batteryVoltage = resolvedBatteryVoltage;
             prevHive.zcr = resolvedZcr;
             prevHive.swarmIndex = swarmIdx;
             prevHive.feedingMode = effectiveFeedingMode;
@@ -1395,7 +1481,7 @@ extension HiveRepositorySync on HiveRepository {
                 extTemp: _weatherStation.temp,
                 extHumidity: _weatherStation.humidity,
                 weight: weight,
-                batteryVoltage: 4.1,
+                batteryVoltage: resolvedBatteryVoltage,
                 zcr: resolvedZcr,
                 swarmIndex: swarmIdx,
                 feedingMode: effectiveFeedingMode,
@@ -1451,6 +1537,7 @@ extension HiveRepositorySync on HiveRepository {
           index++;
         }
 
+        // Retain locally created/dirty hives that have not yet appeared on server.
         final Set<String> seenServerMacs = syncedHives.map((h) => h.id).toSet();
         for (final localEntry in existingHivesMap.entries) {
           final String localMac = localEntry.key;
@@ -1478,6 +1565,7 @@ extension HiveRepositorySync on HiveRepository {
         _recomputeApiaryRekorders();
         evaluateLiveEmergencies(notify: false);
 
+        // Push locally dirty hive states and tower structures back to Supabase.
         final List<Future<void>> pendingHivePushes = [];
         for (final h in List<HiveData>.from(_hives)) {
           if (_stateDirtyHives.contains(h.id)) {
@@ -1516,6 +1604,9 @@ extension HiveRepositorySync on HiveRepository {
     }
   }
 
+  /// Rebuilds every hive's box tower to the canonical standard configuration
+  /// (honey producer vs. collector, optional propolis grid) and optionally pushes
+  /// updated tower layouts to Supabase.
   Future<void> standardizeAllTowersInDatabase({bool forceDbSync = true}) async {
     for (var hive in _hives) {
       final bool isHoneyColony =
@@ -1555,6 +1646,8 @@ extension HiveRepositorySync on HiveRepository {
     _notifyListeners();
   }
 
+  /// Upserts the apiary owner's physical presence lease into Supabase
+  /// `apiary_presence` (falling back to PATCH if upsert fails).
   Future<void> upsertBossPresenceToSupabase({
     required String deviceId,
     required String authSource,
@@ -1602,6 +1695,8 @@ extension HiveRepositorySync on HiveRepository {
     );
   }
 
+  /// Expires the owner's presence lease in Supabase `apiary_presence` by
+  /// setting `valid_until` into the past.
   Future<void> clearBossPresenceInSupabase(String deviceId) async {
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) return;
     final String expiredIso = DateTime.now()
@@ -1617,72 +1712,56 @@ extension HiveRepositorySync on HiveRepository {
     });
   }
 
-  /// Fix BLE kulcs mentése a Supabase `apiary_presence` táblába (`device_id = STATIC_BLE_KEY`),
-  /// hogy a szerver innen szinkronizálhassa és továbbíthassa a kaptármonitorok felé.
+  /// Plaintext STATIC_BLE_KEY storage in `apiary_presence` is DEPRECATED and
+  /// removed (SEC-SQL-04 / SEC-FW-02). Physical unlock uses cryptographic
+  /// 0xBEE5 TOTP HMAC beacons exclusively. Always returns `false`.
   Future<bool> upsertStaticBleKeyToSupabase(String bleKey) async {
-    final cleanKey = bleKey.trim();
-    if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty || cleanKey.length < 6) {
-      return false;
-    }
-
-    final Map<String, dynamic> payload = {
-      'device_id': 'STATIC_BLE_KEY',
-      'owner_label': cleanKey,
-      'auth_source': 'static_ble_key',
-      'valid_until': '2099-12-31T23:59:59Z',
-      'updated_at': DateTime.now().toUtc().toIso8601String(),
-    };
-
-    try {
-      final res = await _httpClient
-          .post(
-            Uri.parse(
-              '$_supabaseUrl/rest/v1/apiary_presence?on_conflict=device_id',
-            ),
-            headers: {
-              ..._headers,
-              'Prefer': 'resolution=merge-duplicates,return=minimal',
-            },
-            body: jsonEncode(payload),
-          )
-          .timeout(const Duration(seconds: 5));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        return true;
-      }
-      debugPrint(
-        'STATIC_BLE_KEY upsert hiba (${res.statusCode}): ${res.body}',
-      );
-    } catch (e) {
-      debugPrint('STATIC_BLE_KEY upsert kivétel: $e');
-    }
     return false;
   }
 
-  /// Fix BLE kulcs lekérése a Supabase `apiary_presence` táblából.
+  /// Deprecated stub retained for backward compatibility; always returns `null`
+  /// since plaintext BLE keys are no longer stored in Supabase.
   Future<String?> fetchStaticBleKeyFromSupabase() async {
-    if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) return null;
-    try {
-      final res = await _httpClient
-          .get(
-            Uri.parse(
-              '$_supabaseUrl/rest/v1/apiary_presence?device_id=eq.STATIC_BLE_KEY&select=owner_label&limit=1',
-            ),
-            headers: _headers,
-          )
-          .timeout(const Duration(seconds: 5));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final decoded = jsonDecode(res.body);
-        if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
-          final String key = (decoded.first['owner_label'] ?? '').toString().trim();
-          if (key.length >= 6) return key;
-        }
-      }
-    } catch (e) {
-      debugPrint('STATIC_BLE_KEY fetch hiba: $e');
-    }
     return null;
   }
 
+  /// Registers a SIM7000G Gateway secret token in Supabase `gateway_tokens`
+  /// via RPC (only the SHA-256 hash is persisted in the database).
+  Future<bool> registerGatewayTokenInSupabase({
+    required String gatewayId,
+    required String plainSecret,
+    String description = 'SIM7000G Központi Gateway',
+  }) async {
+    final String cleanId = gatewayId.trim();
+    final String cleanSecret = plainSecret.trim();
+    if (_supabaseUrl.isEmpty ||
+        _supabaseAnonKey.isEmpty ||
+        cleanId.isEmpty ||
+        cleanSecret.length < 16) {
+      return false;
+    }
+    try {
+      final res = await _httpClient
+          .post(
+            Uri.parse('$_supabaseUrl/rest/v1/rpc/register_gateway_token'),
+            headers: _headers,
+            body: jsonEncode({
+              'p_gateway_id': cleanId,
+              'p_plain_secret': cleanSecret,
+              'p_description': description,
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (e) {
+      debugPrint('Gateway token regisztráció hiba: $e');
+      return false;
+    }
+  }
+
+  /// Ingests a local BLE / Wi-Fi data-mule telemetry [bundle] from an ESP32
+  /// node, updates in-memory hive readings, queues `hive_meters` rows for
+  /// Supabase upload, logs the sync, and returns the count of ingested nodes.
   int ingestDataMuleBundle(Map<String, dynamic> bundle) {
     final dynamic rawNodes = bundle['nodes'];
     if (rawNodes is! List || rawNodes.isEmpty) return 0;

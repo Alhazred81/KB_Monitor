@@ -1,7 +1,16 @@
+// Processing Room Tabs Extension:
+// Provides the four tab view builders for ProcessingRoomScreen:
+// extraction & grading, bulk honey containers with scale status, bottling/jarring,
+// and wax/frame workshop overview.
+
 part of 'processing_room_screen.dart';
 
+/// UI tab builders split from `_ProcessingRoomScreenState` to keep file size manageable.
 extension _ProcessingRoomTabs on _ProcessingRoomScreenState {
+  /// Builds Tab 1: Extraction summary KPIs, super identification (QR/scale),
+  /// gross/tare/net weight calculation, honey grading, and recent extraction history.
   Widget _buildExtractionTab() {
+    // Compute live net weight and check moisture threshold (>18.0% triggers warning border).
     final double gross =
         double.tryParse(_grossWeightCtrl.text.replaceAll(',', '.')) ?? 0.0;
     final double tare =
@@ -19,6 +28,7 @@ extension _ProcessingRoomTabs on _ProcessingRoomScreenState {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // Top KPI banner showing extracted super count and cumulative net honey kg.
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
@@ -71,6 +81,7 @@ extension _ProcessingRoomTabs on _ProcessingRoomScreenState {
         ),
         const SizedBox(height: 14),
 
+        // Section 1: Scale integration, QR/manual super lookup, and net weight readout.
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -143,6 +154,7 @@ extension _ProcessingRoomTabs on _ProcessingRoomScreenState {
                     ),
                   ),
                   const SizedBox(width: 8),
+                  // QR scanner modal with input sanitization and camera switch control.
                   IconButton.filled(
                     style: IconButton.styleFrom(
                       backgroundColor: Colors.amber,
@@ -386,7 +398,7 @@ extension _ProcessingRoomTabs on _ProcessingRoomScreenState {
         ),
         const SizedBox(height: 14),
 
-        // 2. MÉZMINŐSÍTÉS & OSZTÁLYOZÁS (Víztartalom, Cukortartalom, Íz, Állag)
+        // Section 2: Honey quality grading (moisture %, sugar °Brix, taste & consistency).
         () {
           final double sugarBrix =
               double.tryParse(_sugarCtrl.text.replaceAll(',', '.')) ?? 0.0;
@@ -706,6 +718,7 @@ extension _ProcessingRoomTabs on _ProcessingRoomScreenState {
           );
         }(),
 
+        // Recent extraction & grading log entries (latest 8).
         if (_extractionHistory.isNotEmpty) ...[
           const SizedBox(height: 14),
           const Text(
@@ -805,11 +818,13 @@ extension _ProcessingRoomTabs on _ProcessingRoomScreenState {
     );
   }
 
-  // --- HORDÓK & VÖDRÖK FÜL: VALÓS IDEJŰ MÉRLEG INTEGRÁCIÓVAL ---
+  /// Builds Tab 2: Bulk honey containers (drums & buckets) with ESP32-S3 scale
+  /// placement simulation, quality badges, and fill-level progress bars.
   Widget _buildContainersTab() {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // Info banner explaining the scale lifecycle (quiet during fill, commit on lift).
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
@@ -892,7 +907,7 @@ extension _ProcessingRoomTabs on _ProcessingRoomScreenState {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    // --- MÉRLEG SIMULÁCIÓS GOMB ---
+                    // Scale placement / removal simulation toggle button.
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         foregroundColor: c.isPlacedOnScale
@@ -1044,6 +1059,8 @@ extension _ProcessingRoomTabs on _ProcessingRoomScreenState {
     );
   }
 
+  /// Builds Tab 3: Bottling / jarring form for deducting jar counts from a
+  /// selected bulk container and logging the resulting lot.
   Widget _buildBottlingTab() {
     final int count = int.tryParse(_jarCountCtrl.text.trim()) ?? 0;
     final double jarKg = _jarSizes[_selectedJarLabel] ?? 1.0;
@@ -1176,6 +1193,8 @@ extension _ProcessingRoomTabs on _ProcessingRoomScreenState {
     );
   }
 
+  /// Builds Tab 4: Wax inventory metrics and quick-launch shortcuts to the
+  /// SLIX NFC Frame Workshop and full frame lifecycle inventory.
   Widget _buildWaxAndFramesTab() {
     return ListView(
       padding: const EdgeInsets.all(16),

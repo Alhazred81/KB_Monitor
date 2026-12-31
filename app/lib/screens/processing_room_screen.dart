@@ -1,3 +1,8 @@
+// Processing Room Screen:
+// Main honey house workflow screen with four tabs: extraction & weighing,
+// honey drums/buckets with scale simulation, bottling/jar filling, and
+// wax/frame workshop shortcuts. UI and dialog helpers live in part files.
+
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -11,6 +16,8 @@ import 'processing_room_frames_screen.dart';
 part 'processing_room_dialogs_part.dart';
 part 'processing_room_tabs_part.dart';
 
+/// Represents a bulk honey storage vessel (barrel or bucket) along with
+/// quality metrics and live scale placement state.
 class HoneyContainer {
   final String id;
   String type;
@@ -25,9 +32,9 @@ class HoneyContainer {
   String batchCode;
   String status;
 
-  // --- ÚJ: Mérleg és leemelés alapú állapotok ---
-  bool isPlacedOnScale; // Rajta van-e a mérlegen?
-  double currentLiveGrossKg; // Aktuális élő bruttó súly a mérlegről
+  // Scale-placement and live gross reading fields for ESP32-S3 scale workflow.
+  bool isPlacedOnScale;
+  double currentLiveGrossKg;
 
   HoneyContainer({
     required this.id,
@@ -46,6 +53,7 @@ class HoneyContainer {
     this.currentLiveGrossKg = 0.0,
   });
 
+  /// Serializes this container for persistence in [HiveRepository].
   Map<String, dynamic> toJson() => {
     'id': id,
     'container_type': type,
@@ -61,6 +69,8 @@ class HoneyContainer {
     'status': status,
   };
 
+  /// Reconstructs a [HoneyContainer] from repository JSON, deriving default Brix
+  /// from moisture if absent.
   factory HoneyContainer.fromJson(Map<String, dynamic> json) {
     final double tare = (json['tare_kg'] as num?)?.toDouble() ?? 1.1;
     final double net = (json['net_kg'] as num?)?.toDouble() ?? 0.0;
@@ -88,6 +98,7 @@ class HoneyContainer {
   }
 }
 
+/// Immutable log entry for a single honey super extraction and quality grading event.
 class ExtractionRecord {
   final DateTime timestamp;
   final String boxCode;
@@ -121,9 +132,11 @@ class ExtractionRecord {
     required this.targetContainerId,
   });
 
+  /// Net extracted honey weight in kilograms (`grossKg - tareKg`, clamped >= 0).
   double get netKg => (grossKg - tareKg).clamp(0.0, 999.0);
 }
 
+/// Immutable log entry for jarring/bottling honey drawn from a bulk container.
 class BottlingRecord {
   final DateTime timestamp;
   final String sourceContainerId;
@@ -143,9 +156,11 @@ class BottlingRecord {
     required this.lotNumber,
   });
 
+  /// Total honey weight bottled in kilograms.
   double get totalKg => jarWeightKg * count;
 }
 
+/// Four-tab honey processing workspace (extraction, containers, bottling, and wax/frames).
 class ProcessingRoomScreen extends StatefulWidget {
   final HiveRepository repository;
 
@@ -155,8 +170,11 @@ class ProcessingRoomScreen extends StatefulWidget {
   State<ProcessingRoomScreen> createState() => _ProcessingRoomScreenState();
 }
 
+/// State holding extraction form controllers, container inventory, bottling inputs,
+/// and wax stock counters; tab UI and dialog builders are split into part files.
 class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     with SingleTickerProviderStateMixin {
+  /// Exposes `setState` to extension methods in `part` files.
   void _runSetState(VoidCallback fn) => setState(fn);
   late TabController _tabController;
 
@@ -216,7 +234,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
 
   final List<ExtractionRecord> _extractionHistory = [];
 
-  // --- HORDÓK LISTÁJA A MÉRLEG ADATOKKAL ---
+  // Default seed list of bulk honey containers with scale-simulation fields.
   final List<HoneyContainer> _containers = [
     HoneyContainer(
       id: 'C_0000001',
@@ -277,13 +295,17 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     widget.repository.addListener(_onRepositoryChanged);
   }
 
+  /// Triggers a UI rebuild when repository state updates (e.g., frame or container changes).
   void _onRepositoryChanged() {
     if (mounted) {
       setState(() {});
     }
   }
 
+  /// Populates [_containers], [_extractionHistory], and [_bottlingHistory] from
+  /// persisted repository containers and history log entries.
   void _hydrateFromRepository() {
+    // Merge saved container records over defaults by matching container ID.
     for (final raw in widget.repository.honeyContainers) {
       final parsed = HoneyContainer.fromJson(raw);
       if (parsed.id.isEmpty) continue;
@@ -299,6 +321,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
       _bottlingSourceId = _containers.first.id;
     }
 
+    // Reconstruct extraction and bottling history entries from repository logs.
     for (final log in widget.repository.historyLogs) {
       final meta = log.metadata;
       if (log.eventType == 'pergetes' &&
@@ -358,6 +381,8 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     super.dispose();
   }
 
+  /// Looks up a honey super by primary or secondary QR/NFC [code], blocking
+  /// extraction with a quarantine warning if the box or its parent hive is quarantined.
   void _searchBoxByCode(String code) {
     final clean = code.trim().toUpperCase();
     if (clean.isEmpty) return;
@@ -365,6 +390,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     BoxElement? foundBox;
     HiveData? foundHive;
 
+    // Search all hives and boxes for a matching primary or secondary asset code.
     for (final hive in widget.repository.hives) {
       for (final box in hive.boxes) {
         if (box.code.toUpperCase() == clean ||
@@ -377,6 +403,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
       if (foundBox != null) break;
     }
 
+    // Enforce AFB quarantine block: reject any box belonging to a quarantined hive/tower.
     if (foundHive != null && (foundHive.isQuarantined || foundBox?.isQuarantined == true)) {
       final HiveData quarantinedHive = foundHive;
       final String quarantinedBoxName = foundBox?.name ?? clean;
@@ -455,6 +482,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     );
   }
 
+  /// Populates the box code and gross/tare weight fields with a mock Raspberry Pi scale read.
   void _simulateRaspberryPiScaleRead() {
     final String mockCode = 'B_0000014';
     _searchBoxByCode(mockCode);
@@ -464,13 +492,14 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     });
   }
 
-  // --- ÚJ: Hordó mérleg szimuláció (Rátesz / Tölt / Levesz -> Ekkor rögzít) ---
+  /// Simulates placing/removing a honey [container] on the ESP32-S3 scale:
+  /// placement starts silent filling; removal finalizes and logs the added net weight.
   void _toggleContainerScaleSimulation(HoneyContainer container) {
     setState(() {
       if (!container.isPlacedOnScale) {
-        // 1. Rátesszük a hordót a mérlegre -> QR olvasás megtörtént, zár bezárva (nincs spam)
+        // Step 1: Place container on scale -> identify via QR and enter quiet fill mode.
         container.isPlacedOnScale = true;
-        // Szimuláljuk, hogy folyik bele a méz, mondjuk felkúszik a bruttó súlya
+        // Simulate +15.0 kg of honey flowing into the container while on the scale.
         container.currentLiveGrossKg =
             container.tareWeightKg + container.currentNetWeightKg + 15.0;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -482,7 +511,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
           ),
         );
       } else {
-        // 2. Leemesszük a hordót a mérlegről -> EZ AZ ESEMÉNY: most rögzítjük a végleges súlyt!
+        // Step 2: Lift container off scale -> commit final net weight and log history event.
         final double finalNet =
             (container.currentLiveGrossKg - container.tareWeightKg).clamp(
               0.0,
@@ -521,6 +550,8 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     });
   }
 
+  /// Validates weights and quarantine status, records an extraction & grading entry,
+  /// updates the target container's weighted averages, and increments capping wax stock.
   void _saveExtraction() {
     final String code = _boxCodeCtrl.text.trim().isEmpty
         ? (_selectedBox?.code ?? 'B_ISMERETLEN')
@@ -538,6 +569,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
 
     if (net <= 0) return;
 
+    // Guard against extracting from a quarantined hive or box.
     if (_parentHive?.isQuarantined == true || _selectedBox?.isQuarantined == true) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -568,6 +600,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
       targetContainerId: _selectedTargetContainerId,
     );
 
+    // Persist the extraction event to the repository audit log.
     HiveRepository.instance.logHistoryEvent(
       extractedHive?.id ?? 'PROCESSING_ROOM',
       'pergetes',
@@ -592,6 +625,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
     setState(() {
       _extractionHistory.insert(0, record);
 
+      // Update target container's net weight and weighted-average moisture/Brix.
       final containerIdx = _containers.indexWhere(
         (c) => c.id == _selectedTargetContainerId,
       );
@@ -619,10 +653,12 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
         widget.repository.upsertHoneyContainer(c.toJson());
       }
 
+      // Estimate ~1.5% capping wax yield from extracted net honey weight.
       _cappingWaxKg = double.parse(
         (_cappingWaxKg + (net * 0.015)).toStringAsFixed(2),
       );
 
+      // Reset current box selection and input fields for the next super.
       _selectedBox = null;
       _parentHive = null;
       _boxCodeCtrl.clear();
@@ -659,6 +695,7 @@ class _ProcessingRoomScreenState extends State<ProcessingRoomScreen>
           ],
         ),
         actions: [
+          // Shortcut to the SLIX NFC frame workshop when frame management is enabled.
           if (widget.repository.frameManagementEnabled)
             IconButton(
               icon: const Icon(Icons.nfc, color: Colors.tealAccent),

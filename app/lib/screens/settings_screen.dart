@@ -1,8 +1,16 @@
+// System settings and firmware OTA management screen.
+//
+// Provides collapsible configuration sections for test mode simulations,
+// push notification channels (ntfy), user access and BLE keys, connection
+// diagnostics, boss presence mode, server/weather configuration, frame
+// management, main screen display options, local HTTP OTA firmware serving,
+// and Supabase synchronization settings.
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/auth_service.dart';
 import '../services/boss_presence_service.dart';
@@ -12,6 +20,7 @@ import 'ble_pairing_screen.dart';
 import 'server_config_screen.dart';
 import 'user_management_screen.dart';
 
+/// Stateful settings screen exposing system, connectivity, and OTA controls.
 class SettingsScreen extends StatefulWidget {
   final HiveRepository repository;
   final String initialUrl;
@@ -47,6 +56,8 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
+/// Manages local UI expansion flags, test simulations, OTA HTTP server state,
+/// and Supabase credential persistence for [SettingsScreen].
 class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _urlController;
   late TextEditingController _keyController;
@@ -54,7 +65,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _isTesting = false;
   bool _isSendingNtfyTest = false;
 
-  // Minden beállítási egység alapértelmezetten összecsukva
+  // All settings cards are collapsed by default to keep the screen compact.
   bool _isUserMgmtExpanded = false;
   bool _isConnDiagExpanded = false;
   bool _isBossPresenceExpanded = false;
@@ -75,6 +86,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool get _runningTestSync => _isRunningTestSync ?? false;
   GlobalKey get _supabaseConfigKey => _supabaseConfigKeyField ??= GlobalKey();
 
+  /// Expands the Supabase configuration card and scrolls it into view.
   void _jumpToSupabaseConfig() {
     setState(() {
       _isSupabaseConfigExpanded = true;
@@ -92,13 +104,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
-  // OTA / Firmware állapotok
+  // Local OTA firmware update server state.
   late bool _apEnabled;
   String? _serverFwPath;
   String? _monitorFwPath;
   HttpServer? _localOtaServer;
   String? _otaServerToken;
 
+  /// Initializes text controllers, persisted flags, and the push notification service.
   @override
   void initState() {
     super.initState();
@@ -111,6 +124,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     NtfyService.instance.init();
   }
 
+  /// Disposes input controllers and closes any running local OTA HTTP server.
   @override
   void dispose() {
     _urlController.dispose();
@@ -119,6 +133,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
+  /// Sends a priority-4 test notification to the first enabled ntfy site channel.
   Future<void> _sendNtfyTestMessage() async {
     if (_isSendingNtfyTest) return;
     setState(() => _isSendingNtfyTest = true);
@@ -163,6 +178,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Sends a priority-5 simulated theft emergency test message via ntfy.
   Future<void> _sendNtfyP5TheftTestMessage() async {
     if (_sendingP5Test) return;
     setState(() => _isSendingP5Test = true);
@@ -211,6 +227,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Triggers a local flashing-red theft alarm on the selected test hive.
   void _simulateLocalTheftAlarm() {
     final hives = widget.repository.hives;
     if (hives.isEmpty) {
@@ -252,6 +269,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Simulates theft/tamper alarms across syrup pumps, waterer, and weather station.
   void _simulateDeviceTheftAlarms() {
     for (final p in widget.repository.allSyrupPumps) {
       p.isTheftAlarm = true;
@@ -281,6 +299,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Resets simulated theft alarms on hives and peripheral devices and clears alerts.
   void _clearTestAlarms() {
     int resetCount = 0;
     for (final h in widget.repository.hives) {
@@ -331,6 +350,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Runs a manual Supabase synchronization test and reports queue status.
   Future<void> _runTestSync() async {
     if (_runningTestSync) return;
     setState(() => _isRunningTestSync = true);
@@ -348,6 +368,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Builds a clickable header row for collapsible settings sections.
   Widget _buildCollapsibleHeader({
     required String title,
     String? subtitle,
@@ -407,6 +428,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Performs constant-time string comparison to prevent timing side-channels on tokens.
   bool _constantTimeEquals(String a, String b) {
     if (a.length != b.length) return false;
     int diff = 0;
@@ -416,6 +438,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return diff == 0;
   }
 
+  /// Generates a 128-bit cryptographically random hex token for OTA URL authorization.
   String _generateOtaToken() {
     final rnd = math.Random.secure();
     return List.generate(
@@ -424,6 +447,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ).join();
   }
 
+  /// Starts or stops the local HTTP server on port 8080 that serves `.bin` firmware files.
   Future<void> _manageLocalOtaServer(bool enable) async {
     await _localOtaServer?.close(force: true);
     _localOtaServer = null;
@@ -446,7 +470,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           final List<String> segments = request.uri.pathSegments;
           final String? expectedToken = _otaServerToken;
 
-          // Szigorú útvonal- és token-ellenőrzés: csak GET /ota/<token>/server.bin vagy monitor.bin
+          // Strict path and token check: allow only GET /ota/<token>/{server,monitor}.bin.
           if (request.method != 'GET' ||
               expectedToken == null ||
               segments.length != 3 ||
@@ -504,6 +528,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  /// Prompts the user to enter or confirm a `.bin` firmware path for server or monitor OTA.
   Future<void> _selectFirmwareFile({required bool isServer}) async {
     final TextEditingController pathCtrl = TextEditingController(
       text: isServer
@@ -586,6 +611,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Builds a firmware file selection card showing the chosen filename and browse/clear actions.
   Widget _buildFileSelectorBar({
     required String title,
     required String subtitle,
@@ -669,6 +695,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Builds the scrollable list of collapsible settings cards and connection status badge.
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -737,7 +764,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                // --- TESZTÜZEM (RIASZTÁSOK, KOMMUNIKÁCIÓ, SZINKRON) ---
+                // --- TEST MODE (ALARMS, NTFY COMMUNICATION, SYNC) ---
                 ListenableBuilder(
                   listenable: widget.repository,
                   builder: (context, _) {
@@ -958,7 +985,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   },
                 ),
 
-                // --- PUSH ÜZENETEK (NTFY TELEPHELYI CSATORNÁK POPUP + TESZT) ---
+                // --- PUSH NOTIFICATIONS (NTFY SITE CHANNELS POPUP + TEST) ---
                 ListenableBuilder(
                   listenable: NtfyService.instance,
                   builder: (context, _) {
@@ -1071,7 +1098,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   },
                 ),
 
-                // --- FELHASZNÁLÓK, BIOMETRIA, TEREPI MŰSZAK & MONITOR BLE KULCSOK ---
+                // --- USERS, BIOMETRICS, FIELD SHIFT & MONITOR BLE KEYS ---
                 ListenableBuilder(
                   listenable: AuthService.instance,
                   builder: (context, _) {
@@ -1115,8 +1142,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             trailing: Switch(
                               value: enabled,
                               activeThumbColor: Colors.amberAccent,
-                              onChanged: (val) =>
-                                  auth.setUserManagementEnabled(val),
+                              onChanged: (enabled && !auth.isAdmin)
+                                  ? null
+                                  : (val) =>
+                                        auth.setUserManagementEnabled(val),
                             ),
                           ),
                           if (_isUserMgmtExpanded && enabled) ...[
@@ -1167,7 +1196,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   },
                 ),
 
-                // --- KAPCSOLATI DIAGNOSZTIKA & OFFLINE MENTÉS ÁLLAPOTKÁRTYA ---
+                // --- CONNECTION DIAGNOSTICS & OFFLINE QUEUE STATUS CARD ---
                 Container(
                   margin: const EdgeInsets.only(bottom: 14),
                   padding: const EdgeInsets.all(14),
@@ -1338,7 +1367,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
 
-                // --- FŐNI JELENLÉT & FIX BLE KULCS KÁRTYA ---
+                // --- BOSS PRESENCE & STATIC BLE KEY CARD ---
                 ListenableBuilder(
                   listenable: BossPresenceService.instance,
                   builder: (context, _) {
@@ -1384,9 +1413,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           if (_isBossPresenceExpanded) ...[
                             const SizedBox(height: 8),
                             Text(
-                              '• Aktuális fix BLE kulcs: ${bossSvc.sharedSecret}\n'
-                              '• A kaptármonitor csak valós mozgásnál nyit rövid BLE ablakot; egyezés esetén „semmi gond” jelzést küld a szervernek.\n'
-                              '• A kulcs kézzel frissíthető, mentéskor feltöltődik a Supabase-be, ahonnan a szerver továbbítja a kaptármonitoroknak.',
+                              '• Helyi GATT HMAC kulcs: ${bossSvc.sharedSecret.length >= 6 ? "${bossSvc.sharedSecret.substring(0, 3)}••••••••${bossSvc.sharedSecret.substring(bossSvc.sharedSecret.length - 2)}" : "••••••••"}\n'
+                              '• A passzív nyitást kizárólag a kriptográfiai 0xBEE5 TOTP HMAC jeladó végzi (nyílt BLE kulcsszó-sugárzás kikapcsolva).\n'
+                              '• A kulcs helyileg az Android Keystore-ban tárolódik a közvetlen BLE GATT kézfogáshoz.',
                               style: const TextStyle(
                                 color: Colors.white60,
                                 fontSize: 11.5,
@@ -1500,7 +1529,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           ],
                                         ),
                                       );
-                                      ctrl.dispose();
+                                      Future<void>.delayed(
+                                        const Duration(milliseconds: 350),
+                                        ctrl.dispose,
+                                      );
                                       if (saved != null && saved.length >= 6) {
                                         final synced = await bossSvc
                                             .updateSharedSecret(saved);
@@ -1557,7 +1589,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   },
                 ),
 
-                // --- SZERVER & IDŐJÁRÁS-ÁLLOMÁS KONFIGURÁCIÓ KÁRTYA ---
+                // --- SERVER & WEATHER STATION CONFIGURATION CARD ---
                 Container(
                   margin: const EdgeInsets.only(bottom: 14),
                   padding: const EdgeInsets.all(14),
@@ -1645,12 +1677,181 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                           ),
                         ),
+                        if (AuthService.instance.isAdmin) ...[
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.amberAccent,
+                                side: const BorderSide(
+                                  color: Colors.amberAccent,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 11,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed: () async {
+                                final rnd = math.Random.secure();
+                                final generated = List.generate(
+                                  16,
+                                  (_) => rnd
+                                      .nextInt(256)
+                                      .toRadixString(16)
+                                      .padLeft(2, '0'),
+                                ).join().toUpperCase();
+                                final gwIdCtrl = TextEditingController(
+                                  text: 'GW_SIM7000G_01',
+                                );
+                                final tokCtrl = TextEditingController(
+                                  text: generated,
+                                );
+                                final bool? confirm = await showDialog<bool>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    backgroundColor: const Color(0xFF1E293B),
+                                    title: const Text(
+                                      'SIM7000G Gateway Token (SHA-256)',
+                                      style: TextStyle(
+                                        color: Colors.amberAccent,
+                                        fontSize: 15.5,
+                                      ),
+                                    ),
+                                    content: SingleChildScrollView(
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          const Text(
+                                            'A Supabase-be csak a token SHA-256 lenyomata kerül. A generált parancsot add ki a szerver soros portján (gwtoken <kód>).',
+                                            style: TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 10),
+                                          TextField(
+                                            controller: gwIdCtrl,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 13,
+                                            ),
+                                            decoration: const InputDecoration(
+                                              labelText: 'Gateway azonosító',
+                                              labelStyle: TextStyle(
+                                                color: Colors.white60,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 10),
+                                          TextField(
+                                            controller: tokCtrl,
+                                            style: const TextStyle(
+                                              color: Colors.tealAccent,
+                                              fontFamily: 'monospace',
+                                              fontSize: 12.5,
+                                            ),
+                                            decoration: const InputDecoration(
+                                              labelText:
+                                                  'Titkos token (min. 16 kar.)',
+                                              labelStyle: TextStyle(
+                                                color: Colors.white60,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () {
+                                          Clipboard.setData(
+                                            ClipboardData(
+                                              text:
+                                                  'gwtoken ${tokCtrl.text.trim()}',
+                                            ),
+                                          );
+                                          ScaffoldMessenger.of(
+                                            context,
+                                          ).showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Parancs vágólapra másolva (gwtoken ...)!',
+                                              ),
+                                              backgroundColor: Colors.teal,
+                                            ),
+                                          );
+                                        },
+                                        child: const Text('Parancs másolása'),
+                                      ),
+                                      TextButton(
+                                        onPressed: () =>
+                                            Navigator.pop(ctx, false),
+                                        child: const Text('Mégse'),
+                                      ),
+                                      ElevatedButton(
+                                        onPressed: () =>
+                                            Navigator.pop(ctx, true),
+                                        child: const Text('Regisztrálás DB-be'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                final gwId = gwIdCtrl.text.trim();
+                                final plainTok = tokCtrl.text.trim();
+                                Future<void>.delayed(
+                                  const Duration(milliseconds: 350),
+                                  () {
+                                    gwIdCtrl.dispose();
+                                    tokCtrl.dispose();
+                                  },
+                                );
+                                if (confirm == true) {
+                                  await Clipboard.setData(
+                                    ClipboardData(text: 'gwtoken $plainTok'),
+                                  );
+                                  final ok = await widget.repository
+                                      .registerGatewayTokenInSupabase(
+                                        gatewayId: gwId,
+                                        plainSecret: plainTok,
+                                      );
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          ok
+                                              ? 'Gateway token regisztrálva (SHA-256) és a "gwtoken ..." parancs vágólapra másolva!'
+                                              : 'Hiba: futtasd le előbb a supabase_audit_hardening_2026_12_31.sql migrációt Főni belépéssel!',
+                                        ),
+                                        backgroundColor: ok
+                                            ? Colors.green.shade700
+                                            : Colors.orange.shade800,
+                                      ),
+                                    );
+                                  }
+                                }
+                              },
+                              icon: const Icon(Icons.key_rounded, size: 19),
+                              label: const Text(
+                                'SIM7000G Gateway Token generálása & mentése',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ],
                   ),
                 ),
 
-                // --- KERETMENEDZSMENT (SLIX NFC) MODUL ---
+                // --- FRAME MANAGEMENT (SLIX NFC) MODULE ---
                 ListenableBuilder(
                   listenable: widget.repository,
                   builder: (context, _) {
@@ -1740,7 +1941,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   },
                 ),
 
-                // --- MEGJELENÍTÉSI BEÁLLÍTÁSOK ---
+                // --- DISPLAY SETTINGS & EMERGENCY TEST ---
                 Container(
                   margin: const EdgeInsets.only(bottom: 14),
                   padding: const EdgeInsets.all(14),
@@ -1829,7 +2030,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
 
-                // --- FIRMWARE OTA FRISSÍTÉSI KÁRTYA ---
+                // --- FIRMWARE OTA UPDATE CARD ---
                 Container(
                   margin: const EdgeInsets.only(bottom: 14),
                   padding: const EdgeInsets.all(14),
@@ -1925,7 +2126,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
 
-                // --- SUPABASE BEÁLLÍTÁSOK ---
+                // --- SUPABASE PROJECT & CONNECTION SETTINGS ---
                 Container(
                   key: _supabaseConfigKey,
                   margin: const EdgeInsets.only(bottom: 14),

@@ -1,12 +1,20 @@
+// Part of hive_detail_sheet.dart containing the collapsible bottom action cards
+// for colony function selection, treatment & inspection actions, and the novelty
+// "Useless button" toggle shown when no accordion section is expanded.
+
 part of 'hive_detail_sheet.dart';
 
+/// Extension providing the bottom accordion cards on [_HiveDetailSheetState].
 extension _HiveDetailCardsPart on _HiveDetailSheetState {
+  /// Builds the collapsible bottom action cards (colony function, treatment &
+  /// inspection, and the collapsed-state utility toggle) for the hive detail sheet.
   List<Widget> _buildBottomActionCards(
     BuildContext context,
     HiveRepository repository,
     BoxElement? bottomBroodBox,
   ) {
     return <Widget>[
+    // Section 1: Colony function selector & master plan card (hidden when another section is expanded).
     if (!_hasAnyExpandedSection || _functionExpanded) ...[
       InkWell(
         borderRadius: BorderRadius.circular(12),
@@ -82,6 +90,7 @@ extension _HiveDetailCardsPart on _HiveDetailSheetState {
                   ],
                 ],
               ),
+              // Expanded state: quick-select ChoiceChips and full FamilyFunctionScreen launcher.
               if (_functionExpanded) ...[
                 const SizedBox(height: 12),
                 Wrap(
@@ -109,6 +118,7 @@ extension _HiveDetailCardsPart on _HiveDetailSheetState {
                             widget.hive.familyFunction =
                                 opt.$1;
                           });
+                          // Persist role change without triggering a relapse check.
                           repository.updateHive(
                             widget.hive,
                             historyEventType:
@@ -185,6 +195,7 @@ extension _HiveDetailCardsPart on _HiveDetailSheetState {
       const SizedBox(height: 10),
     ],
 
+    // Section 2: Treatment, inspections, diseases, and colony grading card.
     if (!_hasAnyExpandedSection ||
         _treatmentExpanded) ...[
       InkWell(
@@ -260,6 +271,7 @@ extension _HiveDetailCardsPart on _HiveDetailSheetState {
               ),
               if (_treatmentExpanded) ...[
                 const SizedBox(height: 12),
+                // Warn before medicating if honey supers, active pollen traps, or propolis grids are mounted.
                 if (widget
                     .hive
                     .hasBlockingBoxesForTreatment) ...[
@@ -372,6 +384,7 @@ extension _HiveDetailCardsPart on _HiveDetailSheetState {
                                           Navigator.pop(
                                             dialogCtx,
                                           );
+                                          // Open hive tower configuration so the user can update mounted boxes.
                                           await Future.sync(
                                             widget
                                                 .onConfigurePressed,
@@ -462,6 +475,7 @@ extension _HiveDetailCardsPart on _HiveDetailSheetState {
       const SizedBox(height: 10),
     ],
 
+    // Section 3: Fun/diagnostic "Useless button" shown only when all accordion cards are collapsed.
     if (!_hasAnyExpandedSection) ...[
       const SizedBox(height: 6),
       Container(

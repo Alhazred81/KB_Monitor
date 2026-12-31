@@ -68,7 +68,7 @@ void main() {
   });
 
   group('HiveRepository.normalizeSupabaseUrl', () {
-    test('strips /rest/v1/ suffix and trailing slashes', () {
+    test('strips /rest/v1/ suffix, trailing slashes, and upgrades non-local http to https', () {
       expect(
         HiveRepository.normalizeSupabaseUrl(
           'https://abc.supabase.co/rest/v1/',
@@ -76,9 +76,41 @@ void main() {
         'https://abc.supabase.co',
       );
       expect(
-        HiveRepository.normalizeSupabaseUrl('  https://abc.supabase.co/  '),
+        HiveRepository.normalizeSupabaseUrl('  http://abc.supabase.co/  '),
         'https://abc.supabase.co',
       );
+      expect(
+        HiveRepository.normalizeSupabaseUrl('http://localhost:54321/rest/v1/'),
+        'http://localhost:54321',
+      );
+    });
+  });
+
+  group('Active mite treatment prevents false weak-colony badge', () {
+    test('35 kg hive under oxalsav_egyszeri with high post-treatment drop is orange, not weak', () {
+      final hive = HiveData(
+        id: 'AA:BB:CC:DD:EE:0A',
+        name: '10. Család',
+        location: const LatLng(47.5, 19.0),
+        status: 'green',
+        temp: 34.5,
+        humidity: 60.0,
+        extTemp: 20.0,
+        extHumidity: 50.0,
+        zcr: 3800.0,
+        weight: 35.0,
+        batteryVoltage: 4.1,
+        dailyVarroaDrop: 100.0,
+        protocol: 'oxalsav_egyszeri',
+        boxes: [
+          BoxElement(name: 'Aljdeszka', code: 'B0', type: 'bottom', size: 'dadant'),
+          BoxElement(name: 'Fészekfiók', code: 'B1', type: 'brood_box', size: 'dadant'),
+        ],
+      );
+      expect(hive.hasActiveMiteTreatment, isTrue);
+      expect(hive.worstStatus, 'orange');
+      expect(hive.isWeakOrSick, isFalse);
+      expect(hive.isPoorPerformer, isFalse);
     });
   });
 

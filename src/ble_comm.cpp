@@ -1,3 +1,16 @@
+/**
+ * @file ble_comm.cpp
+ * @brief BLE GATT server, cryptographic 0xBEE5 TOTP phone scanner, boss maintenance mode, and Data Mule sync.
+ *
+ * Implements:
+ * - Authorized BLE phone keyring management (synced Supabase -> Server -> Monitor)
+ *   with RTC-RAM + NVS-floor anti-replay protection for 30-second TOTP HMAC-SHA256 beacons.
+ * - Passive/active NimBLE scanning for nearby 0xBEE5 boss/helper phones prior to alarm escalation.
+ * - Stealth Nordic UART Service (NUS) GATT server triggered by Hall/reed magnet gesture or pre-alarm,
+ *   using challenge-response HMAC-SHA256 (`boss_auth`) before unlocking privileged commands.
+ * - Local Data Mule telemetry bundle export and per-hive config persistence in LittleFS.
+ */
+
 #include "ble_comm.h"
 #include "config.h"
 #include "connections.h"
@@ -20,16 +33,54 @@ extern NtfyClient ntfy;
 extern DataConnState gData;
 #endif
 
-// ─── Jogosult Telefonok BLE Kulcskarikája (Supabase -> Szerver -> Monitor) ─
+// ─── Authorized Phone BLE Keyring (Supabase -> Server -> Monitor) ─
 static AuthBleKeyEntry gBleKeyring[MAX_AUTH_BLE_KEYS];
 static int gBleKeyCount = 0;
 static uint32_t gBleKeyringVersion = 0;
 static bool gBleKeyringLoadedOnce = false;
 
-// Deep-sleep ciklusokon átívelő replay-védelem (RTC gyorsmemóriában)
+// Anti-replay state across deep-sleep cycles (RTC fast RAM + NVS monotonic floor for cold boots).
 RTC_DATA_ATTR static uint32_t gRtcReplayTags[MAX_AUTH_BLE_KEYS] = {0};
 RTC_DATA_ATTR static uint32_t gRtcReplayLastStep[MAX_AUTH_BLE_KEYS] = {0};
+static uint32_t gNvsFloorStep30s = 0;
+static bool gNvsFloorLoaded = false;
 
+/**
+ * @brief Lazily loads the persistent 30-second TOTP replay floor from NVS once per boot.
+ */
+static void ensureBleReplayFloorLoaded() {
+    if (gNvsFloorLoaded) return;
+    gNvsFloorLoaded = true;
+    Preferences prefs;
+    if (prefs.begin("boss_cfg", true)) {
+        gNvsFloorStep30s = prefs.getUInt("totp_floor", 0);
+        prefs.end();
+    }
+}
+
+/**
+ * @brief Periodically checkpoints the accepted TOTP step to NVS to bound cold-boot replay windows.
+ *
+ * Writes only once every 60 steps (30 minutes) to minimize flash wear.
+ *
+ * @param acceptedStep Verified 30-second epoch step from a valid 0xBEE5 packet.
+ */
+static void maybeCheckpointBleReplayFloor(uint32_t acceptedStep) {
+    ensureBleReplayFloorLoaded();
+    // Write to NVS only every 60 steps (30 minutes) to preserve flash endurance.
+    if (acceptedStep >= gNvsFloorStep30s + 60U) {
+        gNvsFloorStep30s = acceptedStep;
+        Preferences prefs;
+        if (prefs.begin("boss_cfg", false)) {
+            prefs.putUInt("totp_floor", gNvsFloorStep30s);
+            prefs.end();
+        }
+    }
+}
+
+/**
+ * @brief Converts a single ASCII hex character to its 0..15 nibble value, or -1 if invalid.
+ */
 static int hexNibble(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -37,6 +88,15 @@ static int hexNibble(char c) {
     return -1;
 }
 
+/**
+ * @brief Decodes a fixed-length hexadecimal string into raw bytes.
+ *
+ * @param hexStr        Input hex character buffer.
+ * @param hexLen        Exact length of `hexStr` (must equal `expectedBytes * 2`).
+ * @param outBytes      Destination byte buffer.
+ * @param expectedBytes Number of decoded bytes expected.
+ * @return true if length and all hex characters are valid.
+ */
 static bool parseHexBytes(const char* hexStr, size_t hexLen, uint8_t* outBytes, size_t expectedBytes) {
     if (!hexStr || hexLen != expectedBytes * 2) return false;
     for (size_t i = 0; i < expectedBytes; i++) {
@@ -48,6 +108,9 @@ static bool parseHexBytes(const char* hexStr, size_t hexLen, uint8_t* outBytes, 
     return true;
 }
 
+/**
+ * @brief Serializes the in-memory BLE keyring to JSON and saves it XTEA-encrypted in NVS.
+ */
 static void saveBleKeyringToNvs() {
     JsonDocument doc;
     doc["ver"] = gBleKeyringVersion;
@@ -69,6 +132,9 @@ static void saveBleKeyringToNvs() {
     xteaSavePref("boss_cfg", "ble_keys_enc", raw);
 }
 
+/**
+ * @brief Loads the XTEA-encrypted BLE keyring from NVS and applies it to RAM.
+ */
 static void loadBleKeyringFromNvs() {
     gBleKeyringLoadedOnce = true;
     String raw = xteaLoadPref("boss_cfg", "ble_keys_enc");
@@ -77,20 +143,38 @@ static void loadBleKeyringFromNvs() {
     applyAuthorizedBleKeysJsonPayload(raw);
 }
 
+/**
+ * @brief Ensures the BLE keyring has been loaded from NVS at least once this boot.
+ */
 void ensureBleKeyringLoaded() {
     if (!gBleKeyringLoadedOnce) {
         loadBleKeyringFromNvs();
     }
 }
 
+/**
+ * @brief Returns the currently active BLE keyring version number.
+ */
 uint32_t getAuthorizedBleKeysVersion() {
     return gBleKeyringVersion;
 }
 
+/**
+ * @brief Returns the number of authorized phone keys currently loaded in RAM.
+ */
 int getAuthorizedBleKeyCount() {
     return gBleKeyCount;
 }
 
+/**
+ * @brief Parses a keyring JSON payload (from Supabase or NVS) and updates the active keyring.
+ *
+ * Preserves per-tag `lastAcceptedStep` anti-replay state across keyring refreshes
+ * and persists the updated keyring to XTEA-encrypted NVS.
+ *
+ * @param jsonBody Raw JSON string containing `ver` and `keys` array (or `unchanged: true`).
+ * @return true if the payload was valid and applied (or already up to date).
+ */
 bool applyAuthorizedBleKeysJsonPayload(const String& jsonBody) {
     int braceIdx = jsonBody.indexOf('{');
     if (braceIdx < 0) return false;
@@ -159,7 +243,15 @@ bool applyAuthorizedBleKeysJsonPayload(const String& jsonBody) {
     return true;
 }
 
-// Maximum 1 kulcs / oldal a 250 bájtos ESP-NOW keretméret biztonságos betartásához!
+// Maximum 1 key per page to stay safely within the 250-byte ESP-NOW frame limit.
+/**
+ * @brief Exports a single-key paginated JSON chunk for over-the-air keyring sync to monitors.
+ *
+ * @param clientKnownVer Keyring version already held by the target monitor.
+ * @param pageIndex      Zero-based page index requested for this sync step.
+ * @param outTotalPages  Optional output receiving total page count (0 if already synced).
+ * @return Compact JSON string, or empty String if no update is required.
+ */
 String exportCompactBleKeyChunkJson(uint32_t clientKnownVer, uint8_t pageIndex, uint8_t* outTotalPages) {
     if (gBleKeyringVersion == 0 || clientKnownVer == gBleKeyringVersion) {
         if (outTotalPages) *outTotalPages = 0;
@@ -194,13 +286,21 @@ String exportCompactBleKeyChunkJson(uint32_t clientKnownVer, uint8_t pageIndex, 
     return out;
 }
 
-// RTC RAM-ban tartott staging buffer, hogy deep sleep ciklusok között ne vesszen el a többoldalas BLE kulcsszinkron
+// Staging buffer kept in RTC RAM so multi-page BLE key sync survives deep-sleep cycles.
 RTC_DATA_ATTR static uint32_t s_bleStagingVer = 0;
 RTC_DATA_ATTR static uint16_t s_bleStagingPagesMask = 0;
 RTC_DATA_ATTR static AuthBleKeyEntry s_bleStagingRing[MAX_AUTH_BLE_KEYS];
 RTC_DATA_ATTR static int s_bleStagingCount = 0;
 
-// Monitoroldali kulcsoldal-befogadás a szerver comm_ack nyugtájából
+/**
+ * @brief Ingests one paginated BLE key chunk from a server `comm_ack` on a monitor node.
+ *
+ * Accumulates pages in RTC RAM across deep-sleep wakeups until all `kt` pages for
+ * version `kv` have arrived, then commits the complete keyring to RAM and NVS.
+ *
+ * @param ackJson Decrypted `comm_ack` JSON payload from the server.
+ * @return true once all pages of a new keyring version have been assembled and saved.
+ */
 bool ingestMonitorBleKeyChunkJson(const String& ackJson) {
     if (s_bleStagingCount < 0 || s_bleStagingCount > MAX_AUTH_BLE_KEYS) {
         s_bleStagingVer = 0;
@@ -273,6 +373,9 @@ bool ingestMonitorBleKeyChunkJson(const String& ackJson) {
     return false;
 }
 
+/**
+ * @brief Packs a 4-byte BLE key tag into a big-endian uint32_t for RTC replay lookup.
+ */
 static uint32_t tagBytesToU32(const uint8_t tag[4]) {
     return (static_cast<uint32_t>(tag[0]) << 24) |
            (static_cast<uint32_t>(tag[1]) << 16) |
@@ -280,6 +383,9 @@ static uint32_t tagBytesToU32(const uint8_t tag[4]) {
            static_cast<uint32_t>(tag[3]);
 }
 
+/**
+ * @brief Reads the last accepted TOTP step for a keyring slot from RTC retention memory.
+ */
 static uint32_t getRtcLastAcceptedStepForSlot(int idx, const uint8_t tag[4]) {
     if (idx < 0 || idx >= MAX_AUTH_BLE_KEYS) return 0;
     uint32_t t32 = tagBytesToU32(tag);
@@ -289,22 +395,44 @@ static uint32_t getRtcLastAcceptedStepForSlot(int idx, const uint8_t tag[4]) {
     return 0;
 }
 
+/**
+ * @brief Records the latest accepted TOTP step for a keyring slot in RTC retention memory.
+ */
 static void setRtcLastAcceptedStepForSlot(int idx, const uint8_t tag[4], uint32_t step) {
     if (idx < 0 || idx >= MAX_AUTH_BLE_KEYS) return;
     gRtcReplayTags[idx] = tagBytesToU32(tag);
     gRtcReplayLastStep[idx] = step;
 }
 
+/**
+ * @brief Verifies a 0xBEE5 BLE manufacturer packet carrying a TOTP HMAC-SHA256 tag.
+ *
+ * Packet layout (14+ bytes): `[0xE5, 0xBE] + tag[4] + step30s_be[4] + hmac_prefix[4]`.
+ * Enforces an epoch floor (>= 2024-01-01 and > NVS floor), +/-3 min clock skew
+ * tolerance when system time is synced, strict monotonic step progression per tag
+ * (anti-replay across deep sleep), and constant-time 32-bit HMAC prefix comparison.
+ *
+ * @param mfgData Raw BLE manufacturer-specific advertisement bytes.
+ * @param outWho  Optional output populated with the matched owner name and tag hex.
+ * @return true if the packet is authentic and fresh.
+ */
 static bool verifyBleManufacturerPacket(const std::string& mfgData, String* outWho) {
     if (mfgData.size() < 14 || gBleKeyCount <= 0) return false;
     const uint8_t* p = reinterpret_cast<const uint8_t*>(mfgData.data());
     if (p[0] != 0xE5 || p[1] != 0xBE) return false;
+
+    ensureBleReplayFloorLoaded();
 
     const uint8_t* payload = p + 2;
     uint32_t step30s = (static_cast<uint32_t>(payload[4]) << 24) |
                        (static_cast<uint32_t>(payload[5]) << 16) |
                        (static_cast<uint32_t>(payload[6]) << 8)  |
                        static_cast<uint32_t>(payload[7]);
+
+    // Reject TOTP packets dated before 2024-01-01 or below the NVS monotonic floor even if clock is unsynced.
+    if (step30s <= 56802240UL || (gNvsFloorStep30s > 0 && step30s <= gNvsFloorStep30s)) {
+        return false;
+    }
 
     time_t nowUtc = time(nullptr);
     bool hasSyncedClock = (nowUtc > 1704067200L);
@@ -324,7 +452,6 @@ static bool verifyBleManufacturerPacket(const std::string& mfgData, String* outW
                 return false;
             }
         }
-        // Szigorú replay-védelem óraszinkronnal és anélkül is: csak növekvő 30 mp-es ablak fogadható el
         if (prevStep > 0 && step30s <= prevStep) {
             return false;
         }
@@ -340,6 +467,7 @@ static bool verifyBleManufacturerPacket(const std::string& mfgData, String* outW
         }
         mbedtls_md_free(&ctx);
 
+        // Constant-time comparison of the 4-byte truncated HMAC-SHA256 tag.
         uint8_t diffBits = (digest[0] ^ payload[8]) |
                            (digest[1] ^ payload[9]) |
                            (digest[2] ^ payload[10]) |
@@ -347,6 +475,7 @@ static bool verifyBleManufacturerPacket(const std::string& mfgData, String* outW
         if (diffBits == 0) {
             key.lastAcceptedStep = step30s;
             setRtcLastAcceptedStepForSlot(i, key.tagBytes, step30s);
+            maybeCheckpointBleReplayFloor(step30s);
             if (outWho) {
                 *outWho = String(key.name) + " (" + String(key.tagHex) + ")";
             }
@@ -360,34 +489,16 @@ static volatile bool gPassiveBlePhoneFound = false;
 static String gPassiveBleMatchedWho = "";
 static int8_t gPassiveBleMinRssi = -75;
 
-static String gPassiveStaticKey = "";
-
+/**
+ * @brief NimBLE scan callback verifying 0xBEE5 cryptographic phone advertisements above min RSSI.
+ */
 class PassiveBossPhoneScanCallbacks : public NimBLEAdvertisedDeviceCallbacks {
     void onResult(NimBLEAdvertisedDevice* dev) override {
         if (!dev || gPassiveBlePhoneFound) return;
         if (dev->getRSSI() < gPassiveBleMinRssi) return;
 
-        // 1. Kézzel frissíthető fix BLE kulcs ellenőrzése (eszköznévben vagy manufacturer adatban, párosítás nélkül)
-        if (gPassiveStaticKey.length() >= 6) {
-            if (dev->haveName()) {
-                String advName = dev->getName().c_str();
-                if (advName.indexOf(gPassiveStaticKey) >= 0) {
-                    gPassiveBleMatchedWho = "static_key:" + gPassiveStaticKey;
-                    gPassiveBlePhoneFound = true;
-                    return;
-                }
-            }
-            if (dev->haveManufacturerData()) {
-                std::string mfg = dev->getManufacturerData();
-                if (mfg.find(gPassiveStaticKey.c_str()) != std::string::npos) {
-                    gPassiveBleMatchedWho = "static_key:" + gPassiveStaticKey;
-                    gPassiveBlePhoneFound = true;
-                    return;
-                }
-            }
-        }
-
-        // 2. Meglévő 0xBEE5 TOTP HMAC-SHA256 kulcslista ellenőrzése
+        // SEC-FW-02: Only the cryptographic 0xBEE5 TOTP HMAC-SHA256 beacon is accepted
+        // (unauthenticated plain BLE device names/keywords are no longer trusted).
         if (!dev->haveManufacturerData()) return;
         String who;
         if (verifyBleManufacturerPacket(dev->getManufacturerData(), &who)) {
@@ -400,13 +511,20 @@ class PassiveBossPhoneScanCallbacks : public NimBLEAdvertisedDeviceCallbacks {
 static PassiveBossPhoneScanCallbacks gPassiveScanCb;
 static void onPassiveBleScanDone(NimBLEScanResults) {}
 
+/**
+ * @brief Scans nearby BLE advertisements for an authorized 0xBEE5 boss/helper phone.
+ *
+ * Initializes NimBLE temporarily on ROLE_MONITOR if not yet initialized and tears
+ * it down afterwards to conserve power/RAM before returning to deep sleep.
+ *
+ * @param scanDurationMs Maximum scan duration in milliseconds.
+ * @param minRssi        Minimum RSSI threshold in dBm (e.g., -75) to require close proximity.
+ * @param outMatchedWho  Optional output string receiving the matched user label.
+ * @return true if a valid 0xBEE5 TOTP beacon was verified within the scan window.
+ */
 bool scanForAuthorizedBlePhone(uint32_t scanDurationMs, int8_t minRssi, String* outMatchedWho) {
     ensureBleKeyringLoaded();
-    ensureBossSecretLoaded();
-
-    gPassiveStaticKey = getBossSecret();
-    bool hasStaticKey = (gPassiveStaticKey.length() >= 6);
-    if (gBleKeyCount <= 0 && !hasStaticKey) return false;
+    if (gBleKeyCount <= 0) return false;
 
     bool initializedLocally = false;
     if (!NimBLEDevice::getInitialized()) {
@@ -451,7 +569,7 @@ bool scanForAuthorizedBlePhone(uint32_t scanDurationMs, int8_t minRssi, String* 
     return false;
 }
 
-// ─── BLE Állapotváltozók ────────────────────────────────────
+// ─── BLE GATT Server State Variables ────────────────────────
 static NimBLEServer* pServer = nullptr;
 static NimBLECharacteristic* pTxCharacteristic = nullptr;
 static NimBLECharacteristic* pRxCharacteristic = nullptr;
@@ -462,9 +580,17 @@ static unsigned long gBleTimeout = 0;
 static unsigned long gLastLivePush = 0;
 static String gBleDeviceName = "BeeServer";
 
-// ─── "Főni a telephelyen" & Előriasztási Állapotgép ─────────
-static String gBossSecret = DEFAULT_BOSS_HMAC_SECRET;
+// ─── "Boss on Site" Maintenance & Pre-Alarm State Machine ───
+static String gBossSecret = "";
 static String gCurrentNonce = "";
+static volatile bool gCurrentBleConnAuthed = false;
+static volatile bool gBleSendWelcomeChallenge = false;
+
+struct BleRxQueueItem {
+    uint16_t len;
+    char payload[512];
+};
+static QueueHandle_t sBleRxQueue = nullptr;
 static unsigned long gBossMaintenanceUntilMs = 0;
 static bool gBossMaintenanceActiveFlag = false;
 static String gBossAuthSourceTag = "none";
@@ -475,6 +601,9 @@ static String gPendingAlarmMac = "";
 static String gPendingAlarmReason = "";
 static float gPendingAlarmTiltDeg = 0.0f;
 
+/**
+ * @brief Generates a 64-bit hardware-PRNG hex nonce for HMAC challenge-response auth.
+ */
 static String generateRandomNonce() {
     uint32_t r1 = esp_random();
     uint32_t r2 = esp_random() ^ millis();
@@ -483,6 +612,9 @@ static String generateRandomNonce() {
     return String(buf);
 }
 
+/**
+ * @brief Returns the active challenge nonce, generating one if uninitialized.
+ */
 String getCurrentBossNonce() {
     if (gCurrentNonce.length() < 8) {
         gCurrentNonce = generateRandomNonce();
@@ -490,10 +622,20 @@ String getCurrentBossNonce() {
     return gCurrentNonce;
 }
 
+/**
+ * @brief Returns the advertised BLE server name (e.g., `BeeServer_XXXX`).
+ */
 String getBleServerName() {
     return gBleDeviceName;
 }
 
+/**
+ * @brief Computes lowercase hexadecimal HMAC-SHA256(secret, message) using mbedTLS.
+ *
+ * @param secret  Shared HMAC secret string.
+ * @param message Challenge payload (typically the current nonce).
+ * @return 64-character lowercase hex HMAC digest.
+ */
 String computeHmacSha256Hex(const String& secret, const String& message) {
     uint8_t hmacOut[32];
     mbedtls_md_context_t ctx;
@@ -522,6 +664,9 @@ String computeHmacSha256Hex(const String& secret, const String& message) {
     return String(hex);
 }
 
+/**
+ * @brief Compares two 64-character hex digests in constant time (case-insensitive).
+ */
 static bool constantTimeHexEquals(const String& a, const String& b) {
     if (a.length() != 64 || b.length() != 64) return false;
     uint8_t diff = 0;
@@ -535,23 +680,44 @@ static bool constantTimeHexEquals(const String& a, const String& b) {
 
 static bool gBossSecretLoaded = false;
 
+/**
+ * @brief Generates a random 128-bit hex secret via hardware RNG on first boot.
+ */
+static String generateInitialDeviceSecret() {
+    uint32_t r[4] = { esp_random(), esp_random(), esp_random(), esp_random() };
+    char hex[33];
+    snprintf(hex, sizeof(hex), "%08X%08X%08X%08X",
+             (unsigned int)r[0], (unsigned int)r[1], (unsigned int)r[2], (unsigned int)r[3]);
+    return String(hex);
+}
+
+/**
+ * @brief Loads the boss HMAC secret from XTEA-encrypted NVS, generating one if absent/legacy.
+ */
 void ensureBossSecretLoaded() {
     if (gBossSecretLoaded) return;
     gBossSecretLoaded = true;
     String storedSecret = xteaLoadPref("boss_cfg", "secret_enc");
     storedSecret.trim();
-    if (storedSecret.length() >= 6) {
+    if (storedSecret.length() >= 8 && storedSecret != "KB_FONI_2026_SECRET") {
         gBossSecret = storedSecret;
     } else {
-        gBossSecret = DEFAULT_BOSS_HMAC_SECRET;
+        gBossSecret = generateInitialDeviceSecret();
+        xteaSavePref("boss_cfg", "secret_enc", gBossSecret);
     }
 }
 
+/**
+ * @brief Returns the active boss HMAC secret, loading/initializing it if needed.
+ */
 String getBossSecret() {
     ensureBossSecretLoaded();
     return gBossSecret;
 }
 
+/**
+ * @brief Persists a new boss HMAC secret (min 6 chars) to XTEA-encrypted NVS.
+ */
 void saveBossSecret(const String& secret) {
     String clean = secret;
     clean.trim();
@@ -563,6 +729,12 @@ void saveBossSecret(const String& secret) {
     diagAdd("[FŐNI] Új fix BLE / HMAC titkos kulcs elmentve (XTEA NVS).");
 }
 
+/**
+ * @brief Checks whether boss maintenance mode is currently active and unexpired.
+ *
+ * Automatically clears the flag and logs restoration of armed security when the
+ * maintenance window expires.
+ */
 bool isBossMaintenanceActive() {
     if (!gBossMaintenanceActiveFlag) return false;
     if ((long)(gBossMaintenanceUntilMs - millis()) <= 0) {
@@ -574,16 +746,31 @@ bool isBossMaintenanceActive() {
     return true;
 }
 
+/**
+ * @brief Returns remaining seconds in the current boss maintenance window (0 if inactive).
+ */
 uint32_t getBossMaintenanceRemainingSec() {
     if (!isBossMaintenanceActive()) return 0;
     long remMs = (long)(gBossMaintenanceUntilMs - millis());
     return remMs > 0 ? static_cast<uint32_t>(remMs / 1000L) : 0;
 }
 
+/**
+ * @brief Returns the source tag that authorized the active maintenance window, or `"none"`.
+ */
 String getBossAuthSource() {
     return isBossMaintenanceActive() ? gBossAuthSourceTag : String("none");
 }
 
+/**
+ * @brief Enables boss maintenance mode for `durationSec` (clamped to [60, 14400] s).
+ *
+ * Cancels any pending pre-alarm so an authorized beekeeper inspecting hives does
+ * not trigger a theft alert.
+ *
+ * @param durationSec Requested maintenance duration in seconds.
+ * @param sourceTag   Audit label describing the authorization source (e.g., `"hall_magnet"`).
+ */
 void activateBossMaintenanceMode(uint32_t durationSec, const String& sourceTag) {
     if (durationSec < 60) durationSec = 60;
     if (durationSec > 14400) durationSec = 14400;
@@ -599,6 +786,9 @@ void activateBossMaintenanceMode(uint32_t durationSec, const String& sourceTag) 
     }
 }
 
+/**
+ * @brief Immediately terminates boss maintenance mode and re-arms movement alerts.
+ */
 void clearBossMaintenanceMode() {
     gBossMaintenanceActiveFlag = false;
     gBossMaintenanceUntilMs = 0;
@@ -606,6 +796,17 @@ void clearBossMaintenanceMode() {
     diagAdd("[FŐNI] Karbantartási mód kézzel lezárva – éles védelem aktív!");
 }
 
+/**
+ * @brief Verifies a client's single-use nonce and HMAC-SHA256 response, activating boss mode on success.
+ *
+ * Always rotates `gCurrentNonce` after each verification attempt to prevent replay.
+ *
+ * @param clientNonce   Nonce echoed by the BLE client.
+ * @param clientHmacHex 64-char hex HMAC-SHA256(gBossSecret, expectedNonce).
+ * @param durationSec   Requested maintenance duration in seconds (defaults to 1800 if 0).
+ * @param sourceTag     Audit label for the authentication source.
+ * @return true if both nonce and constant-time HMAC matched.
+ */
 bool verifyAndActivateBossAuth(
     const String& clientNonce,
     const String& clientHmacHex,
@@ -631,7 +832,16 @@ bool verifyAndActivateBossAuth(
     return true;
 }
 
-// ─── Adat-öszvér (Data Mule) Helyi Mérés- és Konfigcsere ────
+// ─── Data Mule Local Telemetry & Config Exchange ────────────
+
+/**
+ * @brief Serializes all cached node telemetry (`gRadioNodes`) into a `mule_bundle` JSON payload.
+ *
+ * Used by the mobile app over BLE GATT to collect hive telemetry in areas without
+ * cellular coverage.
+ *
+ * @return JSON string containing server status and per-node measurements.
+ */
 String buildDataMuleJson() {
     JsonDocument doc;
     doc["type"] = "mule_bundle";
@@ -649,22 +859,11 @@ String buildDataMuleJson() {
         n["hm"] = serialized(String(gRadioNodes[i].humidity, 1));
         n["vb"] = serialized(String(gRadioNodes[i].vbat, 2));
         n["age_s"] = (nowMs - gRadioNodes[i].lastSeen) / 1000UL;
-
-        String cleanMac = gRadioNodes[i].macAddress;
-        cleanMac.replace(":", "");
-        String fn = "/comm_tel_" + cleanMac + ".json";
-        if (LittleFS.exists(fn)) {
-            File f = LittleFS.open(fn, FILE_READ);
-            if (f) {
-                JsonDocument fDoc;
-                if (!deserializeJson(fDoc, f)) {
-                    float wt = fDoc["weight_kg"] | fDoc["w"] | 0.0f;
-                    float zcr = fDoc["audio_zcr"] | fDoc["z"] | 0.0f;
-                    if (wt > 0.0f) n["wt"] = serialized(String(wt, 2));
-                    if (zcr > 0.0f) n["zcr"] = serialized(String(zcr, 1));
-                }
-                f.close();
-            }
+        if (gRadioNodes[i].weightKg > 0.0f) {
+            n["wt"] = serialized(String(gRadioNodes[i].weightKg, 2));
+        }
+        if (gRadioNodes[i].audioZcr > 0.0f) {
+            n["zcr"] = serialized(String(gRadioNodes[i].audioZcr, 1));
         }
     }
 
@@ -673,6 +872,9 @@ String buildDataMuleJson() {
     return out;
 }
 
+/**
+ * @brief Extracts up to 16 uppercase hex characters from a MAC string for safe LittleFS filenames.
+ */
 static String sanitizeMacHex(const String& rawMac) {
     String out;
     out.reserve(16);
@@ -685,6 +887,15 @@ static String sanitizeMacHex(const String& rawMac) {
     return out;
 }
 
+/**
+ * @brief Saves per-hive configuration received over BLE Data Mule to LittleFS (`/cfg_<MAC>.json`).
+ *
+ * @param mac         Target monitor MAC address.
+ * @param locked      Whether the hive anti-theft lock is armed.
+ * @param acousticMin Acoustic sampling interval in minutes (defaults to 60 if 0).
+ * @param feedingMode Syrup feeding mode identifier string.
+ * @return true if the LittleFS config file was written successfully.
+ */
 bool applyMuleHiveConfigJson(const String& mac, bool locked, uint16_t acousticMin, const String& feedingMode) {
     String cleanMac = sanitizeMacHex(mac);
     if (cleanMac.length() < 4) return false;
@@ -705,6 +916,14 @@ bool applyMuleHiveConfigJson(const String& mac, bool locked, uint16_t acousticMi
     return true;
 }
 
+/**
+ * @brief Reads persisted per-hive Data Mule settings from LittleFS if present.
+ *
+ * @param mac            Target monitor MAC address.
+ * @param outLocked      Optional output for hive lock state.
+ * @param outAcousticMin Optional output for acoustic interval in minutes.
+ * @return true if a valid config file existed and parsed cleanly.
+ */
 bool getMuleHiveConfig(const String& mac, bool* outLocked, uint16_t* outAcousticMin) {
     String cleanMac = sanitizeMacHex(mac);
     if (cleanMac.length() < 4) return false;
@@ -721,7 +940,20 @@ bool getMuleHiveConfig(const String& mac, bool* outLocked, uint16_t* outAcoustic
     return true;
 }
 
-// ─── Monitor Mozgás / Dőlés Előriasztás ─────────────────────
+// ─── Monitor Movement / Tilt Pre-Alarm State Machine ────────
+
+/**
+ * @brief Evaluates a hive movement/tilt event before escalating to a full theft alert.
+ *
+ * First checks if boss maintenance mode is already active (extending it if < 15 min
+ * remain). Next performs a 1.2 s 0xBEE5 BLE scan for a nearby authorized phone. If
+ * none is found, arms a 5.5 s pending pre-alarm and opens a 20 s BLE GATT window so
+ * the app or Supabase presence check (evaluated in `bleLoop()`) can still suppress it.
+ *
+ * @param monitorMac  MAC address of the triggered monitor node.
+ * @param alertReason Human-readable trigger reason.
+ * @param tiltDeg     Measured tilt angle in degrees.
+ */
 void triggerMonitorMovementAlert(
     const String& monitorMac,
     const String& alertReason,
@@ -753,186 +985,218 @@ void triggerMonitorMovementAlert(
     startBlePairingMode(20);
 }
 
-// ─── BLE Callbacks ──────────────────────────────────────────
+// ─── BLE Callbacks (minimal stack usage; work deferred to loopTask) ────────
+
+/**
+ * @brief NimBLE server connection callbacks that reset per-connection auth and queue a welcome challenge.
+ */
 class ServerCallbacks : public NimBLEServerCallbacks {
     void onConnect(NimBLEServer* pServer) override {
+        (void)pServer;
         gDeviceConnected = true;
-        gCurrentNonce = generateRandomNonce();
-        diagAdd("[BLE] Telefon csatlakozott – HMAC kihívás (nonce) generálva.");
-
-        JsonDocument chDoc;
-        chDoc["type"] = "challenge";
-        chDoc["nonce"] = gCurrentNonce;
-        chDoc["server"] = gBleDeviceName;
-        chDoc["boss_present"] = isBossMaintenanceActive();
-        chDoc["remaining_sec"] = getBossMaintenanceRemainingSec();
-        String out;
-        serializeJson(chDoc, out);
-        sendBleResponse(out);
+        gCurrentBleConnAuthed = false;
+        gBleSendWelcomeChallenge = true;
     }
 
     void onDisconnect(NimBLEServer* pServer) override {
+        (void)pServer;
         gDeviceConnected = false;
-        diagAdd("[BLE] Telefon lecsatlakozott.");
-        stopBlePairingMode();
+        gCurrentBleConnAuthed = false;
     }
 };
 
+/**
+ * @brief NimBLE RX characteristic write callback; copies incoming commands into `sBleRxQueue`.
+ */
 class RxCallbacks : public NimBLECharacteristicCallbacks {
     void onWrite(NimBLECharacteristic* pCharacteristic) override {
         std::string rxValue = pCharacteristic->getValue();
-        if (rxValue.empty()) return;
-
-        String rxString = String(rxValue.c_str());
-        JsonDocument doc;
-        DeserializationError error = deserializeJson(doc, rxString);
-        if (error) {
-            sendBleResponse("{\"status\":\"error\",\"msg\":\"Invalid JSON\"}");
-            return;
+        if (rxValue.empty() || !sBleRxQueue) return;
+        BleRxQueueItem item;
+        size_t copyLen = rxValue.size();
+        if (copyLen >= sizeof(item.payload)) {
+            copyLen = sizeof(item.payload) - 1;
         }
-
-        const char* cmd = doc["cmd"] | "";
-
-        if (strcmp(cmd, "ping") == 0) {
-            sendBleResponse("{\"status\":\"pong\",\"name\":\"" + gBleDeviceName + "\",\"nonce\":\"" + getCurrentBossNonce() + "\"}");
-        }
-        else if (strcmp(cmd, "get_challenge") == 0) {
-            gCurrentNonce = generateRandomNonce();
-            JsonDocument resp;
-            resp["status"] = "ok";
-            resp["type"] = "challenge";
-            resp["nonce"] = gCurrentNonce;
-            resp["server"] = gBleDeviceName;
-            resp["boss_present"] = isBossMaintenanceActive();
-            resp["remaining_sec"] = getBossMaintenanceRemainingSec();
-            String out;
-            serializeJson(resp, out);
-            sendBleResponse(out);
-        }
-        else if (strcmp(cmd, "boss_auth") == 0) {
-            String nonce = doc["nonce"] | "";
-            String hmac = doc["hmac"] | "";
-            uint32_t durMin = doc["duration_min"] | 30;
-            bool ok = verifyAndActivateBossAuth(nonce, hmac, durMin * 60UL, "ble_verified");
-
-            JsonDocument resp;
-            resp["status"] = ok ? "ok" : "denied";
-            resp["type"] = "boss_auth_ack";
-            resp["boss_present"] = isBossMaintenanceActive();
-            resp["remaining_sec"] = getBossMaintenanceRemainingSec();
-            resp["mule_nodes"] = gRadioNodeCount;
-            if (!ok) {
-                resp["nonce"] = getCurrentBossNonce();
-            }
-            String out;
-            serializeJson(resp, out);
-            sendBleResponse(out);
-        }
-        else if (strcmp(cmd, "boss_leave") == 0) {
-            clearBossMaintenanceMode();
-            sendBleResponse("{\"status\":\"ok\",\"boss_present\":false}");
-        }
-        else if (strcmp(cmd, "mule_pull") == 0) {
-            if (!isBossMaintenanceActive()) {
-                sendBleResponse("{\"status\":\"denied\",\"msg\":\"Elobb boss_auth szukseges!\"}");
-                return;
-            }
-            sendBleResponse(buildDataMuleJson());
-        }
-        else if (strcmp(cmd, "sync_hive_cfg") == 0) {
-            if (!isBossMaintenanceActive()) {
-                sendBleResponse("{\"status\":\"denied\",\"msg\":\"Elobb boss_auth szukseges!\"}");
-                return;
-            }
-            String mac = doc["mac"] | "";
-            bool locked = doc["locked"] | false;
-            uint16_t acMin = doc["acoustic_min"] | 60;
-            String feedMode = doc["feeding_mode"] | "off";
-            bool saved = applyMuleHiveConfigJson(mac, locked, acMin, feedMode);
-            sendBleResponse(saved ? "{\"status\":\"ok\",\"type\":\"cfg_ack\"}" : "{\"status\":\"error\"}");
-        }
-        else if (strcmp(cmd, "set_boss_secret") == 0) {
-            if (!isBossMaintenanceActive()) {
-                sendBleResponse("{\"status\":\"denied\"}");
-                return;
-            }
-            String newSec = doc["secret"] | "";
-            if (newSec.length() >= 6) {
-                saveBossSecret(newSec);
-                sendBleResponse("{\"status\":\"ok\",\"type\":\"secret_saved\"}");
-            } else {
-                sendBleResponse("{\"status\":\"error\",\"msg\":\"Min 6 karakter\"}");
-            }
-        }
-        else if (strcmp(cmd, "set_airtag_key") == 0) {
-            if (!isBossMaintenanceActive()) {
-                sendBleResponse("{\"status\":\"denied\"}");
-                return;
-            }
-            String pubHex = doc["pub_hex"] | "";
-            uint8_t slot = doc["slot"] | 0;
-            bool ok = setAirtagPublicKeyHex(pubHex, slot);
-            sendBleResponse(ok ? "{\"status\":\"ok\",\"type\":\"airtag_key_saved\"}" : "{\"status\":\"error\",\"msg\":\"56 hex karakter (28 bajt P-224) szukseges\"}");
-        }
-        else if (strcmp(cmd, "get_airtag_key") == 0) {
-            if (!isBossMaintenanceActive()) {
-                sendBleResponse("{\"status\":\"denied\"}");
-                return;
-            }
-            uint8_t slot = doc["slot"] | 0;
-            String privHex;
-            String pubHex = getAirtagPublicKeyHex(slot, &privHex);
-            JsonDocument resp;
-            resp["status"] = "ok";
-            resp["type"] = "airtag_key";
-            resp["slot"] = slot;
-            resp["pub_hex"] = pubHex;
-            // Biztonság: a privát kulcs (auto_priv_hex) titkosítatlan BLE GATT-on soha nem kerül kiadásra!
-            (void)privHex;
-            String out;
-            serializeJson(resp, out);
-            sendBleResponse(out);
-        }
-        else if (strcmp(cmd, "get_status") == 0) {
-            JsonDocument resp;
-            resp["status"] = "ok";
-            resp["role"] = CURRENT_DEVICE_ROLE;
-            resp["comm_mode"] = IS_WIRED_CAN ? "wired_can" : "wireless";
-            resp["uptime"] = millis() / 1000;
-            resp["rssi"] = WiFi.RSSI();
-            double realVbat = 0.0;
-#if defined(PIN_BAT_ADC) && (PIN_BAT_ADC < 6 || PIN_BAT_ADC > 11)
-            uint32_t mv = analogReadMilliVolts(PIN_BAT_ADC) * 2UL;
-            if (mv >= 2500UL && mv <= 4500UL) {
-                realVbat = mv / 1000.0;
-            }
-#endif
-            resp["vbat"] = serialized(String(realVbat, 2));
-            resp["boss_present"] = isBossMaintenanceActive();
-            resp["remaining_sec"] = getBossMaintenanceRemainingSec();
-            resp["mule_nodes"] = gRadioNodeCount;
-            String out;
-            serializeJson(resp, out);
-            sendBleResponse(out);
-        }
-        else if (strcmp(cmd, "disconnect") == 0) {
-            stopBlePairingMode();
-        }
+        memcpy(item.payload, rxValue.data(), copyLen);
+        item.payload[copyLen] = '\0';
+        item.len = static_cast<uint16_t>(copyLen);
+        xQueueSend(sBleRxQueue, &item, 0);
     }
 };
 
-// ─── Inicializálás ──────────────────────────────────────────
+/**
+ * @brief Parses and executes a single JSON GATT command received on the NUS RX characteristic.
+ *
+ * Public commands (`ping`, `get_challenge`, `boss_auth`, `get_status`) operate
+ * unauthenticated; privileged commands (`boss_leave`, `mule_pull`, `sync_hive_cfg`,
+ * `set_boss_secret`, `set_airtag_key`, `get_airtag_key`, `disconnect`) require
+ * `gCurrentBleConnAuthed` set via `boss_auth` on the current BLE connection.
+ *
+ * @param rawJson Null-terminated JSON command string from `sBleRxQueue`.
+ */
+static void processSingleBleGattCommand(const char* rawJson) {
+    JsonDocument doc;
+    DeserializationError error = deserializeJson(doc, rawJson);
+    if (error) {
+        sendBleResponse("{\"status\":\"error\",\"msg\":\"Invalid JSON\"}");
+        return;
+    }
+
+    const char* cmd = doc["cmd"] | "";
+
+    if (strcmp(cmd, "ping") == 0) {
+        sendBleResponse("{\"status\":\"pong\",\"name\":\"" + gBleDeviceName + "\",\"nonce\":\"" + getCurrentBossNonce() + "\"}");
+    }
+    else if (strcmp(cmd, "get_challenge") == 0) {
+        gCurrentNonce = generateRandomNonce();
+        JsonDocument resp;
+        resp["status"] = "ok";
+        resp["type"] = "challenge";
+        resp["nonce"] = gCurrentNonce;
+        resp["server"] = gBleDeviceName;
+        resp["boss_present"] = isBossMaintenanceActive();
+        resp["remaining_sec"] = getBossMaintenanceRemainingSec();
+        String out;
+        serializeJson(resp, out);
+        sendBleResponse(out);
+    }
+    else if (strcmp(cmd, "boss_auth") == 0) {
+        String nonce = doc["nonce"] | "";
+        String hmac = doc["hmac"] | "";
+        uint32_t durMin = doc["duration_min"] | 30;
+        bool ok = verifyAndActivateBossAuth(nonce, hmac, durMin * 60UL, "ble_verified");
+        if (ok) {
+            gCurrentBleConnAuthed = true;
+        }
+
+        JsonDocument resp;
+        resp["status"] = ok ? "ok" : "denied";
+        resp["type"] = "boss_auth_ack";
+        resp["boss_present"] = isBossMaintenanceActive();
+        resp["remaining_sec"] = getBossMaintenanceRemainingSec();
+        resp["mule_nodes"] = gRadioNodeCount;
+        if (!ok) {
+            resp["nonce"] = getCurrentBossNonce();
+        }
+        String out;
+        serializeJson(resp, out);
+        sendBleResponse(out);
+    }
+    else if (strcmp(cmd, "boss_leave") == 0) {
+        if (!gCurrentBleConnAuthed) {
+            sendBleResponse("{\"status\":\"denied\",\"msg\":\"Kapcsolat-szintu boss_auth szukseges!\"}");
+            return;
+        }
+        clearBossMaintenanceMode();
+        sendBleResponse("{\"status\":\"ok\",\"boss_present\":false}");
+    }
+    else if (strcmp(cmd, "mule_pull") == 0) {
+        if (!gCurrentBleConnAuthed) {
+            sendBleResponse("{\"status\":\"denied\",\"msg\":\"Kapcsolat-szintu boss_auth szukseges!\"}");
+            return;
+        }
+        sendBleResponse(buildDataMuleJson());
+    }
+    else if (strcmp(cmd, "sync_hive_cfg") == 0) {
+        if (!gCurrentBleConnAuthed) {
+            sendBleResponse("{\"status\":\"denied\",\"msg\":\"Kapcsolat-szintu boss_auth szukseges!\"}");
+            return;
+        }
+        String mac = doc["mac"] | "";
+        bool locked = doc["locked"] | false;
+        uint16_t acMin = doc["acoustic_min"] | 60;
+        String feedMode = doc["feeding_mode"] | "off";
+        bool saved = applyMuleHiveConfigJson(mac, locked, acMin, feedMode);
+        sendBleResponse(saved ? "{\"status\":\"ok\",\"type\":\"cfg_ack\"}" : "{\"status\":\"error\"}");
+    }
+    else if (strcmp(cmd, "set_boss_secret") == 0) {
+        if (!gCurrentBleConnAuthed) {
+            sendBleResponse("{\"status\":\"denied\"}");
+            return;
+        }
+        String newSec = doc["secret"] | "";
+        if (newSec.length() >= 8) {
+            saveBossSecret(newSec);
+            sendBleResponse("{\"status\":\"ok\",\"type\":\"secret_saved\"}");
+        } else {
+            sendBleResponse("{\"status\":\"error\",\"msg\":\"Min 8 karakter\"}");
+        }
+    }
+    else if (strcmp(cmd, "set_airtag_key") == 0) {
+        if (!gCurrentBleConnAuthed) {
+            sendBleResponse("{\"status\":\"denied\"}");
+            return;
+        }
+        String pubHex = doc["pub_hex"] | "";
+        uint8_t slot = doc["slot"] | 0;
+        bool ok = setAirtagPublicKeyHex(pubHex, slot);
+        sendBleResponse(ok ? "{\"status\":\"ok\",\"type\":\"airtag_key_saved\"}" : "{\"status\":\"error\",\"msg\":\"56 hex karakter (28 bajt P-224) szukseges\"}");
+    }
+    else if (strcmp(cmd, "get_airtag_key") == 0) {
+        if (!gCurrentBleConnAuthed) {
+            sendBleResponse("{\"status\":\"denied\"}");
+            return;
+        }
+        uint8_t slot = doc["slot"] | 0;
+        String privHex;
+        String pubHex = getAirtagPublicKeyHex(slot, &privHex);
+        JsonDocument resp;
+        resp["status"] = "ok";
+        resp["type"] = "airtag_key";
+        resp["slot"] = slot;
+        resp["pub_hex"] = pubHex;
+        (void)privHex;
+        String out;
+        serializeJson(resp, out);
+        sendBleResponse(out);
+    }
+    else if (strcmp(cmd, "get_status") == 0) {
+        JsonDocument resp;
+        resp["status"] = "ok";
+        resp["role"] = CURRENT_DEVICE_ROLE;
+        resp["comm_mode"] = IS_WIRED_CAN ? "wired_can" : "wireless";
+        resp["uptime"] = millis() / 1000;
+        resp["rssi"] = WiFi.RSSI();
+        double realVbat = 0.0;
+#if defined(PIN_BAT_ADC) && (PIN_BAT_ADC < 6 || PIN_BAT_ADC > 11)
+        uint32_t mv = analogReadMilliVolts(PIN_BAT_ADC) * 2UL;
+        if (mv >= 2500UL && mv <= 4500UL) {
+            realVbat = mv / 1000.0;
+        }
+#endif
+        resp["vbat"] = serialized(String(realVbat, 2));
+        resp["boss_present"] = isBossMaintenanceActive();
+        resp["remaining_sec"] = getBossMaintenanceRemainingSec();
+        resp["mule_nodes"] = gRadioNodeCount;
+        String out;
+        serializeJson(resp, out);
+        sendBleResponse(out);
+    }
+    else if (strcmp(cmd, "disconnect") == 0) {
+        if (!gCurrentBleConnAuthed) {
+            sendBleResponse("{\"status\":\"denied\"}");
+            return;
+        }
+        stopBlePairingMode();
+    }
+}
+
+// ─── Initialization ─────────────────────────────────────────
+
+/**
+ * @brief Initializes the BLE GATT server (NUS service), RX queue, boss secret, and keyring.
+ *
+ * Leaves BLE advertising stopped (stealth mode) until triggered by Hall magnet,
+ * serial command, or a monitor movement pre-alarm.
+ */
 void initBleServer() {
-    // GPIO 34 (PIN_HALL) input-only láb belső felhúzó ellenállás nélkül -> külső 10k pull-up ajánlott!
     pinMode(PIN_HALL, INPUT);
 
-    String storedSecret = xteaLoadPref("boss_cfg", "secret_enc");
-    storedSecret.trim();
-    if (storedSecret.length() >= 6) {
-        gBossSecret = storedSecret;
-    } else {
-        gBossSecret = DEFAULT_BOSS_HMAC_SECRET;
+    if (!sBleRxQueue) {
+        sBleRxQueue = xQueueCreate(4, sizeof(BleRxQueueItem));
     }
+
+    ensureBossSecretLoaded();
     gCurrentNonce = generateRandomNonce();
     loadBleKeyringFromNvs();
 
@@ -972,7 +1236,13 @@ void initBleServer() {
     Serial.println("[BLE] Inicializálva: " + gBleDeviceName + " (Készenlétben, alvó rádióval)");
 }
 
-// ─── Párosítási és Csatlakozási Mód ────────────────────────
+// ─── Pairing and Connection Window Control ──────────────────
+
+/**
+ * @brief Opens the BLE advertising window for `durationSec` seconds (extending if already active).
+ *
+ * @param durationSec Advertising timeout in seconds.
+ */
 void startBlePairingMode(uint32_t durationSec) {
     unsigned long targetEnd = millis() + (durationSec * 1000UL);
     if (gBleActive) {
@@ -997,7 +1267,11 @@ void startBlePairingMode(uint32_t durationSec) {
     diagAdd("[BLE] Ablak aktív (" + String(durationSec) + " mp, Stealth).");
 }
 
+/**
+ * @brief Stops BLE advertising, disconnects any active peer, and returns 2.4 GHz radio to ESP-NOW.
+ */
 void stopBlePairingMode() {
+    // Enforce idle BLE advertising timeout and stream periodic status while connected.
     if (!gBleActive) return;
 
     NimBLEDevice::getAdvertising()->stop();
@@ -1011,14 +1285,28 @@ void stopBlePairingMode() {
     diagAdd("[BLE] Bluetooth leállítva. 2.4 GHz rádió visszatért az ESP-NOW-hoz.");
 }
 
+/**
+ * @brief Returns true while the BLE GATT advertising/connection window is active.
+ */
 bool isBleActive() {
     return gBleActive;
 }
 
+/**
+ * @brief Returns true while a BLE central (phone) is currently connected.
+ */
 bool isBleConnected() {
     return gDeviceConnected;
 }
 
+/**
+ * @brief Sends a JSON payload to the connected BLE peer over the NUS TX characteristic.
+ *
+ * Splits payloads larger than the negotiated ATT MTU (capped at 180 bytes per chunk)
+ * into sequential notifications with a short 10 ms pacing delay.
+ *
+ * @param json JSON string to transmit.
+ */
 void sendBleResponse(const String& json) {
     if (!gDeviceConnected || !pTxCharacteristic) return;
     size_t chunkSize = 180;
@@ -1048,7 +1336,14 @@ void sendBleResponse(const String& json) {
     }
 }
 
-// ─── Rejtett Mágnes (Hall / Reed) Figyelése ─────────────────
+// ─── Hidden Magnet (Hall / Reed Switch) Detection ──────────
+
+/**
+ * @brief Polls `PIN_HALL` for stealth magnet gestures without LED feedback.
+ *
+ * - Holding the magnet > 1.5 s opens the 180 s BLE pairing window.
+ * - Holding > 4.0 s OR performing a double-tap within 4.0 s activates 30-min boss mode.
+ */
 void checkMagnetTrigger() {
     static unsigned long magnetPressStart = 0;
     static bool bleTriggered = false;
@@ -1088,11 +1383,45 @@ void checkMagnetTrigger() {
     }
 }
 
-// ─── Fő Ciklus & Előriasztás Kiértékelése ───────────────────
+// ─── Main BLE Loop & Pre-Alarm Evaluation ───────────────────
+
+/**
+ * @brief Periodic Core 1 BLE service loop handling triggers, RX queue, pre-alarms, and live stream.
+ *
+ * Polls the Hall magnet, expires boss maintenance mode, sends the welcome HMAC
+ * challenge on new connections, drains `sBleRxQueue`, resolves expired pre-alarms
+ * (consulting Supabase boss presence before sending a Max-priority Ntfy alert),
+ * enforces idle BLE advertising timeout, and pushes `live_stream` updates every 3 s.
+ */
 void bleLoop() {
     checkMagnetTrigger();
     isBossMaintenanceActive();
 
+    // Send an immediate HMAC challenge when a phone connects.
+    if (gBleSendWelcomeChallenge && gDeviceConnected) {
+        gBleSendWelcomeChallenge = false;
+        gCurrentNonce = generateRandomNonce();
+        diagAdd("[BLE] Telefon csatlakozott – HMAC kihívás (nonce) generálva.");
+        JsonDocument chDoc;
+        chDoc["type"] = "challenge";
+        chDoc["nonce"] = gCurrentNonce;
+        chDoc["server"] = gBleDeviceName;
+        chDoc["boss_present"] = isBossMaintenanceActive();
+        chDoc["remaining_sec"] = getBossMaintenanceRemainingSec();
+        String out;
+        serializeJson(chDoc, out);
+        sendBleResponse(out);
+    }
+
+    // Drain queued GATT RX writes from NimBLE task context on Core 1.
+    if (sBleRxQueue) {
+        BleRxQueueItem rxItem;
+        while (xQueueReceive(sBleRxQueue, &rxItem, 0) == pdTRUE) {
+            processSingleBleGattCommand(rxItem.payload);
+        }
+    }
+
+    // Evaluate pending movement pre-alarm after the 5.5 s BLE grace period expires.
     if (gPendingAlarmActive) {
         if (isBossMaintenanceActive()) {
             gPendingAlarmActive = false;
@@ -1113,8 +1442,9 @@ void bleLoop() {
             if (!suppressedByCloud) {
                 String alertMsg = "RIASZTAS! Illetektelen kaptarmozgas/doles (" + gPendingAlarmMac + "): " + gPendingAlarmReason + " (Nincs Foni BLE vagy Supabase jelenlet!)";
                 diagAdd("[RIASZTÁS] " + alertMsg);
-                if (gData.active) {
+                if (gData.active && lockModemBus(15000UL)) {
                     ntfy.send(alertMsg.c_str(), "KAPTAR RIASZTAS!", NtfyPriority::Max);
+                    unlockModemBus();
                 }
             }
 #endif
@@ -1124,6 +1454,7 @@ void bleLoop() {
         }
     }
 
+    // Enforce idle BLE advertising timeout and stream periodic status while connected.
     if (!gBleActive) return;
 
     if (!gDeviceConnected && (long)(millis() - gBleTimeout) >= 0) {

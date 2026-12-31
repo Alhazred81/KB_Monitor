@@ -1,6 +1,15 @@
+// Unified colony diagnostics, task queue, and primary action-button builder for HiveDetailSheet.
+// Aggregates sensor anomalies, overdue/scheduled tasks, bee escapement, cleaning supers,
+// Varroa board checks, feeder alerts, and glove-friendly action buttons.
+
 part of 'hive_detail_sheet.dart';
 
+/// Diagnostics, scheduled task queue, and inspection/treatment action buttons.
 extension _HiveDetailTasksExt on _HiveDetailSheetState {
+  /// Builds the unified status & task summary card combining:
+  /// 1. Collapsible next-task & upcoming-task list with urgency styling.
+  /// 2. Colony health status header and inline diagnostic issue rows.
+  /// 3. Collapsible inspection, treatment, classification, and disease buttons.
   Widget _buildUnifiedStatusAndTaskCard(
     BuildContext context,
     HiveData hive,
@@ -8,6 +17,8 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
   ) {
     final now = DateTime.now();
 
+    // Collect all active diagnostic warnings across diseases, manual statuses,
+    // overdue tasks, structural checks, and live sensor thresholds.
     final List<Map<String, dynamic>> diagnosticIssues = [];
 
     if (hive.isQuarantined) {
@@ -137,6 +148,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       });
     }
 
+    // Prioritize acoustic anomalies detected during the 15-min locked-hive monitoring.
     if (hive.isLocked && hive.acousticColonyStatus != 'green') {
       diagnosticIssues.add({
         'icon': Icons.hearing_disabled,
@@ -205,6 +217,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       });
     }
 
+    // Derive overall status card color, icon, title, and contextual help copy.
     final bool isAllGreen =
         diagnosticIssues.isEmpty && hive.worstStatus == 'green';
     final bool isQuietLock = hive.isLocked;
@@ -234,7 +247,8 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
     } else {
       final effStatus = hive.worstStatus;
       String? customHelpMsg;
-      if (hive.isLocked && hive.acousticColonyStatus != 'green') {
+      // Prioritize acoustic anomalies detected during the 15-min locked-hive monitoring.
+    if (hive.isLocked && hive.acousticColonyStatus != 'green') {
         statusColor = Colors.redAccent;
         statusIcon = Icons.warning_rounded;
         statusTitle =
@@ -274,10 +288,13 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
     final bool hasManualStatusIssue =
         diagnosticIssues.any((i) => i['isManualStatus'] == true);
 
+    // Build a normalized list of actionable tasks from repository schedules
+    // plus synthetic tasks derived from live hive hardware/workflow state.
     final List<Map<String, dynamic>> allTasks = [];
 
     for (var t in repository.scheduledTasks) {
       if (t.hiveId == hive.id && !t.isCompleted) {
+        // Escapement tasks are synthesized directly from the live board element below.
         if (t.id.contains('ESCAPEMENT') || t.title.contains('Méhszöktetés')) {
           continue;
         }
@@ -292,6 +309,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       }
     }
 
+    // Ensure the 3-day closed-cage to chew-out switch task is surfaced while in cage mode.
     if (hive.queenReplacementState == 'introduced_cage') {
       final cageStart = hive.queenIntroducedAt ?? now;
       final dueDate = repository.computeQueenCageDueDate(cageStart);
@@ -311,6 +329,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       }
     }
 
+    // Surface live escapement harvest task targeting sunrise + 1 hour the next morning.
     final int escapementIndex = hive.boxes.indexWhere(
       (b) => b.type == 'escapement' || b.name.toLowerCase().contains('szöktet'),
     );
@@ -334,6 +353,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       });
     }
 
+    // Surface cleaning-super removal task when post-extraction supers are on the hive.
     final int cleaningIndex = hive.boxes.indexWhere(isCleaningSuperBox);
     if (cleaningIndex != -1) {
       final cleaningBox = hive.boxes[cleaningIndex];
@@ -355,6 +375,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       });
     }
 
+    // Add Varroa board check tasks for any inserted bottom board.
     for (var box in hive.boxes) {
       if (box.type == 'bottom' && box.isActive) {
         final start =
@@ -374,6 +395,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       }
     }
 
+    // Add feeder refill task when syrup drops to <= 20% while feeding is enabled.
     if (hive.hasFeeder &&
         hive.feederLevelPercent <= 20.0 &&
         hive.feedingMode != 'off') {
@@ -387,6 +409,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       });
     }
 
+    // Prioritize acoustic anomalies detected during the 15-min locked-hive monitoring.
     if (hive.isLocked && hive.acousticColonyStatus != 'green') {
       allTasks.insert(0, {
         'id': 'ACOUSTIC_ALERT_${hive.id}',
@@ -398,6 +421,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       });
     }
 
+    // Add urgent inspection task for red/flashing-red hives unless suppressed by active treatment.
     final bool hasActiveMiteTreatment = hive.hasActiveMiteTreatment;
     final bool hasCriticalTempOrWeight =
         (hive.temp > 0 && (hive.temp < 32.0 || hive.temp > 38.0)) ||
@@ -417,10 +441,12 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       });
     }
 
+    // Chronologically sort tasks so the earliest / most overdue item leads.
     allTasks.sort(
       (a, b) => (a['date'] as DateTime).compareTo(b['date'] as DateTime),
     );
 
+    // Maps an urgency code string to its foreground accent color.
     Color taskUrgencyColor(String urgencyCode) {
       switch (urgencyCode) {
         case 'flashing_red':
@@ -438,6 +464,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       }
     }
 
+    // Maps an urgency code string to its badge fill color.
     Color taskUrgencyBgColor(String urgencyCode) {
       switch (urgencyCode) {
         case 'flashing_red':
@@ -456,6 +483,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       }
     }
 
+    // Formats a human-readable due-date/countdown label for a task map.
     String formatTaskDueLabel(Map<String, dynamic> taskMap) {
       final DateTime targetDate = taskMap['date'] as DateTime;
       final int diffDays = computeTaskDiffDays(targetDate, now: now);
@@ -485,6 +513,7 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
       return '$diffDays nap múlva (${targetDate.month.toString().padLeft(2, '0')}.${targetDate.day.toString().padLeft(2, '0')})';
     }
 
+    // Resolves the urgency level code for a synthetic or scheduled task map.
     String resolveTaskMapUrgency(Map<String, dynamic> taskMap) {
       final DateTime targetDate = taskMap['date'] as DateTime;
       final String tType = (taskMap['type'] ?? '').toString();
@@ -1312,6 +1341,9 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
     );
   }
 
+  /// Renders the primary action button for the top-ranked task in [next],
+  /// dispatching lock warnings, queen dialog steps, oxalic-feeder guards,
+  /// syrup refills, or the Varroa counter screen as appropriate.
   Widget _buildTaskActionButton(
     BuildContext context,
     Map<String, dynamic> next,
@@ -1486,6 +1518,9 @@ extension _HiveDetailTasksExt on _HiveDetailSheetState {
     );
   }
 
+  /// Builds the responsive 2x2 or 4-across row of large glove-friendly action
+  /// buttons (Investigations, Treatments, Classification, Diseases).
+  /// Hidden when blocking boxes (e.g. supers/escapement) prevent treatment.
   Widget _buildGloveFriendlyActionButtons(
     BuildContext context,
     HiveData hive,

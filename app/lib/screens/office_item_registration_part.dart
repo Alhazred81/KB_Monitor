@@ -1,8 +1,14 @@
+/// New item registration wizard for [OfficeDashboardScreen].
+///
+/// Implements [ItemRegistrationScreen], a three-step workflow to scan or
+/// generate a QR code, optionally pair an NFC tag UID, and assign a catalog
+/// box/accessory type before saving to a compatible hive or inventory log.
 part of 'office_dashboard_screen.dart';
 
 // ============================================================================
-// DEDIKÁLT KÉPERNYŐ: ÚJ OBJEKTUMOK REGISZTRÁCIÓJA
+// DEDICATED SCREEN: NEW OBJECT REGISTRATION
 // ============================================================================
+/// Three-step wizard screen for registering new hive boxes, accessories, and site assets.
 class ItemRegistrationScreen extends StatefulWidget {
   final HiveRepository repository;
   final List<CatalogItem> catalogs;
@@ -17,6 +23,8 @@ class ItemRegistrationScreen extends StatefulWidget {
   State<ItemRegistrationScreen> createState() => _ItemRegistrationScreenState();
 }
 
+/// State for [ItemRegistrationScreen], managing camera scanning, wizard step
+/// transitions, input validation, and session-registered item history.
 class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
   final MobileScannerController _officeScannerCtrl = MobileScannerController(
     formats: const [
@@ -45,6 +53,7 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
     super.dispose();
   }
 
+  /// Scans all registered hive boxes to find the next unused sequential number for [prefix].
   int _getNextAvailableSerial(String prefix) {
     int maxSerial = 0;
     final RegExp regex = RegExp('^${prefix}_(\\d+)\$');
@@ -68,14 +77,30 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
     return maxSerial + 1;
   }
 
+  /// Formats a [prefix] and zero-padded 7-digit [number] into an asset code (e.g. `B_0000001`).
   String _formatCode(String prefix, int number) {
     return '${prefix}_${number.toString().padLeft(7, '0')}';
   }
 
+  /// Validates a scanned or entered QR asset [code], checks uniqueness, infers
+  /// its catalog category from its prefix, and advances to Step 2 (NFC pairing).
   void _handleQrSelected(String code) {
-    final clean = code.trim().toUpperCase();
+    final validation = ScanInputValidator.validateAssetCode(code);
+    if (!validation.isValid) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            validation.errorReason ?? 'Érvénytelen QR/eszközkód formátum!',
+          ),
+          backgroundColor: Colors.red.shade800,
+        ),
+      );
+      return;
+    }
+    final clean = validation.sanitizedValue.toUpperCase();
     if (clean.isEmpty) return;
 
+    // Prevent registering an asset code that already exists in the repository.
     final existing = widget.repository.findElementByCode(clean);
     if (existing != null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -87,6 +112,7 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
       return;
     }
 
+    // Infer target catalog category from code prefix (A_ -> accessory, C_ -> site, else box).
     setState(() {
       _scannedQr = clean;
       _isCameraScanning = false;
@@ -99,13 +125,36 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
     });
   }
 
+  /// Validates an optional [nfcId] UID (or skips when blank) and advances to Step 3 (type selection).
   void _handleNfcSelected(String nfcId) {
+    final trimmed = nfcId.trim();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _scannedNfc = '';
+        _currentStep = 2;
+      });
+      return;
+    }
+    final validation = ScanInputValidator.validateNfcUid(trimmed);
+    if (!validation.isValid) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            validation.errorReason ?? 'Érvénytelen NFC UID formátum!',
+          ),
+          backgroundColor: Colors.red.shade800,
+        ),
+      );
+      return;
+    }
     setState(() {
-      _scannedNfc = nfcId.trim();
+      _scannedNfc = validation.sanitizedValue;
       _currentStep = 2;
     });
   }
 
+  /// Creates a [BoxElement] for the chosen [item], attaches it to the first
+  /// compatible non-quarantined hive (or logs it into inventory), and resets or closes.
   void _handleTypeSelected(CatalogItem item, {bool closeAfterSave = false}) {
     final newBox = BoxElement(
       name: item.label,
@@ -116,6 +165,7 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
       status: 'green',
     );
 
+    // Try placing the registered element onto a compatible active hive; otherwise log as warehouse stock.
     bool attachedToHive = false;
     if (widget.repository.hives.isNotEmpty) {
       final targetHive = widget.repository.hives.cast<HiveData?>().firstWhere(
@@ -158,6 +208,7 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
     if (closeAfterSave) {
       Navigator.pop(context);
     } else {
+      // Reset wizard state for registering the next item in the same session.
       setState(() {
         _sessionRegisteredItems.insert(0, newBox);
         _scannedQr = '';
@@ -169,6 +220,7 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
     }
   }
 
+  /// Builds a clickable step badge for the 3-step wizard progress header.
   Widget _buildStepBadge(int stepIndex, String title, IconData icon) {
     final bool isActive = _currentStep == stepIndex;
     final bool isDone = _currentStep > stepIndex;
@@ -214,12 +266,14 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Compute suggested next serial codes and filter catalog types for the detected category.
     final String nextB = _formatCode('B', _getNextAvailableSerial('B'));
     final String nextA = _formatCode('A', _getNextAvailableSerial('A'));
     final List<CatalogItem> dynamicOptions = widget.catalogs
         .where((c) => c.category == _detectedCategory)
         .toList();
 
+    // Intercept system back button while the camera scanner overlay is active.
     return PopScope(
       canPop: !_isCameraScanning,
       onPopInvokedWithResult: (didPop, result) {
@@ -256,6 +310,7 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              // Wizard step progress header (1. QR -> 2. NFC -> 3. Type).
               Row(
                 children: [
                   _buildStepBadge(0, '1. QR-kód', Icons.qr_code_scanner),
@@ -267,6 +322,7 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
               ),
               const SizedBox(height: 18),
 
+              // Step 1: Acquire QR asset code via camera scan, auto-next serial buttons, or manual entry.
               if (_currentStep == 0)
                 Container(
                   padding: const EdgeInsets.all(16),
@@ -524,6 +580,7 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
                     ],
                   ),
                 )
+              // Step 2: Pair an optional NFC tag UID or skip directly to type selection.
               else if (_currentStep == 1)
                 Container(
                   padding: const EdgeInsets.all(16),
@@ -601,6 +658,7 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
                     ],
                   ),
                 )
+              // Step 3: Select the catalog item type matching the scanned code category.
               else if (_currentStep == 2)
                 Container(
                   padding: const EdgeInsets.all(16),
@@ -670,6 +728,7 @@ class _ItemRegistrationScreenState extends State<ItemRegistrationScreen> {
                   ),
                 ),
 
+              // Recently registered items from the current wizard session.
               if (_sessionRegisteredItems.isNotEmpty) ...[
                 const SizedBox(height: 20),
                 const Text(

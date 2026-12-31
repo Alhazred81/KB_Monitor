@@ -1,3 +1,7 @@
+// Core apiary domain library defining beehive telemetry, colony evaluation,
+// queen replacement, automated feeding schedules, tower capacity/role logic,
+// and diagnostic health/quarantine state. Aggregates the `models/*.dart` part files.
+
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -8,16 +12,33 @@ part 'models/hive_model_devices.dart';
 part 'models/hive_model_logs.dart';
 part 'models/hive_model_frames.dart';
 
+/// Metadata describing a hive's queen bee, breeding lineage, and replacement state.
 class QueenData {
+  /// Queen identifier or ear-tag / marking number.
   final String id;
+
+  /// Queen breed, ecotype, or origin label.
   final String origin;
+
+  /// Birth year / vintage string (used for standard international queen color coding).
   final String vintage;
+
+  /// Whether the queen is currently alive and present in the colony.
   final bool isAlive;
+
+  /// Flag indicating the queen is marked for replacement due to age or poor performance.
   bool needsReplacement;
+
+  /// Optional queen breeder name or apiary source.
   final String? breeder;
+
+  /// Optional maternal genetic line identifier.
   final String? motherLine;
+
+  /// Optional paternal (drone) genetic line identifier.
   final String? fatherLine;
 
+  /// Creates a [QueenData] record.
   QueenData({
     required this.id,
     required this.origin,
@@ -29,6 +50,7 @@ class QueenData {
     this.fatherLine,
   });
 
+  /// Serializes this [QueenData] to camelCase JSON.
   Map<String, dynamic> toJson() => {
     'id': id,
     'origin': origin,
@@ -40,6 +62,7 @@ class QueenData {
     'fatherLine': fatherLine,
   };
 
+  /// Deserializes a [QueenData] from either camelCase local JSON or snake_case Supabase fields.
   factory QueenData.fromJson(Map<String, dynamic> json) => QueenData(
     id: (json['id'] ?? json['queen_number'] ?? '').toString(),
     origin: (json['origin'] ?? 'Ismeretlen').toString(),
@@ -63,22 +86,52 @@ class QueenData {
   );
 }
 
+/// Colony breeding and trait evaluation scores (using `'+'`, `'0'`, `'-'` ratings)
+/// together with free-form inspection notes.
 class EvaluationData {
+  /// Honey gathering / foraging performance rating.
   String gathering;
+
+  /// Gentleness / temperament rating on frames.
   String temperament;
+
+  /// Hygienic behavior (uncapping/removal of dead brood) rating.
   String hygiene;
+
+  /// Winter food consumption efficiency rating.
   String consumption;
+
+  /// Pollen foraging intensity rating.
   String pollenCollection;
+
+  /// Comb-building speed and regularity rating.
   String building;
+
+  /// Propolis deposition tendency rating.
   String propolis;
+
+  /// Non-swarming / swarm tendency rating.
   String swarming;
+
+  /// Robbing resistance / non-robbing behavior rating.
   String robbing;
+
+  /// General brood/adult disease resistance rating.
   String diseaseResistance;
+
+  /// Varroa mite tolerance / grooming resistance rating.
   String miteResistance;
+
+  /// Brood build-up and colony reproduction rating.
   String reproduction;
+
+  /// Overwintering survival and spring build-up rating.
   String winterSurvival;
+
+  /// Free-form beekeeper grading and inspection remarks.
   String notes;
 
+  /// Creates an [EvaluationData] with neutral `'0'` defaults.
   EvaluationData({
     this.gathering = '0',
     this.temperament = '0',
@@ -96,6 +149,7 @@ class EvaluationData {
     this.notes = '',
   });
 
+  /// Serializes all trait ratings and notes to JSON.
   Map<String, dynamic> toJson() => {
     'gathering': gathering,
     'temperament': temperament,
@@ -113,6 +167,7 @@ class EvaluationData {
     'notes': notes,
   };
 
+  /// Deserializes an [EvaluationData] from JSON, defaulting missing fields to `'0'`.
   factory EvaluationData.fromJson(Map<String, dynamic> json) => EvaluationData(
     gathering: json['gathering']?.toString() ?? '0',
     temperament: json['temperament']?.toString() ?? '0',
@@ -131,33 +186,83 @@ class EvaluationData {
   );
 }
 
+/// Primary domain aggregate representing a monitored beehive, its live sensor
+/// telemetry, tower structure, feeding state, queen/acoustic lock, strengthening
+/// history, and multi-factor diagnostic health status.
 class HiveData {
+  /// Unique hive or monitor MAC identifier.
   final String id;
+
+  /// Human-readable hive name.
   String name;
+
+  /// GPS coordinates on the apiary map.
   LatLng location;
+
+  /// Base or manually assigned status code (`'green'`, `'yellow'`, `'orange'`, `'red'`, `'flashing_red'`, `'purple'`).
   String status;
+
+  /// Internal brood-nest temperature in °C.
   double temp;
+
+  /// Internal relative humidity percentage (`0–100`).
   double humidity;
+
+  /// External ambient temperature measured at the hive in °C.
   double extTemp;
+
+  /// External ambient relative humidity percentage (`0–100`).
   double extHumidity;
+
+  /// Total hive scale weight in kilograms.
   double weight;
+
+  /// Monitor battery voltage in Volts.
   double batteryVoltage;
+
+  /// Acoustic zero-crossing rate / buzz frequency proxy in Hz (`<= 0` indicates mic error).
   double zcr;
+
+  /// Remaining syrup volume in the hive feeder in liters.
   double syrupLiters;
+
+  /// Computed swarm probability index (`0–100`, `>= 70` triggers `'purple'` alert).
   double swarmIndex;
+
+  /// Average daily varroa mite drop count from bottom-board monitoring.
   double dailyVarroaDrop;
+
+  /// Optional queen metadata for this colony.
   QueenData? queen;
+
+  /// Breeding and behavioral evaluation scores for this colony.
   EvaluationData evaluation;
+
+  /// Assigned colony role/function (e.g., `'gyujto_mez'`, `'dajka'`, `'selejt'`, `'hans'`).
   String familyFunction;
+
+  /// Ordered stack of physical elements (bottom board, boxes, accessories, roof) from bottom to top.
   List<BoxElement> boxes;
+
+  /// Human-readable backend/telemetry connection status string.
   String serverConnection;
+
+  /// Active treatment or management protocol slug (e.g., `'oxalsav_egyszeri'`, `'hans'`, `'demaree'`).
   String? protocol;
-  List<String> reportedDiseases; // Lejelentett aktív betegségek azonosítói
-  DateTime updatedAt; // Kaptár beállítások utolsó módosítása (UTC) a Last-Write-Wins szinkronhoz
-  DateTime towerUpdatedAt; // Toronyszerkezet / fiókok utolsó módosítása (UTC) a Last-Write-Wins szinkronhoz
 
-  double? entranceHeading; // Kaptár kijáró / repülőnyílás tájolása fokban (0 - 360°, Észak = 0°)
+  /// List of currently reported active disease keys (see [kHiveDiseaseLabels]).
+  List<String> reportedDiseases;
 
+  /// UTC timestamp of the last hive settings change for Last-Write-Wins sync.
+  DateTime updatedAt;
+
+  /// UTC timestamp of the last tower/box structure change for Last-Write-Wins sync.
+  DateTime towerUpdatedAt;
+
+  /// Compass orientation of the hive entrance in degrees (`0–360°`, North = `0°`).
+  double? entranceHeading;
+
+  /// Human-readable 8-point Hungarian compass direction and degree string for [entranceHeading].
   String get entranceHeadingText {
     if (entranceHeading == null) return 'Nincs megadva';
     int h = entranceHeading!.round() % 360;
@@ -172,20 +277,43 @@ class HiveData {
     return '$h°';
   }
 
-  // --- ETETŐ & SZIRUPADAGOLÁS BEÁLLÍTÁSOK (Csak ha van felhelyezett etető) ---
-  String feedingMode; // 'off', 'manual', 'auto_stim', 'smart_sensor'
-  double
-  feedingMaxLiters; // Egyszerre kiadható maximum mennyiség vagy napi max keret
-  int feedingIntervalHours; // Időzített serkentés időköz órában (1, 2, 3, 4, max 6 óra)
-  int feedingIntervalDays; // Visszafelé kompatibilitáshoz
-  int feedingStopBeforeSunsetMinutes; // Napnyugta előtt hány perccel álljon le (60, 90, 120 perc)
-  double
-  feedingPortionLiters; // Mikro-adag mérete smart módban (pl. 0.15 - 0.3 L)
-  double feederLevelPercent; // Ultrahangos/nyomás alapú szintmérés (0 - 100%)
-  int feederCalibEmptyMm; // Üres tartály távolsága a szenzortól mm-ben (0%)
-  int feederCalibFullMm; // Tele tartály távolsága a szenzortól mm-ben (100%)
-  int feederRawDistanceMm; // Aktuális mért ultrahang távolság mm-ben
+  // --- FEEDER & SYRUP DOSING SETTINGS (applicable only when a feeder is mounted) ---
+
+  /// Feeding mode: `'off'`, `'manual'`, `'auto_stim'`, `'smart_sensor'`, `'winter_feed'`, or `'emergency_feed'`.
+  String feedingMode;
+
+  /// Maximum syrup volume deliverable per dose or daily cap in liters.
+  double feedingMaxLiters;
+
+  /// Timed stimulation interval in hours (`1, 2, 3, 4`, max `6` hours).
+  int feedingIntervalHours;
+
+  /// Legacy day-based interval preserved for backward compatibility.
+  int feedingIntervalDays;
+
+  /// Minutes before sunset when smart feeding must stop (`60`, `90`, or `120` min).
+  int feedingStopBeforeSunsetMinutes;
+
+  /// Micro-portion volume in liters for smart sensor mode (e.g., `0.15–0.3 L`).
+  double feedingPortionLiters;
+
+  /// Ultrasonic/pressure-measured syrup fill level in the roof feeder (`0–100%`).
+  double feederLevelPercent;
+
+  /// Ultrasonic sensor distance in mm corresponding to an empty feeder (`0%`).
+  int feederCalibEmptyMm;
+
+  /// Ultrasonic sensor distance in mm corresponding to a full feeder (`100%`).
+  int feederCalibFullMm;
+
+  /// Latest raw ultrasonic distance reading in millimeters.
+  int feederRawDistanceMm;
+
+  // Backing field for explicit feeder alert states (`'blinking_red'`, `'orange'`).
   String _customFeederStatus;
+
+  /// Computes the effective feeder indicator color (`'blinking_red'`, `'orange'`,
+  /// `'red'`, `'yellow'`, or `'green'`) from alerts, refill queue/SZTOJ, and level.
   String get feederStatus {
     if (_customFeederStatus == 'blinking_red') return 'blinking_red';
     if (_customFeederStatus == 'orange' &&
@@ -199,26 +327,45 @@ class HiveData {
   }
 
   set feederStatus(String val) => _customFeederStatus = val;
-  String? pairedTankId; // Automatikusan vagy kézzel párosított sziruptartály (pl. 'ABC tartály')
-  bool
-  isAutoPaired; // A szerver automatikusan összelőtte-e szintemelkedés alapján
-  bool isQueuedForRefill; // Utántöltési kérelem aktív vagy sorban áll
-  int
-  sztojRemainingSeconds; // SZTOJ esetén hátralevő várakozási idő másodpercben
-  String? feederStatusMessage; // Részletes állapot vagy hibaüzenet
 
-  // --- AUTOMATA ETETÉSI TERV (hot-reload biztos, nullable mezők) ---
-  // Mód: 'off', 'smart_sensor' / 'auto_stim' (serkentő), 'winter_feed' (őszi feletetés),
-  // 'emergency_feed' (ínségetetés), 'manual' (kézi)
-  DateTime? feedingFromDate; // Etetési időszak kezdete (null = azonnal)
-  DateTime? feedingUntilDate; // Etetési időszak vége (null = visszavonásig)
-  bool? _antiRobbing; // Rablásvédelem (alapból BE)
+  /// Identifier of the manually or automatically paired syrup tank (e.g., `'ABC tartály'`).
+  String? pairedTankId;
+
+  /// Whether the server auto-paired this hive to a tank based on simultaneous fill-level rise.
+  bool isAutoPaired;
+
+  /// Whether a syrup refill request is currently active or queued.
+  bool isQueuedForRefill;
+
+  /// Remaining wait time in seconds for a SZTOJ operation.
+  int sztojRemainingSeconds;
+
+  /// Optional detailed feeder status or error message.
+  String? feederStatusMessage;
+
+  // --- AUTOMATED FEEDING SCHEDULE (hot-reload-safe nullable fields) ---
+  // Supported modes: 'off', 'smart_sensor' / 'auto_stim' (stimulative),
+  // 'winter_feed' (autumn bulk feed), 'emergency_feed' (starvation rescue), 'manual'.
+
+  /// Optional start date of the automated feeding window (`null` = active immediately).
+  DateTime? feedingFromDate;
+
+  /// Optional end date of the automated feeding window (`null` = active until turned off).
+  DateTime? feedingUntilDate;
+
+  // Hot-reload-safe backing field for anti-robbing protection (enabled by default).
+  bool? _antiRobbing;
+
+  /// Whether anti-robbing daylight/temperature gating is active (`true` by default).
   bool get antiRobbing => _antiRobbing ?? true;
   set antiRobbing(bool v) => _antiRobbing = v;
 
+  /// Whether the current [feedingMode] is a bulk feeding mode (`winter_feed` or `emergency_feed`).
   bool get isBulkFeedingMode =>
       feedingMode == 'winter_feed' || feedingMode == 'emergency_feed';
 
+  /// Returns `true` if [now] (or the current local date) falls inclusively within
+  /// `[feedingFromDate, feedingUntilDate]`.
   bool isWithinFeedingPeriod([DateTime? now]) {
     final d = now ?? DateTime.now();
     final day = DateTime(d.year, d.month, d.day);
@@ -235,24 +382,40 @@ class HiveData {
     return true;
   }
 
-  // --- ANYACSERE & LAKAT MEZŐK ---
-  String? queenReplacementState; // null / 'none', 'needs_replacement', 'queen_removed', 'introduced_cage', 'introduced_chewout'
-  DateTime?
-  queenIntroducedAt; // Anyabehelyezés időpontja (3 napos vizsgálathoz)
-  DateTime?
-  lockedUntil; // Zárolás lejárati ideje (kirágós anyabeadás esetén kb. 2 hét)
-  String? lockReason; // Zárolás oka (pl. 'Új anya kirágósra adva')
-  bool isAcousticSentinelActive; // Fokozott akusztikai felügyelet (kirágós lakat alatt sűrített hallgatózás)
-  int acousticSampleIntervalMinutes; // Mintavételezési időköz (alapesetben 60 perc, lakat alatt 15 perc)
+  // --- QUEEN REPLACEMENT & HIVE LOCK FIELDS ---
 
-  // --- TORONYMAGASSÁG KORLÁTOK ---
-  // • 1 teljes + 4 db 1/2-Dadant fiók (= 1.0 + 4×0.5 = 3.0 teljes fiók-egyenérték) magasságig
-  //   még pont NINCS szükség spaniferre!
-  // • Efölött (> 3.0, pl. 1 teljes + 5–6 db 1/2-Dadant, vagy 3.5–4.0 egyenérték) minimum spanifer kell!
-  // • Maximum: 4.0 teljes fiók-egyenérték (4 teljes, vagy 1 teljes + 6 db 1/2-Dadant, vagy 8 db 1/2 fiók).
+  /// Queen replacement workflow state (`null` / `'none'`, `'needs_replacement'`,
+  /// `'queen_removed'`, `'introduced_cage'`, `'introduced_chewout'`).
+  String? queenReplacementState;
+
+  /// Timestamp when a new queen was introduced (used to schedule the 3-day check).
+  DateTime? queenIntroducedAt;
+
+  /// Expiry timestamp of a hive disturbance lock (typically ~2 weeks for chew-out queen introduction).
+  DateTime? lockedUntil;
+
+  /// Human-readable reason for the hive lock (e.g., `'Új anya kirágósra adva'`).
+  String? lockReason;
+
+  /// Whether heightened acoustic surveillance is active during a chew-out queen lock.
+  bool isAcousticSentinelActive;
+
+  /// Acoustic sampling interval in minutes (60 min normally, 15 min under sentinel lock).
+  int acousticSampleIntervalMinutes;
+
+  // --- TOWER HEIGHT LIMITS ---
+  // - Up to 1 full + 4 x 1/2-Dadant boxes (= 1.0 + 4 * 0.5 = 3.0 full-box equivalents),
+  //   a ratchet strap (spanifer) is NOT yet required.
+  // - Above 3.0 (e.g., 1 full + 5-6 x 1/2-Dadant, or 3.5-4.0 equivalents), a ratchet strap is required.
+  // - Hard maximum: 4.0 full-box equivalents (4 full boxes, 1 full + 6 half, or 8 half boxes).
+
+  /// Full-box equivalent threshold above which ratchet-strap securing is required (`3.0`).
   static const double kSpaniferWarningThreshold = 3.0;
+
+  /// Maximum safe hive tower capacity in full-box equivalents (`4.0`).
   static const double kMaxFullBoxEquivalent = 4.0;
 
+  /// Formats a box-equivalent [value] as an integer string when whole, or with 1 decimal place otherwise.
   static String formatBoxEquivalent(double value) {
     if ((value - value.roundToDouble()).abs() < 0.01) {
       return value.round().toString();
@@ -260,8 +423,8 @@ class HiveData {
     return value.toStringAsFixed(1);
   }
 
-  /// A kaptáron lévő fészek/méztér/lépépítő/szaporító fiókok összmagassága teljes fiók egyenértékben
-  /// (1/2 Dadant / 1/2 NB / 1/2 Langstroth = 0.5, teljes fiók = 1.0)
+  /// Total height of frame boxes (brood, honey, comb builder, propagation) on this hive
+  /// expressed in full-box equivalents (half box = `0.5`, full box = `1.0`).
   double get fullBoxEquivalentCount {
     double sum = 0.0;
     for (final b in boxes) {
@@ -270,49 +433,66 @@ class HiveData {
     return sum;
   }
 
+  /// Formatted string representation of [fullBoxEquivalentCount].
   String get formattedBoxEquivalent =>
       formatBoxEquivalent(fullBoxEquivalentCount);
 
-  /// 3 teljes fiók (vagy 6 db 1/2 fiók) felett minimum spaniferes rögzítés szükséges!
+  /// Whether the tower exceeds 3 full-box equivalents and requires ratchet-strap securing.
   bool get requiresSpanifer =>
       fullBoxEquivalentCount > kSpaniferWarningThreshold + 1e-6;
 
-  /// Elérte-e a maximális 4 teljes fióknyi magasságot
+  /// Whether the tower has reached the maximum capacity of 4.0 full-box equivalents.
   bool get isAtMaxBoxCapacity =>
       fullBoxEquivalentCount >= kMaxFullBoxEquivalent - 1e-6;
 
+  /// Returns `true` if adding [box] stays within [kMaxFullBoxEquivalent] (with floating-point tolerance).
   bool canFitAdditionalBox(BoxElement box) {
     final added = box.fullBoxEquivalent;
     if (added <= 0.0) return true;
     return (fullBoxEquivalentCount + added) <= kMaxFullBoxEquivalent + 1e-6;
   }
 
-  // --- NÉPESSÉG FELERŐSÍTÉS & VISSZAESÉS FIGYELÉS (Hot-reload biztos háttérmezőkkel) ---
-  static const int kFreshStrengtheningCooldownDays =
-      60; // 60 napig (~2 fiasítási ciklus) nem kaphat Rekorder státuszt
-  DateTime? lastStrengthenedAt; // Mikor erősítettük fel utoljára fias kerettel / dajkaméhekkel
-  int? _strengtheningCount; // Hányszor kellett már felerősíteni a családot
+  // --- COLONY STRENGTHENING & RELAPSE MONITORING (hot-reload-safe backing fields) ---
+
+  /// Cooldown in days (~2 brood cycles) during which a strengthened colony cannot earn Rekorder status.
+  static const int kFreshStrengtheningCooldownDays = 60;
+
+  /// Timestamp when the colony was last strengthened with brood frames or nurse bees.
+  DateTime? lastStrengthenedAt;
+
+  // Hot-reload-safe counter of how many times this colony has needed strengthening.
+  int? _strengtheningCount;
+
+  /// Number of times this colony has been strengthened.
   int get strengtheningCount => _strengtheningCount ?? 0;
   set strengtheningCount(int val) => _strengtheningCount = val;
 
-  double? weightAtStrengthening; // Felerősítés utáni induló súly a relatív visszaesés méréséhez
+  /// Baseline weight recorded right after strengthening to detect relative decline.
+  double? weightAtStrengthening;
 
-  bool? _hasRelapsedAfterStrengthening; // Felerősítés után ismét legyengült (tartós hiba / felkiáltójel)
+  // Hot-reload-safe flag indicating relapse after strengthening.
+  bool? _hasRelapsedAfterStrengthening;
+
+  /// Whether the colony weakened again after strengthening (chronic issue / `!` warning).
   bool get hasRelapsedAfterStrengthening =>
       _hasRelapsedAfterStrengthening ?? false;
   set hasRelapsedAfterStrengthening(bool val) =>
       _hasRelapsedAfterStrengthening = val;
 
-  String? relapseReason; // Konkrét ok (pl. elmaradás a többi család súlyától / fiasításától)
+  /// Specific reason explaining why a post-strengthening relapse was flagged.
+  String? relapseReason;
 
-  bool? _isApiaryRekorder; // Telephelyi rangsor alapján valóban a legkiemelkedőbb (max top 20%) család-e
+  // Hot-reload-safe flag set by apiary-wide ranking (top <= 20% performers).
+  bool? _isApiaryRekorder;
+
+  /// Whether this colony ranks in the apiary's top performing tier (max top 20%).
   bool get isApiaryRekorder => _isApiaryRekorder ?? false;
   set isApiaryRekorder(bool val) => _isApiaryRekorder = val;
 
+  /// Resets colony breeding evaluation to neutral (`'0'`) for a newly introduced queen
+  /// ("clean slate"), clearing chronic relapse flags while preserving [lastStrengthenedAt]
+  /// so a recently bolstered or unproven colony cannot immediately become Rekorder.
   void resetEvaluation({String? newQueenId, String? reason}) {
-    // Új anya ("Tiszta lap") esetén a régi anyához kötődő krónikus visszaesés törlődik,
-    // minden bírálati jegy semleges ('0') alapállapotra áll, és a lastStrengthenedAt megmarad,
-    // hogy frissen erősített vagy még nem bizonyított család ne lehessen Rekorder!
     hasRelapsedAfterStrengthening = false;
     relapseReason = null;
     strengtheningCount = 0;
@@ -336,20 +516,23 @@ class HiveData {
     );
   }
 
+  /// Whether this colony has ever been strengthened with external brood or bees.
   bool get wasEverStrengthened =>
       lastStrengthenedAt != null || strengtheningCount > 0;
 
-  /// Frissen felerősített család (60 napon belül kapott fias keretet vagy dajkaméheket):
-  /// nem kaphat Rekorder státuszt, mert az ereje külső segítségből származik.
+  /// Whether the colony was strengthened within the last 60 days; such colonies
+  /// are ineligible for Rekorder status because their strength reflects external aid.
   bool get isFreshlyStrengthened =>
       lastStrengthenedAt != null &&
       DateTime.now().difference(lastStrengthenedAt!).inDays <
           kFreshStrengtheningCooldownDays;
 
+  /// Number of days elapsed since [lastStrengthenedAt] (0 if never strengthened).
   int get strengthenedDaysAgo => lastStrengthenedAt == null
       ? 0
       : DateTime.now().difference(lastStrengthenedAt!).inDays.clamp(0, 9999);
 
+  /// Remaining days before the colony becomes eligible for Rekorder grading (`0` if not in cooldown).
   int get rekorderCooldownDaysRemaining => !isFreshlyStrengthened
       ? 0
       : (kFreshStrengtheningCooldownDays - strengthenedDaysAgo).clamp(
@@ -357,8 +540,8 @@ class HiveData {
           kFreshStrengtheningCooldownDays,
         );
 
-  /// Összehasonlítható fészeksúly (levonva a felhelyezett extra mézterek/fiókok ~2.5 kg-os súlyát),
-  /// hogy a családok egymáshoz viszonyított ereje torzításmentesen mérhető legyen.
+  /// Normalized brood-nest weight subtracting ~2.5 kg per extra super/box above
+  /// the base brood box so colonies of different tower heights can be compared fairly.
   double get comparableNestWeight {
     int extraBoxCount = 0;
     bool seenFirstBrood = false;
@@ -388,9 +571,10 @@ class HiveData {
     return (weight - (extraBoxCount * 2.5)).clamp(0.0, 500.0);
   }
 
-  /// Valódi biológiai / minősítési gyengeség (rutin pollengyűjtő és aljdeszka időzítő nélkül)
+  /// True biological or grading weakness, intentionally ignoring routine
+  /// pollen-trap or bottom-board inspection timers.
   bool get hasIntrinsicWeakness {
-    if (isQuarantined) return false; // A nyúlós karantén külön Hans-protokoll
+    if (isQuarantined) return false; // American foulbrood uses separate Hans protocol
     if (reportedDiseases.isNotEmpty) return true;
     if (status == 'red' || status == 'flashing_red' || status == 'yellow') {
       return true;
@@ -413,28 +597,31 @@ class HiveData {
     return false;
   }
 
-  /// Erősítés után ismét legyengült család (tartós probléma, felkiáltójel figyelmeztetés!)
+  /// Whether a previously strengthened colony has relapsed into weakness (persistent issue, `!` alert).
   bool get isRelapsedAfterStrengthening =>
       !isQuarantined &&
       wasEverStrengthened &&
       (hasRelapsedAfterStrengthening || hasIntrinsicWeakness);
 
+  /// Whether the colony is currently missing a queen or awaiting urgent replacement.
   bool get isQueenReplacementActive =>
       queenReplacementState == 'needs_replacement' ||
       queenReplacementState == 'queen_removed';
 
+  /// Whether the hive is currently under an active disturbance lock (`lockedUntil` in the future).
   bool get isLocked =>
       lockedUntil != null && lockedUntil!.isAfter(DateTime.now());
 
+  /// Rounded-up whole days remaining on the active disturbance lock (`0` if unlocked).
   int get lockedDaysRemaining {
     if (!isLocked) return 0;
     final diff = lockedUntil!.difference(DateTime.now());
     return diff.inDays + (diff.inHours % 24 > 0 ? 1 : 0);
   }
 
-  /// Van-e a toronyban valódi extra fiók-felépítmény az alap (egyetlen) fészekfiókon felül
-  /// (pl. méztér, lépépítő, Demaree, plusz fészekfiók vagy méhszöktető).
-  /// A tetőetető, virágporgyűjtő, propoliszháló, anyarács és szellőző NEM számít fióktoronynak!
+  /// Whether the hive tower has any structural boxes beyond the single base brood box
+  /// (e.g., honey super, comb builder, Demaree, extra brood box, or bee escapement).
+  /// Roof feeders, pollen traps, propolis grids, queen excluders, vents, and treatment strips do NOT count.
   bool get hasExtraBoxes {
     int broodCount = 0;
     for (final b in boxes) {
@@ -474,10 +661,10 @@ class HiveData {
     return false;
   }
 
-  /// Van-e olyan extra fiók/elem a kaptáron, amely kizárja a kezeléseket.
-  /// Méhészeti szabály:
-  /// - Általános kezeléseknél a tetőetető (`feeder`) és a szöktető (`escapement`) FENN MARADHAT!
-  /// - Oxálsavas szublimálásnál a szöktető fenn maradhat, de a tetőetető NEM (ezt a [hasFeeder] külön tiltja).
+  /// Whether the tower contains boxes that block chemical/oxalic treatments.
+  /// Apicultural rule:
+  /// - General treatments allow roof feeders (`feeder`) and escapements (`escapement`) to remain.
+  /// - Oxalic acid sublimation permits escapements but forbids feeders (checked separately via [hasFeeder]).
   bool get hasBlockingBoxesForTreatment {
     for (final b in boxes) {
       if (isRoofBox(b) ||
@@ -495,7 +682,7 @@ class HiveData {
           n.contains('kezelolap')) {
         continue;
       }
-      // Több fészekfiók is lehet fenn gyógyszeres kezeléskor (nem minősül méztérnek)
+      // Multiple brood boxes are allowed during medication treatments (not treated as honey supers).
       if (resolveBoxRole(b) == 'brood_box') {
         continue;
       }
@@ -504,11 +691,14 @@ class HiveData {
     return false;
   }
 
+  /// Formats [lockedUntil] as `YYYY.MM.DD`, or empty string when `null`.
   String get lockedUntilFormatted {
     if (lockedUntil == null) return '';
     return '${lockedUntil!.year}.${lockedUntil!.month.toString().padLeft(2, '0')}.${lockedUntil!.day.toString().padLeft(2, '0')}';
   }
 
+  /// Converts a raw ultrasonic distance measurement ([distanceMm]) into a `0–100%`
+  /// feeder fill level using [feederCalibEmptyMm] and [feederCalibFullMm].
   double calculateLevelFromDistance(int distanceMm) {
     if (feederCalibEmptyMm <= feederCalibFullMm) return 0.0;
     double pct =
@@ -518,7 +708,9 @@ class HiveData {
     return pct.clamp(0.0, 100.0);
   }
 
-  // Szenzoralapú intelligens serkentési ablak ellenőrzése
+  /// Evaluates whether sensor-driven smart stimulative feeding is currently allowed
+  /// based on ambient temperature (`>= 14 °C`), daylight (`>= 2500 Lux`), morning
+  /// wake-up (`07:30`), and the pre-sunset cutoff (`19:45 - feedingStopBeforeSunsetMinutes`).
   bool isSmartFeedingAllowedNow({
     double currentLux = 15000.0,
     double ambientTemp = 20.0,
@@ -527,39 +719,43 @@ class HiveData {
     if (feedingMode != 'smart_sensor') return false;
     final currentTime = now ?? DateTime.now();
 
-    // 1. Hidegben a méhek nem hordanak szirupot (dermedés veszélye)
+    // 1. Cold weather guard: bees do not take syrup efficiently below 14 °C (chill risk).
     if (ambientTemp < 14.0) return false;
 
-    // 2. Szürkület / fényszint védelem: ha a fény 2500 Lux alá esik, leállás
+    // 2. Dusk / illuminance guard: stop dosing when ambient light drops below 2500 Lux.
     if (currentLux < 2500.0) return false;
 
     final int totalMinutes = currentTime.hour * 60 + currentTime.minute;
 
-    // 3. Reggeli aktiválódás: reggel 7:30 előtt még alszik a család
+    // 3. Morning activation window: bees are still clustered prior to 07:30.
     if (totalMinutes < 7 * 60 + 30) return false;
 
-    // 4. Szigorú lezárás napnyugta előtt (1-2 órával előbb STOP, hogy ne maradjon szirup éjszakára)
-    // Átlagos tavaszi/nyári naplemente: ~19:45 (1185 perc)
+    // 4. Strict pre-sunset cutoff (1–2 hours before ~19:45 sunset) so no unconsumed syrup remains overnight.
     final int estimatedSunsetMinutes = 19 * 60 + 45;
     final int cutoffMinutes =
         estimatedSunsetMinutes - feedingStopBeforeSunsetMinutes;
 
     if (totalMinutes >= cutoffMinutes) {
-      return false; // Napnyugta előtt 1-2 órával leállítva!
+      return false; // Stopped 1-2 hours before sunset.
     }
 
     return true;
   }
 
+  /// Whether a roof feeder is mounted on this hive.
   bool get hasFeeder => boxes.any(isFeederBox);
 
+  /// Whether a bee escapement board is currently mounted on this hive.
   bool get hasEscapement => boxes.any(isEscapementBox);
 
+  /// Whether a propolis collection grid is mounted on this hive.
   bool get hasPropolisGrid => boxes.any(isPropolisGridBox);
 
-  // Hot-reload biztos Demaree (szaporítás) kapcsoló:
-  // ha aktív és van anyarács, a legfelső keretes fiók szintén fészek!
+  // Hot-reload-safe backing field for the Demaree propagation toggle:
+  // when active with a queen excluder, the topmost frame box also acts as a brood nest.
   bool? _isDemaree;
+
+  /// Whether Demaree swarm-control / propagation mode is active on this hive.
   bool get isDemaree =>
       _isDemaree ??
       (protocol?.toLowerCase().contains('demaree') == true ||
@@ -568,15 +764,17 @@ class HiveData {
           boxes.any((b) => b.type.toLowerCase() == 'demaree'));
   set isDemaree(bool val) => _isDemaree = val;
 
+  /// Whether a queen excluder is present in [boxes].
   bool get hasQueenExcluder => boxes.any(isQueenExcluderBox);
 
+  /// Index of the lowest queen excluder in [boxes], or `-1` if none exists.
   int get firstQueenExcluderIndex => boxes.indexWhere(isQueenExcluderBox);
 
-  /// Pozícióalapú fiókszerep a kaptártoronyban:
-  /// - Anyarács nélkül minden keretes fiók: 'brood_box' (Fészek)
-  /// - Anyarács alatt: 'brood_box' (Fészek)
-  /// - Anyarács felett: 'honey' (Méztéri), KIVÉVE Demaree módban a legfelső
-  ///   keretes fiókot, amely 'demaree' (Fészek – Demaree szaporítás).
+  /// Computes the positional role of [box] within the hive tower:
+  /// - Without a queen excluder, every frame box is `'brood_box'`.
+  /// - Below the queen excluder: `'brood_box'`.
+  /// - Above the queen excluder: `'honey'` (Honey Super), EXCEPT in Demaree mode
+  ///   where the topmost frame box becomes `'demaree'` (Propagation Brood).
   String resolveBoxRole(BoxElement box) {
     if (isCleaningSuperBox(box)) {
       return 'wet_cleaning';
@@ -596,11 +794,13 @@ class HiveData {
       );
     }
     if (idx == -1) {
-      // Még be nem szúrt új fiók előnézete (a torony tetejére kerülne)
+      // Preview for a newly inserted box not yet in the list (placed at tower top).
       return isDemaree ? 'demaree' : 'honey';
     }
     if (idx < excluderIdx) return 'brood_box';
 
+    // Above the excluder: if Demaree is enabled and there is at least one brood box below,
+    // promote the topmost frame box to 'demaree'.
     if (isDemaree) {
       int firstFrameIdx = -1;
       int lastFrameIdx = -1;
@@ -620,8 +820,8 @@ class HiveData {
     return 'honey';
   }
 
-  /// Kiszámítja és szinkronba hozza a keretes fiókok `type` és `name` mezőit
-  /// az anyarács pozíciója és a Demaree-kapcsoló alapján. Visszaadja a módosult fiókokat.
+  /// Synchronizes `type` and `name` on all frame boxes in [boxes] according to
+  /// [resolveBoxRole] and returns the list of modified [BoxElement] instances.
   List<BoxElement> applyPositionalBoxRoles() {
     final List<BoxElement> changed = [];
     for (final b in boxes) {
@@ -639,13 +839,14 @@ class HiveData {
     return changed;
   }
 
+  /// Whether the hive currently has a queen excluder with at least one honey super above it.
   bool get hasHoneySuper =>
       hasQueenExcluder &&
       boxes.any((b) => b.isFrameBox && resolveBoxRole(b) == 'honey');
 
-  /// Nyúlós költésrothadás / Hans-protokoll miatti szigorú hatósági zárlat.
-  /// SZIGORÚ SZABÁLY: A TELJES TORONY (minden fiók, keret, mézkészlet, aljdeszka, etető)
-  /// KARANTÉN ZÁRLAT ALATT ÁLL: semmi nem vihető át belőle másik kaptárba vagy a feldolgozóba!
+  /// Strict statutory quarantine for American foulbrood / Hans-protocol.
+  /// STRICT RULE: The ENTIRE tower (every box, frame, honey store, bottom board,
+  /// and feeder) is quarantined—nothing may be transferred to another hive or processing!
   bool get isQuarantined =>
       reportedDiseases.contains('nyulos') ||
       protocol?.toLowerCase() == 'hans' ||
@@ -654,8 +855,10 @@ class HiveData {
           familyFunction.toLowerCase().contains('hans')) ||
       boxes.any((b) => b.isQuarantined);
 
+  /// Alias for [isQuarantined] emphasizing full-tower transfer prohibition.
   bool get isTowerQuarantined => isQuarantined;
 
+  /// Whether a bottom-mounted pollen trap is currently active on this hive.
   bool get hasActivePollenTrap => boxes.any(
     (b) =>
         (b.type == 'pollen_trap' ||
@@ -664,11 +867,15 @@ class HiveData {
             b.name.toLowerCase().contains('virágpor')) &&
         b.isActive,
   );
+
+  /// Returns the mounted roof feeder [BoxElement], or `null` if none is present.
   BoxElement? get feederBox => boxes.cast<BoxElement?>().firstWhere(
     (b) => b != null && isFeederBox(b),
     orElse: () => null,
   );
 
+  /// Creates a [HiveData] aggregate with sensible defaults for optional telemetry
+  /// and feeding configuration fields.
   HiveData({
     required this.id,
     required this.name,
@@ -738,6 +945,8 @@ class HiveData {
   @override
   int get hashCode => id.hashCode;
 
+  /// Brood-nest temperature status (`'green'` 32–36 °C, `'yellow'` 28–32 or 36–37.5 °C,
+  /// `'flashing_red'` >39 or <15 °C, `'red'` otherwise).
   String get tempStatus {
     if (temp >= 32.0 && temp <= 36.0) return 'green';
     if ((temp >= 28.0 && temp < 32.0) || (temp > 36.0 && temp <= 37.5)) {
@@ -747,6 +956,8 @@ class HiveData {
     return 'red';
   }
 
+  /// External ambient temperature status (`'green'` 12–30 °C, `'yellow'` 5–12 or 30–35 °C,
+  /// `'flashing_red'` <-5 or >38 °C, `'red'` otherwise).
   String get extTempStatus {
     if (extTemp >= 12.0 && extTemp <= 30.0) return 'green';
     if ((extTemp >= 5.0 && extTemp < 12.0) ||
@@ -757,6 +968,7 @@ class HiveData {
     return 'red';
   }
 
+  /// Colony weight status (`'green'` >=30 kg, `'yellow'` >=20 kg, `'flashing_red'` <12 kg, `'red'` otherwise).
   String get weightStatus {
     if (weight >= 30.0) return 'green';
     if (weight >= 20.0) return 'yellow';
@@ -764,24 +976,30 @@ class HiveData {
     return 'red';
   }
 
+  /// Whether the acoustic microphone sensor is reporting valid non-zero readings.
   bool get isMicHardwareOk => zcr > 0;
 
+  /// Short localized hardware health badge for the microphone (`'OK'` or `'HIBA'`).
   String get micHardwareStatus => isMicHardwareOk ? 'OK' : 'HIBA';
 
-  // A család akusztikai állapota a méhzúgás frekvenciája alapján:
+  /// Colony acoustic status derived from buzz frequency (`zcr` in Hz):
+  /// `<= 0` hardware fault (`'red'`), `3000–4200` calm (`'green'`), `4200–4700` elevated (`'yellow'`),
+  /// `> 4700` acute swarm/panic (`'flashing_red'`), `< 3000` abnormally quiet (`'yellow'`).
   String get acousticColonyStatus {
-    if (zcr <= 0) return 'red'; // Hardverhiba / nincs jel
+    if (zcr <= 0) return 'red'; // Hardware fault / no signal
     if (zcr >= 3000.0 && zcr <= 4200.0)
-      return 'green'; // Nyugodt, egészséges méhzúgás
+      return 'green'; // Calm, healthy colony buzz
     if (zcr > 4200.0 && zcr <= 4700.0)
-      return 'yellow'; // Emelkedett zúgás: rajzáskészültség / anyaprobléma
+      return 'yellow'; // Elevated buzz: swarm preparation or queen issue
     if (zcr > 4700.0)
-      return 'flashing_red'; // Heves méhzúgás: akut rajzás vagy pánik
-    return 'yellow'; // < 3000 Hz: kórosan halk / lelassult család
+      return 'flashing_red'; // Intense buzz: acute swarming or panic
+    return 'yellow'; // < 3000 Hz: abnormally quiet / sluggish colony
   }
 
+  /// Alias for [acousticColonyStatus].
   String get micStatus => acousticColonyStatus;
 
+  /// Telemetry connectivity status derived from [serverConnection] text.
   String get signalStatus {
     final lower = serverConnection.trim().toLowerCase();
     if (lower.isEmpty ||
@@ -802,12 +1020,14 @@ class HiveData {
     return 'yellow';
   }
 
+  /// Battery voltage status (`'green'` >=3.8 V, `'yellow'` >=3.55 V, `'red'` otherwise).
   String get batteryStatus {
     if (batteryVoltage >= 3.8) return 'green';
     if (batteryVoltage >= 3.55) return 'yellow';
     return 'red';
   }
 
+  /// Protocol slugs representing active anti-varroa mite treatments.
   static const Set<String> activeMiteTreatmentProtocols = <String>{
     'oxalsav_egyszeri',
     'oxalsav_sorozat',
@@ -816,9 +1036,12 @@ class HiveData {
     'tarto_hordozo',
   };
 
+  /// Whether an active anti-varroa treatment protocol is currently running on this hive.
   bool get hasActiveMiteTreatment =>
       protocol != null && activeMiteTreatmentProtocols.contains(protocol);
 
+  /// Varroa mite drop status (`'orange'` if `>= 5.0/day` under active treatment,
+  /// `'red'` if untreated, `'yellow'` if `>= 2.0/day`, `'green'` otherwise).
   String get varroaStatus {
     if (dailyVarroaDrop >= 5.0) {
       return hasActiveMiteTreatment ? 'orange' : 'red';
@@ -827,6 +1050,8 @@ class HiveData {
     return 'green';
   }
 
+  /// Aggregated brood-nest status derived from telemetry sensors, varroa drop,
+  /// queen replacement flag, and due bottom-board varroa checks.
   String get nestCalculatedStatus {
     if (status == 'flashing_red' || protocol == 'hans') return 'flashing_red';
     final statuses = [
@@ -846,10 +1071,12 @@ class HiveData {
     return 'green';
   }
 
+  /// Overall worst-case diagnostic status across quarantine, queen emergencies,
+  /// acoustic sentinel alarms, swarm risk (`'purple'`), active diseases, sensors, and boxes.
   String get worstStatus {
-    if (isQuarantined) return 'flashing_red'; // Teljes torony karantén (Nyúlós költésrothadás / Hans)
+    if (isQuarantined) return 'flashing_red'; // Full-tower quarantine (American foulbrood / Hans)
     if (isQueenReplacementActive)
-      return 'red'; // Anyacsere esetén azonnali sürgős piros kaptár
+      return 'red'; // Immediate urgent red alert when queen replacement is active
     if ((!hasActiveMiteTreatment && reportedDiseases.contains('varroa')) ||
         reportedDiseases.contains('alanyassag') ||
         reportedDiseases.contains('nozema') ||
@@ -859,7 +1086,7 @@ class HiveData {
       return 'red';
     }
     if (isLocked && acousticColonyStatus != 'green') {
-      // Kirágós lakat alatt azonnali riasztás, ha az akusztikai monitor rendellenes zúgást észlel
+      // Under a chew-out queen lock, abnormal buzz triggers immediate escalation.
       return acousticColonyStatus == 'flashing_red' ? 'flashing_red' : 'red';
     }
     if (status == 'flashing_red' || protocol == 'hans') return 'flashing_red';
@@ -888,6 +1115,7 @@ class HiveData {
     return 'green';
   }
 
+  /// Counts the number of positive (`'+'`) trait ratings in [evaluation].
   int get positiveEvaluationCount {
     int plusCount = 0;
     final ev = evaluation;
@@ -907,7 +1135,7 @@ class HiveData {
     return plusCount;
   }
 
-  /// Egyedi jogosultság a Rekorder címre (még a telephelyi top-rangsorolás előtt)
+  /// Individual eligibility gate for Rekorder status prior to apiary-wide top-tier ranking.
   bool get isRekorderEligible {
     if (isFreshlyStrengthened || isRelapsedAfterStrengthening) return false;
     if (isQuarantined || reportedDiseases.isNotEmpty) return false;
@@ -926,13 +1154,13 @@ class HiveData {
     return positiveEvaluationCount >= 3;
   }
 
-  /// Folyamatosan kiemelkedően teljesítő (Rekorder) család:
-  /// Csak az egyedileg hibátlan, kifejezetten '+' gyűjtési/tenyészbírálatú, nem frissen erősített,
-  /// ÉS a telephely átlagát súlyban is felülmúló legelső (max. top 20%) család kaphatja meg!
+  /// Consistently top-performing (Rekorder) colony: must pass all individual
+  /// checks ([isRekorderEligible], `'+'` gathering, no recent strengthening) AND
+  /// hold the apiary-wide [isApiaryRekorder] flag (top <= 20% by weight).
   bool get isTopPerformer => isRekorderEligible && isApiaryRekorder;
 
-  /// Rosszul teljesítő (Poor Performer) család:
-  /// A kaptár sarkába piros lefelé nyíl (🔻) kerül (kivéve ha erősítés után visszaesett, mert akkor felkiáltójel ❗ jelenik meg)
+  /// Underperforming colony flagged with a red downward marker in the UI
+  /// (unless relapsed after strengthening, which displays an `!` alert instead).
   bool get isPoorPerformer {
     final bool hasUntreatedDisease = reportedDiseases.any(
       (d) => !(hasActiveMiteTreatment && d == 'varroa'),
@@ -951,7 +1179,7 @@ class HiveData {
     if (temp > 0 && temp < 32.0) return true;
     if (queen?.needsReplacement == true) return true;
 
-    // Értékelési szempontok negatívjai
+    // Count negative trait ratings across breeding criteria.
     int minusCount = 0;
     final ev = evaluation;
     for (var val in [
@@ -970,9 +1198,13 @@ class HiveData {
     return minusCount >= 2;
   }
 
-  // --- GYENGE / BETEG CSALÁD DETEKTÁLÁSA (BŐVÍTÉS ÉS MEGCSAPOLÁS VÉDELEM) ---
+  // --- WEAK / SICK COLONY DETECTION (PROTECTION AGAINST EXPANSION & DONOR HARVESTING) ---
+
+  /// Public wrapper checking whether [text] contains Hungarian keywords indicating
+  /// a weak, diseased, queenless, or cull colony.
   static bool containsWeakKeyword(String text) => _containsWeakKeyword(text);
 
+  // Matches accented and unaccented Hungarian weakness, disease, queen-loss, or cull keywords.
   static bool _containsWeakKeyword(String text) {
     final t = text.toLowerCase();
     return t.contains('beteg') ||
@@ -1002,6 +1234,7 @@ class HiveData {
         t.contains('potcsalad');
   }
 
+  // Counts negative ('-') trait ratings across key breeding evaluation dimensions.
   int get _negativeEvaluationCount {
     int minusCount = 0;
     final ev = evaluation;
@@ -1021,6 +1254,8 @@ class HiveData {
     return minusCount;
   }
 
+  /// Comprehensive check determining whether the colony is weak, sick, or otherwise
+  /// unfit to receive expansion supers or act as a donor colony.
   bool get isWeakOrSick {
     final bool hasUntreatedDisease = reportedDiseases.any(
       (d) => !(hasActiveMiteTreatment && d == 'varroa'),
@@ -1028,13 +1263,14 @@ class HiveData {
     if (isRelapsedAfterStrengthening) return true;
     if (isQuarantined || hasUntreatedDisease) return true;
 
-    // 1. Státuszkódok (Piros, Villogó piros, Narancs, Sárga gyenge állapot)
+    // 1. Status codes (red, flashing_red, orange, or yellow weak states)
     if (status == 'red' ||
         status == 'flashing_red' ||
         status == 'orange' ||
         status == 'yellow') {
       return true;
     }
+    // Allow an orange nest status solely caused by an active mite treatment when all sensors are green.
     final bool onlyMiteTreatmentOrange =
         hasActiveMiteTreatment &&
         nestCalculatedStatus == 'orange' &&
@@ -1051,7 +1287,7 @@ class HiveData {
       return true;
     }
 
-    // 2. Mentési / megsemmisítési protokoll és anyaprobléma
+    // 2. Rescue/destruction protocols and queen issues
     if (protocol == 'hans' ||
         protocol?.toLowerCase().contains('hans') == true) {
       return true;
@@ -1062,22 +1298,22 @@ class HiveData {
       return true;
     }
 
-    // 3. Kaptár neve, családfunkció és értékelési megjegyzések (ékezettel és anélkül is)
+    // 3. Hive name, colony function, and evaluation notes (accented and unaccented)
     if (_containsWeakKeyword(name) ||
         _containsWeakKeyword(familyFunction) ||
         _containsWeakKeyword(evaluation.notes)) {
       return true;
     }
 
-    // 4. Kedvezőtlen egyedi elbírálás (legalább 2 negatív tulajdonság)
+    // 4. Unfavorable individual breeding evaluation (at least 2 negative traits)
     if (_negativeEvaluationCount >= 2) return true;
 
-    // 5. Szenzormérések és biológiai paraméterek
+    // 5. Sensor thresholds and biological parameters
     if (!hasActiveMiteTreatment && dailyVarroaDrop >= 3.0) return true;
     if (temp > 0.0 && temp < 32.0) return true;
     if (weight > 0.0 && weight < 20.0) return true;
 
-    // 6. Család toronyszerkezete: ha nincs valódi fészekfiókja
+    // 6. Tower structure: missing a genuine brood box
     final broodBoxes = boxes.where(
       (b) => b.type == 'brood_box' || b.type == 'nest',
     );
@@ -1086,6 +1322,7 @@ class HiveData {
     return false;
   }
 
+  /// Comma-separated localized explanation enumerating all reasons why [isWeakOrSick] is `true`.
   String get weakOrSickReason {
     final reasons = <String>[];
     if (isRelapsedAfterStrengthening) {
@@ -1183,7 +1420,8 @@ class HiveData {
     return reasons.join(', ');
   }
 
-  /// Értelmezhető, konkrét egészségi / állapot leírás (kerüli az általános "beteg/gyenge" kifejezést)
+  /// Prioritized single-sentence health diagnosis for UI cards, avoiding generic
+  /// "sick/weak" phrasing when a concrete cause (quarantine, relapse, varroa, chill, etc.) is known.
   String get specificHealthDescription {
     if (isQuarantined) {
       return '⚠️ TELJES TORONY KARANTÉN (Nyúlós költésrothadás / Hans-protokoll)! Szigorúan tilos bármilyen elemet átvinni máshova!';

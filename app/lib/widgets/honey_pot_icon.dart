@@ -1,12 +1,19 @@
+// Vector icon widget representing a traditional ceramic honey pot.
+// Designed to remain crisp even at small 18-20 px map-marker sizes by using
+// high-contrast negative-space cutouts for the rim drip and central drop.
+
 import 'package:flutter/material.dart';
 
-/// Mézescsupor (Honey Pot) vektoros ikon:
-/// Hasas kerámiacsupor peremmel, két kis oldalfüllel, a peremről lecsurgó mézhullámmal
-/// és a csupor közepén mézcseppel – 18–20 px-es térképi méretben is tűéles sziluettel.
+/// Custom-painted vector honey pot icon featuring a rounded rim, bulbous body,
+/// dual side handles ("ears"), dripping honey wave, and a centered honey drop.
 class HoneyPotIcon extends StatelessWidget {
+  /// Icon width and height in logical pixels.
   final double size;
+
+  /// Optional foreground color; falls back to [IconTheme] or white.
   final Color? color;
 
+  /// Creates a [HoneyPotIcon] with the given [size] and optional [color].
   const HoneyPotIcon({
     super.key,
     this.size = 22.0,
@@ -15,6 +22,7 @@ class HoneyPotIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Resolve the effective paint color from explicit prop, theme, or white.
     final Color effectiveColor =
         color ?? IconTheme.of(context).color ?? Colors.white;
 
@@ -29,6 +37,8 @@ class HoneyPotIcon extends StatelessWidget {
   }
 }
 
+/// [CustomPainter] that constructs the honey pot silhouette on a 48x48 grid
+/// via constructive solid geometry (path unions and differences).
 class _HoneyPotPainter extends CustomPainter {
   final Color color;
 
@@ -36,6 +46,7 @@ class _HoneyPotPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Scale the 48x48 design coordinate system uniformly to widget width.
     final double scale = size.width / 48.0;
     canvas.save();
     canvas.scale(scale, scale);
@@ -45,10 +56,10 @@ class _HoneyPotPainter extends CustomPainter {
       ..style = PaintingStyle.fill
       ..isAntiAlias = true;
 
-    // 1. Csupor alapforma: felső perem + hasas bödön test
+    // 1. Base pot shape: rounded top rim + bulbous ceramic belly.
     Path pot = Path();
 
-    // Vastag, lekerekített csuporperem
+    // Thick rounded top rim.
     pot.addRRect(
       RRect.fromRectAndRadius(
         const Rect.fromLTWH(10.5, 5.5, 27.0, 6.8),
@@ -56,7 +67,7 @@ class _HoneyPotPainter extends CustomPainter {
       ),
     );
 
-    // Kerekded, hasas csuportest
+    // Rounded, bulbous pot body formed with symmetric cubic/quadratic curves.
     final Path belly = Path()
       ..moveTo(13.5, 11.5)
       ..cubicTo(5.8, 17.5, 5.8, 36.8, 14.5, 43.2)
@@ -65,7 +76,7 @@ class _HoneyPotPainter extends CustomPainter {
       ..close();
     pot = Path.combine(PathOperation.union, pot, belly);
 
-    // Két kis hagyományos oldalfül a csupor vállán
+    // Two small traditional side ear handles on the shoulder of the pot.
     final Path leftEarOuter = Path()
       ..addOval(
         Rect.fromCenter(
@@ -104,7 +115,7 @@ class _HoneyPotPainter extends CustomPainter {
     pot = Path.combine(PathOperation.difference, pot, leftEarHole);
     pot = Path.combine(PathOperation.difference, pot, rightEarHole);
 
-    // 2. Perem alól lecsurgó sűrű mézhullám kontúr-kivágás (negatív tér, 3.0 egység vastag)
+    // 2. Wavy honey-drip contour cut out below the rim (negative space, 3.0 units thick).
     final Path dripCutout = Path()
       ..moveTo(11.8, 14.8)
       ..quadraticBezierTo(14.5, 15.0, 16.0, 18.8)
@@ -121,7 +132,7 @@ class _HoneyPotPainter extends CustomPainter {
       ..close();
     pot = Path.combine(PathOperation.difference, pot, dripCutout);
 
-    // 3. Középső mézcsepp szimbólum a csupor hasán
+    // 3. Centered teardrop cutout on the belly representing a honey drop.
     final Path honeyDrop = Path()
       ..moveTo(24.0, 27.2)
       ..cubicTo(24.0, 27.2, 28.4, 32.4, 28.4, 35.4)

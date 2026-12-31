@@ -1,6 +1,13 @@
+// Master catalog, honey type/container registry, and SLIX NFC bee frame
+// lifecycle management (batch registration, refurbishment, foundation,
+// box assignment, reordering, and detachment) on HiveRepository.
+
 part of 'hive_repository.dart';
 
+/// Master data and SLIX NFC frame management extension on [HiveRepository].
 extension HiveRepositoryFrames on HiveRepository {
+  /// Adds or replaces a custom catalog item locally, syncs it to Supabase
+  /// `catalogs`, logs the master-data change, and persists locally.
   void addCatalogItem(Map<String, dynamic> itemJson) {
     final String code = (itemJson['code'] ?? '').toString().trim();
     final String category = (itemJson['category'] ?? '').toString().trim();
@@ -30,6 +37,8 @@ extension HiveRepositoryFrames on HiveRepository {
     _notifyListeners();
   }
 
+  /// Registers a new honey type if not already present (case-insensitive),
+  /// pushes it to Supabase `honey_types`, and records a processing-room log entry.
   void addHoneyType(String rawName, {String category = 'egyéb'}) {
     final String clean = rawName.trim();
     if (clean.isEmpty) return;
@@ -58,6 +67,8 @@ extension HiveRepositoryFrames on HiveRepository {
     _notifyListeners();
   }
 
+  /// Inserts or updates a honey storage container record locally and patches
+  /// Supabase `honey_containers`.
   void upsertHoneyContainer(Map<String, dynamic> containerJson) {
     final String id = (containerJson['id'] ?? '').toString().trim();
     if (id.isEmpty) return;
@@ -87,6 +98,7 @@ extension HiveRepositoryFrames on HiveRepository {
     _notifyListeners();
   }
 
+  /// Enables or disables SLIX NFC frame-level tracking and persists immediately.
   void setFrameManagementEnabled(bool enabled) {
     if (_frameManagementEnabled == enabled) return;
     _frameManagementEnabled = enabled;
@@ -94,6 +106,8 @@ extension HiveRepositoryFrames on HiveRepository {
     _notifyListeners();
   }
 
+  /// Looks up a registered [BeeFrame] by its NFC UID, normalizing hex characters
+  /// to uppercase while falling back to raw trimmed uppercase matching.
   BeeFrame? getFrameByUid(String rawUid) {
     final String clean = rawUid
         .trim()
@@ -106,6 +120,8 @@ extension HiveRepositoryFrames on HiveRepository {
     return null;
   }
 
+  /// Generates the next sequential human-readable frame code (`K_000001`, etc.),
+  /// accounting for both persisted frames and [reservedCodes] within a batch.
   String generateNextFrameCode({Set<String>? reservedCodes}) {
     int maxNum = 0;
     final RegExp rx = RegExp(r'^K_(\d+)$');
@@ -128,7 +144,11 @@ extension HiveRepositoryFrames on HiveRepository {
     return 'K_${(maxNum + 1).toString().padLeft(6, '0')}';
   }
 
-  /// Csoportos SLIX NFC keretregisztráció (Irodából vagy Pergetőhelyiségből).
+  /// Batch SLIX NFC frame registration (from the Office or Processing Room).
+  ///
+  /// Deduplicates [nfcUids], creates new [BeeFrame] records (or updates existing
+  /// ones when [overwriteExisting] is `true`), upserts the batch to Supabase
+  /// `frames`, logs a summary history entry, and returns the total changed count.
   int registerFramesBatch({
     required List<String> nfcUids,
     required String functionType,
@@ -144,6 +164,7 @@ extension HiveRepositoryFrames on HiveRepository {
     final Set<String> seen = <String>{};
     final Set<String> reservedCodes = <String>{};
     final List<String> processedCodes = <String>[];
+    final List<Map<String, dynamic>> batchPayloads = <Map<String, dynamic>>[];
     int createdCount = 0;
     int updatedCount = 0;
     final DateTime nowUtc = DateTime.now().toUtc();
@@ -170,11 +191,7 @@ extension HiveRepositoryFrames on HiveRepository {
           existing.notes = notes.trim();
         }
         existing.updatedAt = nowUtc;
-        _patchToSupabase(
-          'frames',
-          'nfc_uid=eq.${Uri.encodeComponent(existing.nfcUid)}',
-          existing.toJson(),
-        );
+        batchPayloads.add(existing.toJson());
         processedCodes.add(existing.code);
         updatedCount++;
       } else {
@@ -196,11 +213,7 @@ extension HiveRepositoryFrames on HiveRepository {
           updatedAt: nowUtc,
         );
         frames.add(frame);
-        _patchToSupabase(
-          'frames',
-          'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
-          frame.toJson(),
-        );
+        batchPayloads.add(frame.toJson());
         processedCodes.add(frame.code);
         createdCount++;
       }
@@ -208,6 +221,9 @@ extension HiveRepositoryFrames on HiveRepository {
 
     final int totalChanged = createdCount + updatedCount;
     if (totalChanged > 0) {
+      unawaited(
+        postBatchToSupabase('frames', batchPayloads, onConflict: 'nfc_uid'),
+      );
       frames.sort((a, b) => a.code.compareTo(b.code));
       logHistoryEvent(
         sourceLabel.toLowerCase().contains('perget')
@@ -233,7 +249,11 @@ extension HiveRepositoryFrames on HiveRepository {
     return totalChanged;
   }
 
-  /// Csoportos felújítás (műlép ki, kifőzés / fertőtlenítés) és opcionális funkció-/állapotváltás.
+  /// Batch frame refurbishment (wax/foundation removal, boiling/disinfection)
+  /// with optional function and status transitions.
+  ///
+  /// Increments `refurbishmentCount`, upserts updated records to Supabase, logs
+  /// the batch operation, and returns the count of updated frames.
   int refurbishFramesBatch({
     required List<String> nfcUids,
     required DateTime refurbishedAt,
@@ -245,6 +265,7 @@ extension HiveRepositoryFrames on HiveRepository {
   }) {
     final Set<String> seen = <String>{};
     final List<String> updatedCodes = <String>[];
+    final List<Map<String, dynamic>> batchPayloads = <Map<String, dynamic>>[];
     final DateTime nowUtc = DateTime.now().toUtc();
 
     for (final rawUid in nfcUids) {
@@ -266,15 +287,14 @@ extension HiveRepositoryFrames on HiveRepository {
           : disinfectionMethod;
       frame.notes = combinedNote;
       frame.updatedAt = nowUtc;
-      _patchToSupabase(
-        'frames',
-        'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
-        frame.toJson(),
-      );
+      batchPayloads.add(frame.toJson());
       updatedCodes.add(frame.code);
     }
 
     if (updatedCodes.isNotEmpty) {
+      unawaited(
+        postBatchToSupabase('frames', batchPayloads, onConflict: 'nfc_uid'),
+      );
       logHistoryEvent(
         (sourceLabel.toLowerCase().contains('perget') ||
                 sourceLabel.toLowerCase().contains('feldolgoz'))
@@ -299,7 +319,10 @@ extension HiveRepositoryFrames on HiveRepository {
     return updatedCodes.length;
   }
 
-  /// Csoportos műlépezés a feldolgozóhelyiségben (SLIX NFC alapján).
+  /// Batch wax-foundation application in the processing room based on SLIX NFC UIDs.
+  ///
+  /// Updates `lastFoundationAt`, status, optional function type, and notes,
+  /// then syncs to Supabase and returns the number of frames updated.
   int applyFoundationFramesBatch({
     required List<String> nfcUids,
     required DateTime foundationAt,
@@ -311,6 +334,7 @@ extension HiveRepositoryFrames on HiveRepository {
   }) {
     final Set<String> seen = <String>{};
     final List<String> updatedCodes = <String>[];
+    final List<Map<String, dynamic>> batchPayloads = <Map<String, dynamic>>[];
     final DateTime nowUtc = DateTime.now().toUtc();
 
     for (final rawUid in nfcUids) {
@@ -331,15 +355,14 @@ extension HiveRepositoryFrames on HiveRepository {
           : 'Műlépezve ($foundationType)';
       frame.notes = combinedNote;
       frame.updatedAt = nowUtc;
-      _patchToSupabase(
-        'frames',
-        'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
-        frame.toJson(),
-      );
+      batchPayloads.add(frame.toJson());
       updatedCodes.add(frame.code);
     }
 
     if (updatedCodes.isNotEmpty) {
+      unawaited(
+        postBatchToSupabase('frames', batchPayloads, onConflict: 'nfc_uid'),
+      );
       logHistoryEvent(
         'PROCESSING_ROOM',
         'keret_mulepezes',
@@ -361,6 +384,7 @@ extension HiveRepositoryFrames on HiveRepository {
     return updatedCodes.length;
   }
 
+  /// Inserts or updates a single [BeeFrame] locally and patches Supabase `frames`.
   void upsertFrame(BeeFrame frame, {String? logDescription}) {
     frame.updatedAt = DateTime.now().toUtc();
     final int idx = frames.indexWhere(
@@ -389,6 +413,7 @@ extension HiveRepositoryFrames on HiveRepository {
     _notifyListeners();
   }
 
+  /// Permanently removes a [BeeFrame] by [nfcUid] from local state and Supabase.
   void deleteFrame(String nfcUid) {
     final String clean = nfcUid.trim().toUpperCase();
     final int idx = frames.indexWhere((f) => f.nfcUid.toUpperCase() == clean);
@@ -408,6 +433,8 @@ extension HiveRepositoryFrames on HiveRepository {
     _notifyListeners();
   }
 
+  /// Maps box size aliases (e.g., `'nb'`, `'langstroth'`, `'fel_langstroth'`)
+  /// into canonical [BeeFrame.frameSize] identifiers.
   static String normalizeBoxSizeForFrame(String rawSize) {
     switch (rawSize.trim().toLowerCase()) {
       case 'nb':
@@ -434,6 +461,8 @@ extension HiveRepositoryFrames on HiveRepository {
     }
   }
 
+  /// Returns all non-discarded frames currently placed in [boxCode] of [hiveId],
+  /// sorted by `slotIndex` ascending then frame `code`.
   List<BeeFrame> getFramesForBox({
     required String hiveId,
     required String boxCode,
@@ -457,10 +486,14 @@ extension HiveRepositoryFrames on HiveRepository {
     return list;
   }
 
-  /// Csoportos SLIX NFC keret-hozzárendelés egy fiókhoz (Fiók felsőnézet / Torony Konfiguráció / Új Kaptár).
-  /// - Megőrzi a végighúzás sorrendjét (`slotIndex` 1..N).
-  /// - Ha méztéri keret fészekbe kerül, automatikusan fészekkeretté (`feszek`) minősül.
-  /// - Új SLIX tageket automatikusan felvesz.
+  /// Batch SLIX NFC frame assignment to a hive box (from Box Top View, Tower Config,
+  /// or New Hive setup).
+  ///
+  /// - Preserves scan swipe order via `slotIndex` (`1..N`).
+  /// - Automatically reclassifies honey-super frames (`mezter`) as brood frames
+  ///   (`feszek`) when placed into a brood box, invoking [onConvertedToBrood].
+  /// - Auto-registers previously unseen SLIX tags and detaches removed frames
+  ///   back to `'raktar'` when [replaceExistingInBox] is `true`.
   int assignFramesToBoxBatch({
     required String hiveId,
     required String hiveName,
@@ -475,6 +508,7 @@ extension HiveRepositoryFrames on HiveRepository {
     final String cleanBoxCode = boxCode.trim();
     if (hiveId.isEmpty || cleanBoxCode.isEmpty) return 0;
 
+    // Preserve scan order while removing duplicates and blank entries.
     final List<String> orderedUids = <String>[];
     final Set<String> targetUids = <String>{};
     for (final raw in nfcUids) {
@@ -493,6 +527,9 @@ extension HiveRepositoryFrames on HiveRepository {
 
     int detachedCount = 0;
     int nextSlot = 1;
+    final List<Map<String, dynamic>> batchPayloads = <Map<String, dynamic>>[];
+
+    // Either detach frames not present in the new scan or append after the highest existing slot.
     if (replaceExistingInBox) {
       for (final f in frames) {
         if (f.currentHiveId == hiveId &&
@@ -506,11 +543,7 @@ extension HiveRepositoryFrames on HiveRepository {
             f.status = 'raktar';
           }
           f.updatedAt = nowUtc;
-          _patchToSupabase(
-            'frames',
-            'nfc_uid=eq.${Uri.encodeComponent(f.nfcUid)}',
-            f.toJson(),
-          );
+          batchPayloads.add(f.toJson());
           detachedCount++;
         }
       }
@@ -547,6 +580,7 @@ extension HiveRepositoryFrames on HiveRepository {
           frame.slotIndex = nextSlot++;
         }
 
+        // Reclassify honey frames placed in a brood box, or assign default function to reserve/foundation frames.
         if (targetIsBrood && frame.functionType == 'mezter') {
           frame.functionType = 'feszek';
           convertedHoneyToBrood++;
@@ -556,13 +590,10 @@ extension HiveRepositoryFrames on HiveRepository {
         }
 
         frame.updatedAt = nowUtc;
-        _patchToSupabase(
-          'frames',
-          'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
-          frame.toJson(),
-        );
+        batchPayloads.add(frame.toJson());
         assignedCodes.add(frame.code);
       } else {
+        // Auto-register previously unseen SLIX tag on the fly.
         final String nextCode = generateNextFrameCode(
           reservedCodes: reservedCodes,
         );
@@ -582,11 +613,7 @@ extension HiveRepositoryFrames on HiveRepository {
           updatedAt: nowUtc,
         );
         frames.add(frame);
-        _patchToSupabase(
-          'frames',
-          'nfc_uid=eq.${Uri.encodeComponent(frame.nfcUid)}',
-          frame.toJson(),
-        );
+        batchPayloads.add(frame.toJson());
         assignedCodes.add(frame.code);
         newlyRegistered++;
       }
@@ -597,6 +624,9 @@ extension HiveRepositoryFrames on HiveRepository {
     }
 
     if (assignedCodes.isNotEmpty || detachedCount > 0) {
+      unawaited(
+        postBatchToSupabase('frames', batchPayloads, onConflict: 'nfc_uid'),
+      );
       frames.sort((a, b) => a.code.compareTo(b.code));
       logHistoryEvent(
         hiveId,
@@ -623,7 +653,8 @@ extension HiveRepositoryFrames on HiveRepository {
     return assignedCodes.length;
   }
 
-  /// Fiókon belüli keretsorrend mentése (fiók felsőnézetből).
+  /// Persists a manual frame slot order inside [boxCode] of [hiveId] (e.g., from
+  /// the box top-down view) and patches changed rows to Supabase.
   void reorderFramesInBox({
     required String hiveId,
     required String boxCode,
@@ -659,7 +690,9 @@ extension HiveRepositoryFrames on HiveRepository {
     }
   }
 
-  /// Egyetlen keret kivétele a fiókból (vissza raktárba) és a többi keret újraszámozása.
+  /// Removes a single frame identified by [nfcUid] from its box (returning its
+  /// status to [newStatus], defaulting to `'raktar'`) and renumbers the remaining
+  /// frames' `slotIndex` values contiguously.
   void removeFrameFromBox(String nfcUid, {String newStatus = 'raktar'}) {
     final String clean = nfcUid.trim().toUpperCase();
     final int idx = frames.indexWhere((f) => f.nfcUid.toUpperCase() == clean);
@@ -684,6 +717,7 @@ extension HiveRepositoryFrames on HiveRepository {
       frame.toJson(),
     );
 
+    // Compact slot indices of remaining frames in the source box.
     if (prevHiveId != null && prevBoxCode != null) {
       final remaining = getFramesForBox(
         hiveId: prevHiveId,
@@ -706,7 +740,10 @@ extension HiveRepositoryFrames on HiveRepository {
     _notifyListeners();
   }
 
-  /// Lecsatolja egy fiók kereteit (pl. fiók levételekor vagy szöktetés készre jelentésekor).
+  /// Detaches all frames belonging to [boxCode] in [hiveId] (e.g., when removing
+  /// a box or finishing an escapement harvest) and sets their status to [newStatus].
+  ///
+  /// Returns the number of detached frames.
   int detachFramesFromBox({
     required String hiveId,
     required String boxCode,
@@ -715,7 +752,7 @@ extension HiveRepositoryFrames on HiveRepository {
     final String cleanCode = boxCode.trim();
     if (hiveId.isEmpty || cleanCode.isEmpty) return 0;
     final DateTime nowUtc = DateTime.now().toUtc();
-    int count = 0;
+    final List<Map<String, dynamic>> batchPayloads = <Map<String, dynamic>>[];
 
     for (final f in frames) {
       if (f.currentHiveId == hiveId && f.currentBoxCode == cleanCode) {
@@ -727,15 +764,15 @@ extension HiveRepositoryFrames on HiveRepository {
           f.status = newStatus;
         }
         f.updatedAt = nowUtc;
-        _patchToSupabase(
-          'frames',
-          'nfc_uid=eq.${Uri.encodeComponent(f.nfcUid)}',
-          f.toJson(),
-        );
-        count++;
+        batchPayloads.add(f.toJson());
       }
     }
-    return count;
+    if (batchPayloads.isNotEmpty) {
+      unawaited(
+        postBatchToSupabase('frames', batchPayloads, onConflict: 'nfc_uid'),
+      );
+    }
+    return batchPayloads.length;
   }
 
 }

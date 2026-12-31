@@ -1,3 +1,7 @@
+// QR Code Label Generator Screen:
+// Dedicated full-screen tool for calculating sequential asset codes (B_, A_, C_)
+// and generating printable A4 PDF sheets (6 high-ECC QR labels per page).
+
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -7,7 +11,8 @@ import 'package:printing/printing.dart';
 
 import '../services/hive_repository.dart';
 
-/// Dedikált teljes képernyős ablak QR-kódos címkék A4-es generálásához és nyomtatásához.
+/// Dedicated full-screen workflow for generating and printing A4 QR-code
+/// label sheets for hive boxes (`B_`), accessories (`A_`), and containers (`C_`).
 class QrCodeGeneratorScreen extends StatefulWidget {
   final HiveRepository repository;
   final String initialPrefix;
@@ -24,6 +29,7 @@ class QrCodeGeneratorScreen extends StatefulWidget {
   State<QrCodeGeneratorScreen> createState() => _QrCodeGeneratorScreenState();
 }
 
+/// State managing label prefix selection, sheet count input, and PDF rendering.
 class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
   late String _prefix;
   int _sheetsCount = 1;
@@ -33,6 +39,7 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
   @override
   void initState() {
     super.initState();
+    // Validate the initial prefix against supported asset prefixes; default to 'B'.
     _prefix = const {'B', 'A', 'C'}.contains(widget.initialPrefix)
         ? widget.initialPrefix
         : 'B';
@@ -44,6 +51,8 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
     super.dispose();
   }
 
+  /// Scans all registered hives and boxes to find the highest numeric serial
+  /// for [prefix] and returns the next unused sequential integer.
   int _getNextAvailableSerial(String prefix) {
     int maxSerial = 0;
     final RegExp regex = RegExp('^${prefix}_(\\d+)\$');
@@ -67,10 +76,12 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
     return maxSerial + 1;
   }
 
+  /// Formats an asset identifier with a 7-digit zero-padded serial (e.g. `B_0000001`).
   String _formatCode(String prefix, int number) {
     return '${prefix}_${number.toString().padLeft(7, '0')}';
   }
 
+  /// Returns the human-readable Hungarian label printed above the QR code.
   String _typeLabelForPrefix(String prefix) {
     switch (prefix) {
       case 'A':
@@ -83,6 +94,7 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
     }
   }
 
+  /// Builds a high error-correction QR barcode widget sized in millimeters for PDF output.
   pw.Widget _buildPdfQrCode({
     required String code,
     required double sizeMm,
@@ -97,6 +109,7 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
     );
   }
 
+  /// Updates [_sheetsCount] clamped to `[1, 50]` and syncs the text controller.
   void _setSheets(int nextVal) {
     final int clamped = nextVal.clamp(1, 50);
     setState(() {
@@ -105,11 +118,14 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
     });
   }
 
+  /// Syncs with Supabase to avoid duplicate serials, builds an A4 PDF document
+  /// (2 columns × 3 rows = 6 labels per sheet), and opens the system print dialog.
   Future<void> _generatePdf() async {
     if (_sheetsCount <= 0 || _isGenerating) return;
 
     setState(() => _isGenerating = true);
     try {
+      // Refresh local repository state from Supabase before allocating serial numbers.
       await widget.repository.syncWithSupabase();
       final int startSerial = _getNextAvailableSerial(_prefix);
       final int totalLabels = _sheetsCount * 6;
@@ -119,6 +135,7 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
       );
       final String typeLabel = _typeLabelForPrefix(_prefix);
 
+      // Lay out each A4 sheet as a 2-column grid of bordered QR label cards.
       final pdf = pw.Document();
       for (int pageIndex = 0; pageIndex < _sheetsCount; pageIndex++) {
         final pageCodes = codesToPrint.skip(pageIndex * 6).take(6).toList();
@@ -191,6 +208,7 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
         );
       }
 
+      // Serialize PDF bytes and hand off to the platform print/preview sheet.
       final Uint8List pdfBytes = await pdf.save();
       await Printing.layoutPdf(
         onLayout: (PdfPageFormat format) async => pdfBytes,
@@ -213,6 +231,7 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
     }
   }
 
+  /// Builds a selectable prefix card showing the icon, category title, and next serial preview.
   Widget _buildPrefixTile({
     required String prefix,
     required String title,
@@ -299,6 +318,7 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
         ],
       ),
       body: SafeArea(
+        // Rebuild serial previews automatically whenever repository data changes.
         child: ListenableBuilder(
           listenable: widget.repository,
           builder: (context, _) {
@@ -320,6 +340,7 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
             return ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                // Section 1: Label category / prefix selector (Box, Accessory, Barrel).
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
@@ -381,6 +402,7 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
                 ),
 
                 const SizedBox(height: 14),
+                // Section 2: A4 sheet count stepper and live serial range summary.
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
@@ -545,6 +567,7 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
                   ),
                 ),
                 const SizedBox(height: 18),
+                // Primary action button to generate and print the A4 PDF batch.
                 SizedBox(
                   width: double.infinity,
                   height: 52,
@@ -580,6 +603,7 @@ class _QrCodeGeneratorScreenState extends State<QrCodeGeneratorScreen> {
                     ),
                   ),
                 ),
+                // Optional secondary action to jump to existing-label reprint mode.
                 if (widget.onOpenReprint != null) ...[
                   const SizedBox(height: 12),
                   SizedBox(

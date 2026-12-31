@@ -1,3 +1,8 @@
+// Brood frame photo capture and local analysis screen.
+//
+// Allows beekeepers to take photos of brood frames for a specific hive,
+// temporarily store them for later Wi-Fi synchronization, preview quick local
+// analysis metrics, and launch live AR frame inspection.
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -8,7 +13,9 @@ import '../hive_model.dart';
 import '../services/hive_repository.dart';
 import 'frame_ar_inspection_screen.dart';
 
+/// Screen for capturing and reviewing brood frame analysis photos for [hive].
 class FrameAnalysisScreen extends StatefulWidget {
+  /// The target hive whose brood frames are being inspected.
   final HiveData hive;
   const FrameAnalysisScreen({super.key, required this.hive});
 
@@ -16,12 +23,14 @@ class FrameAnalysisScreen extends StatefulWidget {
   State<FrameAnalysisScreen> createState() => _FrameAnalysisScreenState();
 }
 
+/// Manages camera capture, temporary local storage, and session results.
 class _FrameAnalysisScreenState extends State<FrameAnalysisScreen> {
   final ImagePicker _picker = ImagePicker();
   final HiveRepository _repository = HiveRepository.instance;
   bool _isProcessing = false;
   final List<FrameAnalysisRecord> _currentSessionRecords = [];
 
+  /// Captures a brood frame photo, saves it locally, and records quick analysis.
   Future<void> _takeFramePhoto() async {
     try {
       final XFile? photo = await _picker.pickImage(
@@ -35,14 +44,19 @@ class _FrameAnalysisScreenState extends State<FrameAnalysisScreen> {
 
       setState(() => _isProcessing = true);
 
-      // 1. Mentés az ideiglenes mappába az otthoni Wi-Fi szinkronig
+      // 1. Copy photo to the temporary directory until home Wi-Fi sync runs.
       final tempDir = await getTemporaryDirectory();
       final String fileName =
           '${widget.hive.id}_FRAME_${DateTime.now().millisecondsSinceEpoch}.jpg';
       final File savedFile = await File(photo.path)
           .copy('${tempDir.path}/$fileName');
+      if (photo.path != savedFile.path) {
+        try {
+          await File(photo.path).delete();
+        } catch (_) {}
+      }
 
-      // 2. Helyi gyors kiértékelés (Fészekkeret: népesség, fiasítás, bölcsők)
+      // 2. Run local quick evaluation (brood frame: population, brood, queen cells).
       await Future.delayed(const Duration(milliseconds: 600));
 
       final record = FrameAnalysisRecord(
@@ -57,6 +71,7 @@ class _FrameAnalysisScreenState extends State<FrameAnalysisScreen> {
         broodHealthNote: 'befoglaló táblás fiasítás, ép sejtfedelek',
       );
 
+      // Persist the record in the repository and update the active session list.
       _repository.addLocalFrameAnalysis(record);
 
       setState(() {
@@ -64,6 +79,7 @@ class _FrameAnalysisScreenState extends State<FrameAnalysisScreen> {
         _isProcessing = false;
       });
     } catch (e) {
+      // Reset busy indicator and display capture error feedback.
       setState(() => _isProcessing = false);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -76,6 +92,7 @@ class _FrameAnalysisScreenState extends State<FrameAnalysisScreen> {
     }
   }
 
+  /// Builds the session summary list, AR inspection trigger, and camera controls.
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -90,6 +107,7 @@ class _FrameAnalysisScreenState extends State<FrameAnalysisScreen> {
       ),
       body: Column(
         children: [
+          // Informational header explaining local-only temporary storage.
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(12),
@@ -99,6 +117,7 @@ class _FrameAnalysisScreenState extends State<FrameAnalysisScreen> {
               style: TextStyle(color: Colors.white70, fontSize: 12),
             ),
           ),
+          // List of brood frames captured during the current inspection session.
           Expanded(
             child: _currentSessionRecords.isEmpty
                 ? const Center(
@@ -140,6 +159,7 @@ class _FrameAnalysisScreenState extends State<FrameAnalysisScreen> {
                     },
                   ),
           ),
+          // Bottom action bar: live AR inspection launcher, photo capture, and finish.
           Container(
             padding: const EdgeInsets.all(16),
             color: const Color(0xFF1E1E1E),

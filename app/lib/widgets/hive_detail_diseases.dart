@@ -1,11 +1,20 @@
+// Part of hive_detail_sheet.dart handling disease reporting bottom sheets,
+// the emergency American Foulbrood ("Hans protocol") quarantine confirmation
+// dialog, and colony trait rating rows (`+`, `0`, `-`).
+
 part of 'hive_detail_sheet.dart';
 
+/// Disease reporting and colony trait UI helpers for [_HiveDetailSheetState].
 extension _HiveDetailDiseasesExt on _HiveDetailSheetState {
+  /// Opens a modal bottom sheet listing the 6 primary bee diseases and an
+  /// "Other" button for less common conditions. Selecting American Foulbrood
+  /// (`nyulos`) triggers the mandatory [_confirmHansProtocol] confirmation.
   void _showDiseasesDialog(
     BuildContext context,
     HiveData hive,
     HiveRepository repository,
   ) {
+    // Primary 6 diseases displayed in the 2-column grid.
     const List<Map<String, dynamic>> diseases = [
       {
         'id': 'nyulos',
@@ -39,6 +48,7 @@ extension _HiveDetailDiseasesExt on _HiveDetailSheetState {
       },
     ];
 
+    // Secondary / less common diseases accessible via the "Egyéb" (Other) button.
     const List<Map<String, dynamic>> otherDiseases = [
       {
         'id': 'kovi',
@@ -160,6 +170,7 @@ extension _HiveDetailDiseasesExt on _HiveDetailSheetState {
                             ),
                           ),
                           onPressed: () {
+                            // Activating American Foulbrood requires explicit Hans protocol confirmation.
                             if (dId == 'nyulos' && !isActive) {
                               _confirmHansProtocol(
                                 modalCtx,
@@ -171,6 +182,7 @@ extension _HiveDetailDiseasesExt on _HiveDetailSheetState {
                               );
                               return;
                             }
+                            // Once quarantined under the Hans protocol, it cannot be toggled off casually.
                             if (dId == 'nyulos' && hive.isQuarantined) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
@@ -299,6 +311,8 @@ extension _HiveDetailDiseasesExt on _HiveDetailSheetState {
     );
   }
 
+  /// Opens a secondary bottom sheet for toggling less common diseases from [otherDiseases]
+  /// and invokes [onChanged] so the parent sheet updates its active badge count.
   void _showOtherDiseasesDialog({
     required BuildContext context,
     required HiveData hive,
@@ -445,6 +459,9 @@ extension _HiveDetailDiseasesExt on _HiveDetailSheetState {
     );
   }
 
+  /// Shows a non-dismissible confirmation dialog before activating the Hans
+  /// protocol (official quarantine and immediate stop of feeding/pollen trapping)
+  /// for the entire [hive] tower due to American Foulbrood.
   void _confirmHansProtocol(
     BuildContext context,
     HiveData hive,
@@ -590,6 +607,7 @@ extension _HiveDetailDiseasesExt on _HiveDetailSheetState {
                             elevation: 4,
                           ),
                           onPressed: () {
+                            // Quarantine the entire hive tower, update caller state, and pop both dialogs.
                             repository.activateHansProtocol(hive);
                             final messenger = ScaffoldMessenger.maybeOf(context);
                             onConfirmed?.call();
@@ -635,6 +653,8 @@ extension _HiveDetailDiseasesExt on _HiveDetailSheetState {
     );
   }
 
+  /// Builds a compact three-state (`+`, `0`, `-`) trait selector row used for
+  /// colony evaluation metrics (e.g., gentleness, brood pattern, swarming tendency).
   Widget _buildTraitRow(
     String title,
     String currentValue,

@@ -1,5 +1,12 @@
+// Part of hive_config_dialog.dart containing auxiliary modal dialogs:
+// - _HiveGpsRepositionDialog: 12-second accuracy-weighted GPS & compass averaging
+//   to update hive coordinates and entrance heading.
+// - _ContinuousElementNfcDialog: continuous NFC batch reader for tagging multiple
+//   hive boxes or accessories before adding them to the tower.
+
 part of 'hive_config_dialog.dart';
 
+/// Single GPS sample with horizontal accuracy used for inverse-variance weighting.
 class _GpsFixSample {
   final double lat;
   final double lng;
@@ -12,6 +19,9 @@ class _GpsFixSample {
   });
 }
 
+/// Dialog that collects ~12 seconds of GPS fixes and compass headings while the
+/// phone rests on top of [hive], then computes an accuracy-weighted position and
+/// circular-mean entrance heading.
 class _HiveGpsRepositionDialog extends StatefulWidget {
   final HiveData hive;
   final HiveRepository repository;
@@ -27,6 +37,7 @@ class _HiveGpsRepositionDialog extends StatefulWidget {
 }
 
 class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
+  // Target GPS averaging window in seconds.
   static const int _targetDurationSec = 12;
 
   bool _isMeasuring = false;
@@ -44,6 +55,10 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
   Timer? _countdownTimer;
   bool _pollInFlight = false;
 
+  // Throttle compass UI repaints to ~5 Hz and >= 1.5° delta to keep builds light.
+  DateTime _lastCompassUiAt = DateTime.fromMillisecondsSinceEpoch(0);
+  double? _lastPaintedHeadingDeg;
+
   @override
   void initState() {
     super.initState();
@@ -54,7 +69,16 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
       if (_isMeasuring) {
         _headingSamplesDeg.add(h);
       }
-      if (mounted) setState(() {});
+      final now = DateTime.now();
+      final double prev = _lastPaintedHeadingDeg ?? -999.0;
+      double diff = (h - prev).abs() % 360.0;
+      if (diff > 180.0) diff = 360.0 - diff;
+      if (now.difference(_lastCompassUiAt).inMilliseconds >= 200 &&
+          diff >= 1.5) {
+        _lastCompassUiAt = now;
+        _lastPaintedHeadingDeg = h;
+        if (mounted) setState(() {});
+      }
     }, onError: (_) {});
   }
 
@@ -65,6 +89,7 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
     super.dispose();
   }
 
+  /// Cancels active GPS position stream and countdown timer.
   void _stopMeasurementStreams() {
     _countdownTimer?.cancel();
     _countdownTimer = null;
@@ -72,6 +97,7 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
     _posSub = null;
   }
 
+  /// Records a valid GPS fix and pairs it with the latest compass heading if available.
   void _recordPosition(Position pos) {
     if (!pos.latitude.isFinite || !pos.longitude.isFinite) return;
     final double acc = (pos.accuracy.isFinite && pos.accuracy > 0)
@@ -90,6 +116,8 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
     if (mounted) setState(() {});
   }
 
+  /// Checks location services/permissions, starts continuous high-accuracy GPS
+  /// streaming plus periodic active polling, and runs the 12-second countdown.
   Future<void> _startGpsAveraging() async {
     HapticFeedback.heavyImpact();
     _stopMeasurementStreams();
@@ -134,7 +162,7 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
       ),
     ).listen(_recordPosition, onError: (_) {});
 
-    // Azonnali első mintavétel + másodpercenkénti visszaszámlálás és aktív GPS frissítés
+    // Trigger an immediate fix and then poll every 2s alongside the 1s countdown.
     unawaited(_pollSingleHighAccuracyFix());
 
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
@@ -148,6 +176,7 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
       if (_elapsedSec % 2 == 0) {
         unawaited(_pollSingleHighAccuracyFix());
       }
+      // Stop at target duration once at least one fix arrived, or allow +6s grace period.
       if (_elapsedSec >= _targetDurationSec && _samples.isNotEmpty) {
         _finishAveraging();
       } else if (_elapsedSec >= _targetDurationSec + 6) {
@@ -156,6 +185,7 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
     });
   }
 
+  /// Requests a single high-accuracy position fix while avoiding overlapping calls.
   Future<void> _pollSingleHighAccuracyFix() async {
     if (!_isMeasuring || _pollInFlight) return;
     _pollInFlight = true;
@@ -175,6 +205,7 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
     }
   }
 
+  /// Stops sampling and transitions UI to either results or an empty-fix error.
   void _finishAveraging() {
     _stopMeasurementStreams();
     HapticFeedback.mediumImpact();
@@ -190,8 +221,9 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
     });
   }
 
-  /// Pontossággal (`1 / accuracy^2`) súlyozott átlagpozíció; ha már érkezett <= 15 m-es
-  /// műholdas minta, a kezdeti durva (> 25 m-es cella/Wi-Fi) ugrásokat kizárja.
+  /// Computes the accuracy-weighted (`1 / accuracy^2`) average position.
+  /// Once at least one satellite fix <= 15 m is received, initial coarse
+  /// (> 25 m cell/Wi-Fi) jumps are filtered out.
   LatLng? get _averagedLocation {
     if (_samples.isEmpty) return null;
     final bool hasFineFix = _samples.any((s) => s.accuracyMeters <= 15.0);
@@ -214,6 +246,7 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
     return LatLng(sumLat / sumW, sumLng / sumW);
   }
 
+  /// Returns the lowest (most accurate) horizontal error reported across samples.
   double? get _bestAccuracyMeters {
     if (_samples.isEmpty) return null;
     double best = _samples.first.accuracyMeters;
@@ -223,6 +256,7 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
     return best;
   }
 
+  /// Computes the circular mean of collected compass headings in `[0, 360)` degrees.
   double? get _averagedHeadingDeg {
     if (_headingSamplesDeg.isEmpty) return _liveHeadingDeg;
     double sumSin = 0.0;
@@ -497,10 +531,13 @@ class _HiveGpsRepositionDialogState extends State<_HiveGpsRepositionDialog> {
   }
 }
 
+/// Non-dismissible dialog running a continuous NFC batch session to scan one
+/// or more tags for a selected hive element type, returning scanned UIDs on OK.
 class _ContinuousElementNfcDialog extends StatefulWidget {
   final String elementLabel;
   const _ContinuousElementNfcDialog({required this.elementLabel});
 
+  /// Opens the continuous NFC scanner dialog and resolves to the list of scanned UIDs, or `null` if cancelled.
   static Future<List<String>?> show(
     BuildContext context, {
     required String elementLabel,
@@ -529,6 +566,7 @@ class _ContinuousElementNfcDialogState
   @override
   void initState() {
     super.initState();
+    // Prepend unique tag UIDs as they arrive from the native NFC reader stream.
     _tagSub = _nfcService.tagStream.listen((event) {
       if (!mounted) return;
       setState(() {
@@ -543,6 +581,7 @@ class _ContinuousElementNfcDialogState
     _startReader();
   }
 
+  /// Starts the continuous NFC batch reading session on the device.
   Future<void> _startReader() async {
     final bool ok = await _nfcService.startBatchSession();
     if (!mounted) return;
@@ -555,6 +594,7 @@ class _ContinuousElementNfcDialogState
     });
   }
 
+  /// Cancels tag subscriptions, stops the NFC batch session, and closes the dialog with [result].
   Future<void> _close(List<String>? result) async {
     await _tagSub?.cancel();
     _tagSub = null;

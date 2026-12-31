@@ -1,18 +1,27 @@
+// ESP32 gateway & weather-station server configuration form supporting sectioned
+// views, Supabase credential persistence, and configuration audit logging.
+
 import 'package:flutter/material.dart';
 
 import '../services/hive_repository.dart';
 
+/// Multi-section form for editing ESP32 server, network, sensor, GSM, and IoT settings.
 class ServerConfigForm extends StatefulWidget {
+  /// Section filter controlling which settings cards are displayed.
+  /// Accepted values: `'all'`, `'wifi'`, `'sensors'`, `'gsm'`, `'iot'`, `'reports'`, `'diag'`.
   final String
   section; // 'all', 'wifi', 'sensors', 'gsm', 'iot', 'reports', 'diag'
 
+  /// Creates a [ServerConfigForm], optionally filtered to a single [section].
   const ServerConfigForm({super.key, this.section = 'all'});
 
   @override
   State<ServerConfigForm> createState() => _ServerConfigFormState();
 }
 
+// Manages text input controllers, toggle flags, and persistence on save.
 class _ServerConfigFormState extends State<ServerConfigForm> {
+  // Network, GSM, IoT, report schedule, and RS485 input controllers.
   final _apSsidController = TextEditingController(text: 'Server-AP');
   final _apPassController = TextEditingController(text: '12345678');
   final _staSsidController = TextEditingController();
@@ -28,10 +37,12 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
   final _reportTimesController = TextEditingController(text: '08:00,20:00');
   final _rs485BaudController = TextEditingController(text: '9600');
 
+  // Toggle states for cellular data, hidden AP mode, startup notifications, and comms bus.
   bool _dataConnActive = true;
   bool _hideAp = false;
   bool _ntfyStartup = true;
   String _selectedCommMode = 'wireless';
+  // Individual weather-station sensor enablement flags.
   bool _sensWindSpeed = true,
       _sensWindDir = true,
       _sensSht = true,
@@ -42,6 +53,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
 
   @override
   void dispose() {
+    // Release all text editing controllers to prevent memory leaks.
     _apSsidController.dispose();
     _apPassController.dispose();
     _staSsidController.dispose();
@@ -60,6 +72,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
     return ListView(
       padding: const EdgeInsets.all(16.0),
       children: [
+        // Communication mode & Wi-Fi (AP/STA) settings section.
         if (widget.section == 'all' || widget.section == 'wifi') ...[
           _buildSectionHeader('Kommunikációs Mód'),
           Card(
@@ -137,6 +150,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
           ),
         ],
 
+        // Weather-station sensors and RS485 bus baudrate section.
         if (widget.section == 'all' || widget.section == 'sensors') ...[
           _buildSectionHeader('Időjárás-állomás Szenzorok & RS485'),
           Card(
@@ -212,6 +226,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
           ),
         ],
 
+        // GSM / LTE cellular modem & SIM PIN section.
         if (widget.section == 'all' || widget.section == 'gsm') ...[
           _buildSectionHeader('GSM & LTE Adatkapcsolat'),
           Card(
@@ -239,6 +254,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
           ),
         ],
 
+        // Supabase cloud endpoint and API key section.
         if (widget.section == 'all' || widget.section == 'iot') ...[
           _buildSectionHeader('IoT & Felhő Integráció'),
           Card(
@@ -264,6 +280,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
           ),
         ],
 
+        // Scheduled report times and ntfy push notification settings section.
         if (widget.section == 'all' || widget.section == 'reports') ...[
           _buildSectionHeader('Ütemezett Jelentések & ntfy'),
           Card(
@@ -296,6 +313,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
           ),
         ],
 
+        // Diagnostics & serial log download section.
         if (widget.section == 'all' || widget.section == 'diag') ...[
           _buildSectionHeader('Diagnosztika & Rendszernaplók'),
           Card(
@@ -321,6 +339,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
         ],
 
         const SizedBox(height: 24),
+        // Save button: updates Supabase config (if provided) and logs an audit event.
         ElevatedButton(
           style: ElevatedButton.styleFrom(
             backgroundColor: const Color(0xFF10b981),
@@ -329,6 +348,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
           onPressed: () async {
             final rawUrl = _supaUrlController.text.trim();
             final rawKey = _supaKeyController.text.trim();
+            // Normalize bare domain URLs to HTTPS before storing Supabase credentials.
             if (rawUrl.isNotEmpty && rawKey.isNotEmpty) {
               final normalizedUrl = rawUrl.startsWith('http')
                   ? rawUrl
@@ -338,6 +358,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
                 rawKey,
               );
             }
+            // Record the configuration snapshot into the repository history log.
             HiveRepository.instance.logHistoryEvent(
               'ESP32_SERVER',
               'szerver_konfig',
@@ -354,6 +375,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
                 'report_times': _reportTimesController.text.trim(),
               },
             );
+            // Guard against displaying a SnackBar if the widget unmounted while awaiting.
             if (!context.mounted) return;
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
@@ -376,6 +398,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
     );
   }
 
+  // Builds a blue section title header above each configuration card.
   Widget _buildSectionHeader(String title) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8.0, left: 4.0, top: 8.0),
@@ -390,6 +413,7 @@ class _ServerConfigFormState extends State<ServerConfigForm> {
     );
   }
 
+  // Returns a dark-themed underline InputDecoration for configuration text fields.
   InputDecoration _inputDec(String label) {
     return InputDecoration(
       labelText: label,

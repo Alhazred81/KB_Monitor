@@ -1,7 +1,11 @@
+// High-visibility beekeeping safety and biological conflict warning dialogs
+// (with glove-friendly Cancel and Override controls) guarding hive stack edits,
+// colony-strength constraints, tower height limits, and accessory conflicts.
+
 import 'package:flutter/material.dart';
 import '../hive_model.dart';
 
-/// Nagy formátumú, hangsúlyos figyelmeztető ablak nagy "Mégse" és "Csakazértis!" gombokkal.
+// Large, prominent confirmation dialog featuring oversized Cancel and Override buttons.
 class _LargeBeekeepingWarningDialog extends StatelessWidget {
   final String title;
   final String badgeText;
@@ -40,7 +44,7 @@ class _LargeBeekeepingWarningDialog extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Fejléc
+              // Dialog header with warning icon, title, and target hive metadata.
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
@@ -87,14 +91,14 @@ class _LargeBeekeepingWarningDialog extends StatelessWidget {
               ),
               const SizedBox(height: 12),
 
-              // Görgethető tartalom, hogy semmilyen képernyőn ne csorduljon túl
+              // Scrollable body ensuring the dialog never overflows on compact screens.
               Flexible(
                 child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Riasztási sáv
+                      // Highlighted alert banner summarizing the detected conflict.
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -123,7 +127,7 @@ class _LargeBeekeepingWarningDialog extends StatelessWidget {
                       ),
                       const SizedBox(height: 10),
 
-                      // Fő üzenet
+                      // Primary warning headline.
                       Text(
                         primaryMessage,
                         style: const TextStyle(
@@ -135,7 +139,7 @@ class _LargeBeekeepingWarningDialog extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
 
-                      // Részletes magyarázat (tömör!)
+                      // Concise biological / apicultural explanation card.
                       Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
@@ -153,7 +157,7 @@ class _LargeBeekeepingWarningDialog extends StatelessWidget {
                       ),
                       const SizedBox(height: 10),
 
-                      // Kérdés
+                      // Explicit confirmation prompt before override.
                       Center(
                         child: Text(
                           confirmationQuestion,
@@ -171,7 +175,7 @@ class _LargeBeekeepingWarningDialog extends StatelessWidget {
               ),
               const SizedBox(height: 14),
 
-              // Gombok (egy soros, kesztyűbarát, túlcsordulás-mentes)
+              // Single-row, glove-friendly Cancel (false) / Override (true) action buttons.
               Row(
                 children: [
                   Expanded(
@@ -179,7 +183,7 @@ class _LargeBeekeepingWarningDialog extends StatelessWidget {
                       height: 48,
                       child: ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF059669), // Zöld
+                          backgroundColor: const Color(0xFF059669), // Green safe cancel
                           foregroundColor: Colors.white,
                           elevation: 3,
                           shape: RoundedRectangleBorder(
@@ -209,7 +213,7 @@ class _LargeBeekeepingWarningDialog extends StatelessWidget {
                       height: 48,
                       child: ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFDC2626), // Piros
+                          backgroundColor: const Color(0xFFDC2626), // Red override
                           foregroundColor: Colors.white,
                           elevation: 3,
                           shape: RoundedRectangleBorder(
@@ -243,7 +247,11 @@ class _LargeBeekeepingWarningDialog extends StatelessWidget {
   }
 }
 
-/// 1. FIGYELMEZTETÉS: ETETŐ ÉS MÉZTÉR ÖSSZEFÉRHETETLENSÉGE
+/// 1. Warning dialog for feeder and honey super incompatibility.
+///
+/// Alerts the beekeeper when attempting to combine syrup feeding with an active
+/// honey super (`'adding_feeder_with_honey'`, `'adding_honey_with_feeder'`, or
+/// syrup dosing activation). Returns `true` and invokes [onConfirm] if overridden.
 Future<bool> showFeederHoneyConflictDialog({
   required BuildContext context,
   required HiveData hive,
@@ -296,7 +304,11 @@ Future<bool> showFeederHoneyConflictDialog({
   return false;
 }
 
-/// 2. FIGYELMEZTETÉS: GYENGE / BETEG CSALÁDOK BŐVÍTÉSE VAGY MEGCSAPOLÁSA
+/// 2. Warning dialog for expanding or harvesting from a weak or sick colony.
+///
+/// Inspects [actionTitle] to tailor the biological risk explanation (pollen trap,
+/// comb building, Demaree split, extra brood/honey boxes, or general depletion).
+/// Returns `true` and invokes [onConfirm] if the user explicitly overrides.
 Future<bool> showWeakColonyWarningDialog({
   required BuildContext context,
   required HiveData hive,
@@ -304,6 +316,7 @@ Future<bool> showWeakColonyWarningDialog({
   String? customWarningMessage,
   VoidCallback? onConfirm,
 }) async {
+  // Classify the requested action to select specific biological risk messaging.
   final String lower = actionTitle.toLowerCase();
   final bool isCombBuilder = lower.contains('lépépít');
   final bool isDemaree = lower.contains('szaporít') || lower.contains('demaree');
@@ -376,7 +389,11 @@ Future<bool> showWeakColonyWarningDialog({
   return false;
 }
 
-/// 3. FIGYELMEZTETÉS: POLLENGYŰJTŐ ÉS MÉZTÉR ÖSSZEFÉRHETETLENSÉGE
+/// 3. Warning dialog for pollen trap and honey super conflict.
+///
+/// Alerts when enabling a pollen trap under an active honey super
+/// (`'enabling_pollen_with_honey'`) or adding a honey super while pollen
+/// trapping is active. Returns `true` and invokes [onConfirm] if overridden.
 Future<bool> showPollenHoneyConflictDialog({
   required BuildContext context,
   required HiveData hive,
@@ -426,7 +443,9 @@ Future<bool> showPollenHoneyConflictDialog({
   return false;
 }
 
-/// 4. FIGYELMEZTETÉS: 1 TELJES + 4 DB 1/2-DADANT (3 TELJES FIÓK) FELETTI TORONY -> MINIMUM SPANIFER SZÜKSÉGES!
+/// 4. Warning dialog when stack height exceeds 3 full-box equivalents
+/// (1 full + 4 half-Dadant boxes), requiring minimum ratchet-strap (`spanifer`)
+/// stabilization. Returns `true` and invokes [onConfirm] if confirmed.
 Future<bool> showSpaniferRequiredWarningDialog({
   required BuildContext context,
   required HiveData hive,
@@ -466,13 +485,15 @@ Future<bool> showSpaniferRequiredWarningDialog({
   return false;
 }
 
-/// 5. TILTÓ ABLAK: 4 TELJES FIÓK (VAGY 8 DB 1/2 FIÓK) FELETTI TORONY NEM ENGEDÉLYEZETT!
+/// 5. Hard blocking dialog when adding a box would exceed the maximum allowed
+/// tower height of 4 full-box equivalents (or 8 half boxes).
 Future<void> showMaxTowerHeightBlockedDialog({
   required BuildContext context,
   required HiveData hive,
   required String addedBoxLabel,
   required double addedEquivalent,
 }) async {
+  // Compute current, projected, and remaining box-equivalent capacity.
   final double currentEq = hive.fullBoxEquivalentCount;
   final double projectedEq = currentEq + addedEquivalent;
   final double remainingEq = (HiveData.kMaxFullBoxEquivalent - currentEq).clamp(
@@ -481,6 +502,7 @@ Future<void> showMaxTowerHeightBlockedDialog({
   );
   final String currStr = HiveData.formatBoxEquivalent(currentEq);
   final String projStr = HiveData.formatBoxEquivalent(projectedEq);
+  // Check if a half box (+0.5) could still fit when a full box (+1.0) overflows.
   final bool halfBoxStillFits =
       remainingEq >= 0.5 - 1e-6 && addedEquivalent > 0.5;
 
@@ -591,7 +613,8 @@ Future<void> showMaxTowerHeightBlockedDialog({
   );
 }
 
-/// 6. FIGYELMEZTETÉS: A CSALÁD FELADATÁHOZ (FAMILY FUNCTION) NEM ILLŐ FIÓK VAGY ZUBEHÖR (KELLÉK)!
+/// 6. Warning dialog when a box or accessory conflicts with the colony's
+/// assigned family function. Set [isActivation] for toggling accessories on.
 Future<bool> showFamilyFunctionBoxMismatchDialog({
   required BuildContext context,
   required HiveData hive,
@@ -626,7 +649,8 @@ Future<bool> showFamilyFunctionBoxMismatchDialog({
   return false;
 }
 
-/// 7. FIGYELMEZTETÉS: CSALÁDFUNKCIÓ ÁTÁLLÍTÁSA, AMIKOR A TORNYON MÁR NEM ODAILLŐ FIÓK/KELLÉK VAN!
+/// 7. Warning dialog when changing the colony's family function while
+/// incompatible boxes or accessories are already present on the tower.
 Future<bool> showFunctionChangeTowerMismatchDialog({
   required BuildContext context,
   required HiveData hive,
@@ -667,7 +691,10 @@ Future<bool> showFunctionChangeTowerMismatchDialog({
   return false;
 }
 
-/// 8. FIGYELMEZTETÉS: PROPOLISZHÁLÓ ÉS MÉZTÉR / TETŐETETŐ ÖSSZEFÉRHETETLENSÉGE!
+/// 8. Warning dialog for propolis screen vs honey super / top feeder conflicts.
+///
+/// Covers adding a propolis screen over honey supers and/or top feeders, as well
+/// as adding honey supers or feeders onto an active propolis-harvesting hive.
 Future<bool> showPropolisConflictDialog({
   required BuildContext context,
   required HiveData hive,

@@ -1,14 +1,25 @@
+// Alert and notification dialog widgets for the beekeeping app.
+// Provides:
+// - EmergencySirenDialog: critical, non-dismissible strobe/siren alert for urgent hardware/colony emergencies.
+// - TomorrowTasksPopupDialog: calm summary dialog displaying grouped calendar tasks due tomorrow.
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/alarm_sound_service.dart';
 import '../services/hive_repository.dart';
 
-/// Kritikus vészhelyzeti felugró ablak (pl. Kaptár borulás, Szivattyú csőtörés, Fagyveszély, Zárlat):
-/// folyamatosan villog és csipog (némítást felülírva az Alarm csatornán), amíg a gazda le nem okézza!
+/// Critical emergency alert dialog (e.g., hive tip-over, pump pipe burst,
+/// frost hazard, or quarantine breach) that continuously strobes and sounds an
+/// alarm overriding mute on the alarm channel until acknowledged by the user.
 class EmergencySirenDialog extends StatefulWidget {
+  /// The emergency alert event payload containing title, message, timestamp, and optional hive reference.
   final AppAlertEvent event;
+
+  /// Callback invoked when the user acknowledges the emergency and silences the siren.
   final VoidCallback onAcknowledge;
+
+  /// Optional callback to navigate directly to the affected hive after acknowledging.
   final VoidCallback? onJumpToHive;
 
   const EmergencySirenDialog({
@@ -24,6 +35,7 @@ class EmergencySirenDialog extends StatefulWidget {
 
 class _EmergencySirenDialogState extends State<EmergencySirenDialog>
     with SingleTickerProviderStateMixin {
+  // Drives the high-visibility red/amber strobe animation while the dialog is open.
   late final AnimationController _strobeCtrl;
 
   @override
@@ -33,16 +45,20 @@ class _EmergencySirenDialogState extends State<EmergencySirenDialog>
       vsync: this,
       duration: const Duration(milliseconds: 420),
     )..repeat(reverse: true);
+    // Start continuous audio siren immediately upon showing the dialog.
     AlarmSoundService.instance.startContinuousSiren();
   }
 
   @override
   void dispose() {
+    // Ensure siren audio stops even if the dialog is disposed unexpectedly.
     AlarmSoundService.instance.stopSiren();
     _strobeCtrl.dispose();
     super.dispose();
   }
 
+  /// Stops haptic/audio alarms, marks the event acknowledged, closes the dialog,
+  /// and optionally triggers navigation to the affected hive.
   Future<void> _handleOk({bool jumpToHive = false}) async {
     HapticFeedback.heavyImpact();
     await AlarmSoundService.instance.stopSiren();
@@ -61,11 +77,13 @@ class _EmergencySirenDialogState extends State<EmergencySirenDialog>
     final String timeStr =
         '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
 
+    // PopScope prevents accidental back-button dismissal; explicit acknowledgement is required.
     return PopScope(
       canPop: false,
       child: AnimatedBuilder(
         animation: _strobeCtrl,
         builder: (context, _) {
+          // Interpolate border, background, and header colors for the visual strobe effect.
           final double t = _strobeCtrl.value;
           final Color borderColor = Color.lerp(
             const Color(0xFFFF1744),
@@ -157,6 +175,7 @@ class _EmergencySirenDialogState extends State<EmergencySirenDialog>
                     ),
                   ),
                   const SizedBox(height: 20),
+                  // Optional shortcut button to acknowledge and jump straight to the affected hive.
                   if (widget.onJumpToHive != null &&
                       widget.event.hiveName != null) ...[
                     SizedBox(
@@ -220,10 +239,16 @@ class _EmergencySirenDialogState extends State<EmergencySirenDialog>
   }
 }
 
-/// Sima, nyugodt felugró ablak a másnapi (holnapi) teendők csoportosított áttekintésével.
+/// Calm informational popup dialog presenting a grouped overview of tasks
+/// scheduled for tomorrow, plus a reminder if today's or overdue tasks exist.
 class TomorrowTasksPopupDialog extends StatelessWidget {
+  /// Task groups scheduled for tomorrow, grouped by action/title across hives.
   final List<GroupedCalendarTask> tomorrowGroups;
+
+  /// Number of grouped tasks due today or already overdue.
   final int todayOrOverdueCount;
+
+  /// Callback invoked when the user taps the button to open the weekly calendar view.
   final VoidCallback onOpenCalendar;
 
   const TomorrowTasksPopupDialog({
@@ -233,6 +258,7 @@ class TomorrowTasksPopupDialog extends StatelessWidget {
     required this.onOpenCalendar,
   });
 
+  // Hungarian weekday names indexed by DateTime.weekday - 1 (Monday = 0 .. Sunday = 6).
   static const List<String> _huWeekdays = [
     'Hétfő',
     'Kedd',
@@ -245,6 +271,7 @@ class TomorrowTasksPopupDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Compute tomorrow's localized weekday label and MM.DD. display string.
     final DateTime tomorrow = DateTime.now().add(const Duration(days: 1));
     final String weekday = _huWeekdays[tomorrow.weekday - 1];
     final String dateStr =
@@ -332,6 +359,7 @@ class TomorrowTasksPopupDialog extends StatelessWidget {
                 )
               else
                 ...tomorrowGroups.map((group) {
+                  // Format either an "all colonies" badge or a hive count/single hive name badge.
                   final bool allHives = group.coversAllHives;
                   final String countBadge = allHives
                       ? 'Összes család (${group.affectedHiveCount} db)'
@@ -406,6 +434,7 @@ class TomorrowTasksPopupDialog extends StatelessWidget {
                             ),
                           ],
                         ),
+                        // Show individual hive chips when a task applies to multiple (but not all) hives.
                         if (!allHives && group.affectedHiveCount > 1) ...[
                           const SizedBox(height: 8),
                           Wrap(
@@ -440,6 +469,7 @@ class TomorrowTasksPopupDialog extends StatelessWidget {
                     ),
                   );
                 }),
+              // Optional warning banner when there are also tasks due today or overdue.
               if (todayOrOverdueCount > 0) ...[
                 const SizedBox(height: 4),
                 Container(

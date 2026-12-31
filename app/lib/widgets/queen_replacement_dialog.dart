@@ -1,14 +1,22 @@
+// Multi-step queen replacement workflow and locked-hive warning dialogs.
+// Guides the beekeeper through removing an old queen, selecting or registering
+// a Pannon Carnica replacement queen (with inbreeding checks), mandatory 3-day
+// closed-cage adaptation, chew-out release with a 14-day acoustic quiet lock,
+// and manual lock-override confirmation.
+
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
 import 'help_bubble.dart';
 
-/// Segédfüggvény: Anyajelölő szín meghatározása évjárat alapján
+/// Maps a queen's marking year or color label in [vintage] to its display [Color]
+/// using the international 5-year queen-marking code (1/6 white, 2/7 yellow,
+/// 3/8 red, 4/9 green, 5/0 blue).
 Color getQueenVintageColor(String vintage) {
   final v = vintage.toLowerCase();
-  // Nemzetközi anyajelölő színkód évszám végződés alapján:
-  // 1/6 fehér, 2/7 sárga, 3/8 piros, 4/9 zöld, 5/0 kék
+  // International queen marking color code by last digit of year:
+  // 1/6 white, 2/7 yellow, 3/8 red, 4/9 green, 5/0 blue.
   final yearMatch = RegExp(r'(19|20)\d{2}').firstMatch(v);
   if (yearMatch != null) {
     final int lastDigit = int.parse(yearMatch.group(0)!) % 10;
@@ -43,10 +51,12 @@ Color getQueenVintageColor(String vintage) {
   return Colors.amberAccent;
 }
 
-/// Anyacsere munkafolyamat és Lakat figyelmeztető párbeszédpanelek
-/// Teljes mértékben bokszkesztyű- és méhészkestyű-barát nagy nyomógombokkal.
-
-/// 1. Anyacsere folyamat párbeszédpanel (Anya eltávolítása ➔ Új anya / Felszámolás ➔ Szoktatós / Kirágós 14 napos lakat)
+/// Displays the glove-friendly multi-step queen replacement workflow dialog for [hive].
+///
+/// Supports optional [initialStepOverride] to jump straight to a phase (such as
+/// `'introduced_cage'` when switching to chew-out) and optional [onOpenDetails]
+/// to open the hive detail sheet afterwards. Mutates [hive] and persists changes
+/// via [repository].
 Future<void> showQueenReplacementFlowDialog({
   required BuildContext context,
   required HiveData hive,
@@ -60,7 +70,8 @@ Future<void> showQueenReplacementFlowDialog({
     hive.queenReplacementState = initialStepOverride;
   } else if (liveHive.queenReplacementState == null ||
       liveHive.queenReplacementState == 'needs_replacement') {
-    // Ha van nyitott "Anyakalitka kirágósra állítása" feladat, akkor a család már a szoktatós (3 napos) fázisban tart!
+    // If an open "switch queen cage to chew-out" task exists, the colony is
+    // already in the 3-day closed-cage adaptation phase.
     final bool hasOpenCageSwitchTask = repository.scheduledTasks.any(
       (t) =>
           !t.isCompleted &&
@@ -73,7 +84,7 @@ Future<void> showQueenReplacementFlowDialog({
     }
   }
 
-  // Állapotok a több lépéses folyamathoz
+  // Local state flags driving the sub-views inside the StatefulBuilder dialog.
   QueenData? selectedQueen;
   bool isSelectingQueenSource = false;
   bool isShowingRegisteredPicker = false;
@@ -81,7 +92,7 @@ Future<void> showQueenReplacementFlowDialog({
   bool isShowingIntroductionChoice =
       (liveHive.queenReplacementState == 'choosing_intro_mode');
 
-  // Varázsló állapotok – ütközésmentes egyedi anyaazonosító generálás
+  // Wizard state: generate a collision-free unique HU-<year>-<nnn> queen ID.
   final existingQueenIds = <String>{
     ...repository.queens.map((q) => q.id),
     ...repository.hives
@@ -104,7 +115,7 @@ Future<void> showQueenReplacementFlowDialog({
   final TextEditingController idController = TextEditingController(text: wizardQueenId);
   String wizardVintage = '${DateTime.now().year} (Fehér)';
 
-  // Származás és Tenyésztői adatok (Kizárólag Pannon Krajnai méh!)
+  // Lineage and breeder metadata (strictly Pannon Carnica stock).
   String motherBreeder = 'Keszthelyi Génmegőrző';
   final TextEditingController motherBreederController = TextEditingController(text: motherBreeder);
   String motherSeries = 'P24-01';
@@ -298,7 +309,7 @@ Future<void> showQueenReplacementFlowDialog({
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // --- 1. LÉPÉS: ANYA CSERÉRE JELÖLVE (ELTÁVOLÍTÁS SZÜKSÉGES) ---
+                  // --- STEP 1: QUEEN MARKED FOR REPLACEMENT (OLD QUEEN REMOVAL) ---
                   if (state == 'needs_replacement') ...[
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
@@ -345,7 +356,7 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                   ]
 
-                  // --- 2. LÉPÉS: ANYA ELTÁVOLÍTVA (FŐ MENÜ: ÚJ ANYA VAGY FELSZÁMOLÁS) ---
+                  // --- STEP 2: QUEEN REMOVED (CHOOSE NEW QUEEN OR LIQUIDATE COLONY) ---
                   else if (state == 'queen_removed' &&
                       !isSelectingQueenSource &&
                       !isShowingRegisteredPicker &&
@@ -448,7 +459,7 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                   ]
 
-                  // --- 2/A. LÉPÉS: ÚJ ANYA FORRÁS VÁLASZTÁSA (Már regisztrált VAGY Új anya regisztrációja) ---
+                  // --- STEP 2/A: SELECT QUEEN SOURCE (REGISTERED POOL VS NEW WIZARD) ---
                   else if (isSelectingQueenSource) ...[
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
@@ -558,7 +569,7 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                   ]
 
-                  // --- 2/B. LÉPÉS: REGISZTRÁLT, KAPTÁRHOZ NEM RENDELT ANYÁK LISTÁJA ---
+                  // --- STEP 2/B: LIST OF UNASSIGNED REGISTERED QUEENS ---
                   else if (isShowingRegisteredPicker) ...[
                     Builder(
                       builder: (context) {
@@ -714,9 +725,9 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                   ]
 
-                  // --- 2/C. LÉPÉS: ÚJ ANYA REGISZTRÁCIÓS VARÁZSLÓ (Véletlen ID, évjárat, származás, tiszta lap) ---
+                  // --- STEP 2/C: NEW QUEEN REGISTRATION WIZARD (ID, VINTAGE, LINEAGE, CLEAN SLATE) ---
                   else if (isShowingQueenWizard) ...[
-                    // 1. Azonosító mező sorsolással
+                    // 1. Queen ID field with randomized generator button.
                     Row(
                       children: [
                         const Text(
@@ -756,7 +767,7 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                     const SizedBox(height: 10),
 
-                    // 2. Évjárat & színkód választó
+                    // 2. Vintage year & international marking color selector.
                     const Text(
                       'Évjárat & Jelölőszín:',
                       style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.bold),
@@ -806,7 +817,7 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                     const SizedBox(height: 10),
 
-                    // 3. Fajta (Kizárólag Pannon Krajnai!)
+                    // 3. Breed badge (strictly Pannon Carnica / Apis mellifera carnica).
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
@@ -833,7 +844,7 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                     const SizedBox(height: 12),
 
-                    // 4. Anyai vonal (Anyaanya)
+                    // 4. Maternal lineage (queen breeder & breeding series).
                     const Text(
                       'Anyacsalád vonala (Anya tenyésztője & Szériája):',
                       style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.bold),
@@ -924,7 +935,7 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                     const SizedBox(height: 12),
 
-                    // 5. Apai vonal (Herecsalád)
+                    // 5. Paternal lineage (drone colony breeder & series).
                     const Text(
                       'Apacsalád vonala (Herecsalád tenyésztője & Szériája):',
                       style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.bold),
@@ -1015,7 +1026,7 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                     const SizedBox(height: 12),
 
-                    // 6. Beltenyészet-ellenőrzés (Inbreeding Check)
+                    // 6. Inbreeding guard: blocks identical maternal & paternal breeder+series.
                     Builder(
                       builder: (ctx) {
                         final bool isInbreeding = motherBreeder.trim().isNotEmpty &&
@@ -1070,7 +1081,7 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                     const SizedBox(height: 10),
 
-                    // 7. "Tiszta lap :)" információs kártya
+                    // 7. "Clean slate" notice: colony evaluation resets for the new queen.
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                       decoration: BoxDecoration(
@@ -1093,7 +1104,7 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                     const SizedBox(height: 12),
 
-                    // Mentés és továbblépés a beadáshoz
+                    // Persist new queen in repository and advance to introduction choice.
                     Builder(
                       builder: (ctx) {
                         final bool isInbreeding = motherBreeder.trim().isNotEmpty &&
@@ -1161,9 +1172,9 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                   ]
 
-                  // --- 3. LÉPÉS: ÚJ ANYA BEADÁSA (SZOKTATÓSRA VS KIRÁGÓSRA) ---
+                  // --- STEP 3: NEW QUEEN INTRODUCTION (MANDATORY 3-DAY CLOSED CAGE) ---
                   else if (isShowingIntroductionChoice) ...[
-                    // Kiválasztott anya információs sáv
+                    // Selected queen summary banner with edit shortcut.
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                       margin: const EdgeInsets.only(bottom: 12),
@@ -1325,7 +1336,7 @@ Future<void> showQueenReplacementFlowDialog({
                     ),
                   ]
 
-                  // --- 4. LÉPÉS: SZOKTATÓSBÓL KIRÁGÓSBA VÁLTÁS ---
+                  // --- STEP 4: SWITCH FROM CLOSED CAGE TO CHEW-OUT RELEASE + QUIET LOCK ---
                   else if (state == 'introduced_cage') ...[
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
@@ -1356,7 +1367,7 @@ Future<void> showQueenReplacementFlowDialog({
                           hive.acousticSampleIntervalMinutes = acousticMin;
                         }
 
-                        // Szokásos délelőtti (10:00) vizsgálat beütemezése a lakat lejárata napjára
+                        // Schedule post-lock brood inspection at 10:00 AM on the lock expiry day.
                         final inspectionDate = DateTime(
                           lockEnd.year,
                           lockEnd.month,
@@ -1432,6 +1443,7 @@ Future<void> showQueenReplacementFlowDialog({
     },
   );
   } finally {
+    // Delay controller disposal until dialog close animation finishes.
     Future<void>.delayed(const Duration(milliseconds: 300), () {
       idController.dispose();
       motherBreederController.dispose();
@@ -1442,7 +1454,11 @@ Future<void> showQueenReplacementFlowDialog({
   }
 }
 
-/// 2. Zárolt Kaptár (LAKAT: Ne nyúlj hozzá!) figyelmeztető párbeszédpanel
+/// Displays the locked-hive ("Do Not Disturb") warning dialog for [hive].
+///
+/// Explains the active quiet-period reason (queen chew-out or post-strengthening
+/// integration), remaining days, scheduled inspection date, and provides a
+/// confirmed manual lock-override action logged via [repository].
 Future<void> showLockedHiveWarningDialog({
   required BuildContext context,
   required HiveData hive,

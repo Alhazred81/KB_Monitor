@@ -1,5 +1,12 @@
+/// Colony function and master-plan workflow selection part of [BroodBoxControlScreen].
+///
+/// Lets the beekeeper assign a colony category (Collector, Breeding, Decommission),
+/// pick a specific sub-function (e.g. Honey, Nurse, Demaree, Queen Replacement,
+/// Hans quarantine protocol), inspect live tower/equipment conflicts, and launch
+/// an editable master-plan workflow schedule for breeding colonies.
 part of 'brood_box_control_screen.dart';
 
+/// Screen for assigning a hive's functional role and starting breeding master plans.
 class FamilyFunctionScreen extends StatefulWidget {
   final HiveData hive;
   final HiveRepository repository;
@@ -10,6 +17,7 @@ class FamilyFunctionScreen extends StatefulWidget {
     required this.repository,
   });
 
+  /// Pushes [FamilyFunctionScreen] onto the navigator using the live resolved hive instance.
   static Future<void> open(
     BuildContext context,
     HiveData hive,
@@ -30,6 +38,7 @@ class FamilyFunctionScreen extends StatefulWidget {
   State<FamilyFunctionScreen> createState() => _FamilyFunctionScreenState();
 }
 
+/// Manages category/sub-function/master-plan selection and applies role changes to [HiveRepository].
 class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
   String _selectedCategory = 'Gyűjtő';
   String _selectedSubFunction = 'méz';
@@ -37,12 +46,15 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
 
   bool get _isBreedingCategory => _selectedCategory == 'Tenyész';
 
+  /// Initializes the UI selections from the hive's current function, flags, and active protocol.
   @override
   void initState() {
     super.initState();
     _syncSelectionFromHive(widget.hive);
   }
 
+  /// Maps the [hive]'s stored [familyFunction], quarantine/Demaree/equipment flags,
+  /// and active workflow protocol into the 3-level selector state.
   void _syncSelectionFromHive(HiveData hive) {
     final String raw = hive.familyFunction.trim();
     final String lower = raw.toLowerCase();
@@ -120,6 +132,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     }
   }
 
+  /// Returns the grid items (ID, label, icon, default master plan) for the active category.
   List<Map<String, dynamic>> _getSubFunctions() {
     if (_selectedCategory == 'Gyűjtő') {
       return [
@@ -218,6 +231,8 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     }
   }
 
+  /// Persists the chosen sub-function [item] to the hive, enforcing quarantine locks,
+  /// queen-replacement flags, Hans protocol activation, or Demaree mode as needed.
   void _executeFunctionSelection(Map<String, dynamic> item) {
     if (widget.hive.isQuarantined && item['id'] != 'Hans') {
       showDialog(
@@ -302,7 +317,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     }
 
     if (_isBreedingCategory) {
-      // Tenyész esetén csak eltároljuk, a tervet a lenti gomb indítja
+      // For breeding colonies, keep the selection and let the bottom CTA launch the master plan.
     } else {
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -314,6 +329,8 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     }
   }
 
+  /// Handles tapping a sub-function tile, showing a confirmation dialog for the
+  /// destructive Hans protocol or any detected tower-equipment mismatches.
   void _onSubFunctionSelected(Map<String, dynamic> item) {
     if (item['id'] == 'Hans') {
       showDialog(
@@ -391,6 +408,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     }
   }
 
+  /// Builds the 3-step colony function & master-plan selector UI.
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -409,8 +427,10 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // Live colony and tower state summary banner with conflict highlights.
               _buildLiveColonyAndTowerStateBanner(),
               const SizedBox(height: 12),
+              // Step 1: High-level category buttons (Collector, Breeding, Decommission).
               const Text(
                 '1. Válassz kategóriát:',
                 style: TextStyle(
@@ -511,6 +531,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
               ),
               const SizedBox(height: 14),
 
+              // Step 2: 2-column grid of detailed sub-functions for the active category.
               const Text(
                 '2. Válassz részletes funkciót:',
                 style: TextStyle(
@@ -591,6 +612,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
               ),
               const SizedBox(height: 16),
 
+              // Step 3 (Breeding only): Horizontal master-plan template picker and launch button.
               if (_isBreedingCategory) ...[
                 _buildPlanSelector(),
                 const SizedBox(height: 12),
@@ -666,6 +688,8 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     );
   }
 
+  /// Builds a status banner summarizing the hive's current function, attached equipment,
+  /// potential conflicts (e.g. honey supers vs. propolis/pollen), and active protocol.
   Widget _buildLiveColonyAndTowerStateBanner() {
     final hive = widget.hive;
     final String fnCat = normalizeHiveFamilyFunctionCategory(
@@ -692,6 +716,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
               hive.protocol!)
         : null;
 
+    /// Builds a compact status chip for tower equipment or conflict indicators.
     Widget chip({
       required IconData icon,
       required String text,
@@ -841,7 +866,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     );
   }
 
-  /// Mesterterv / folyamat választó (az adatbázisban szerkeszthető sablonokból).
+  /// Builds the horizontal master-plan selector from active `schedule_plan` workflow templates.
   Widget _buildPlanSelector() {
     final repo = widget.repository;
     final String current = HiveRepository.normalizeWorkflowCode(
@@ -947,6 +972,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     );
   }
 
+  /// Builds a top-level category selector button (`Gyűjtő`, `Tenyész`, `Felszámol`).
   Widget _buildCategoryButton({
     required String label,
     required IconData icon,

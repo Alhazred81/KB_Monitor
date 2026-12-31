@@ -1,6 +1,13 @@
+// Part of hive_config_dialog.dart containing widget builders and NFC scanning
+// helpers for hive tower configuration: category/size/option buttons,
+// tower row items (including slim queen excluder bars, pollen trap toggle
+// guards, and SLIX frame batch scanning), and status color buttons.
+
 part of 'hive_config_dialog.dart';
 
+/// UI builder and NFC helper extension on [_HiveConfigDialogState].
 extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
+  /// Builds a glove-friendly box standard size selection button (e.g. Dadant, NB).
   Widget _buildSizeButton(Map<String, String> sz) {
     final String sId = sz['id']!;
     final bool selected = _isRealBox(_newBoxType) && _newBoxSize == sId;
@@ -33,6 +40,7 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
     );
   }
 
+  /// Builds a top-level category toggle button (`Fiókok` vs `Kellékek`).
   Widget _buildMainCategoryButton({
     required String id,
     required String label,
@@ -73,6 +81,7 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
     );
   }
 
+  /// Builds an option tile button for accessories, queen excluder, or bee escape.
   Widget _buildOptionTile({
     required String label,
     required IconData icon,
@@ -134,6 +143,8 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
   }
 
 
+  /// Opens the continuous NFC tag scanner to add one or more boxes/accessories
+  /// of the currently selected type directly onto [_activeHive].
   Future<void> _openContinuousElementNfcScanner() async {
     if (_activeHive == null) return;
     if (_activeHive!.isLocked) {
@@ -157,6 +168,7 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
       return;
     }
 
+    // Resolve generic 'box' selection to brood/honey/demaree based on excluder & Demaree state.
     final String resolvedType = _isRealBox(_newBoxType)
         ? (_activeHive!.hasQueenExcluder
               ? (_activeHive!.isDemaree ? 'demaree' : 'honey')
@@ -212,6 +224,8 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
     }
   }
 
+  /// Opens the SLIX NFC frame sweep scanner for a specific frame [box] and
+  /// assigns/replaces the scanned frame UIDs in the repository.
   Future<void> _scanSlixFramesForBox(BoxElement box) async {
     if (_activeHive == null) return;
     if (_activeHive!.isLocked) {
@@ -266,6 +280,9 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
     );
   }
 
+  /// Builds a single row in the top-to-bottom hive tower list for [box],
+  /// rendering reorder arrows, delete/lock controls, pollen-trap activation
+  /// guards, a slim cyan bar for queen excluders, and SLIX frame scan controls.
   Widget _buildTowerBoxRow(BoxElement box) {
     final bool isBottom =
         box.type == 'bottom' || box.name.toLowerCase() == 'aljdeszka';
@@ -278,6 +295,8 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
         ? _activeHive!.boxes.indexOf(box)
         : -1;
 
+    // Enforce physical stacking constraints: bottom, roof, pollen trap, feeder,
+    // and propolis grid cannot be reordered past structural boundaries.
     final bool canMoveUp =
         _activeHive != null &&
         !_activeHive!.isQuarantined &&
@@ -308,7 +327,7 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
     final Color boxColor = _getBoxColor(box);
     final String sizeText = _isRealBox(box.type) ? _formatSize(box.size) : '';
 
-    // Az Anyarács egy sokkal vékonyabb, élesen elkülönülő ciánkék téglalap!
+    // Render the queen excluder as a slim, high-contrast cyan divider bar.
     if (isQueenExcluderBox(box)) {
       final Color exColor =
           (_activeHive?.isQuarantined == true || box.isQuarantined)
@@ -451,6 +470,7 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
                 ],
               ),
             ),
+            // Pollen trap active switch with auto-function switching and conflict/treatment/weak-colony guards.
             if (isPollen)
               Switch(
                 value: box.isActive,
@@ -611,6 +631,7 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
               ),
           ],
         ),
+            // Optional SLIX NFC frame summary and sweep button when frame management is enabled.
             if (_repository.frameManagementEnabled && box.isFrameBox) ...[
               const SizedBox(height: 8),
               Container(
@@ -686,6 +707,7 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
     );
   }
 
+  /// Builds a compact icon button used inside the slim queen-excluder bar.
   Widget _buildSlimExcluderBtn({
     required IconData icon,
     required Color color,
@@ -716,6 +738,7 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
     );
   }
 
+  /// Builds a 44x44 glove-friendly square icon button for tower reorder/remove actions.
   Widget _buildGloveSquareIconBtn({
     required IconData icon,
     required Color color,
@@ -746,6 +769,7 @@ extension _HiveConfigDialogWidgets on _HiveConfigDialogState {
     );
   }
 
+  /// Builds a color-coded colony status button (`green`, `yellow`, `orange`, `purple`, `red`).
   Widget _buildStatusButton(String label, String statusKey, Color color) {
     final bool isSelected = _activeHive?.status == statusKey;
     return SizedBox(

@@ -1,8 +1,11 @@
+// Apiary calendar screen displaying daily, 3-day, and weekly views of
+// scheduled beekeeping tasks, active Varroa board checks, and queen lock expirations.
 import 'package:flutter/material.dart';
 
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
 
+/// Displays scheduled apiary tasks over a configurable 1-, 3-, or 7-day window.
 class CalendarScreen extends StatefulWidget {
   const CalendarScreen({super.key});
 
@@ -10,26 +13,31 @@ class CalendarScreen extends StatefulWidget {
   State<CalendarScreen> createState() => _CalendarScreenState();
 }
 
+/// Manages selected date range, start date navigation, and synthetic task generation.
 class _CalendarScreenState extends State<CalendarScreen> {
   final HiveRepository _repository = HiveRepository.instance;
-  int _selectedRangeDays = 1; // 1 = Napi, 3 = Háromnapi, 7 = Heti
+  int _selectedRangeDays = 1; // 1 = Daily, 3 = 3-day, 7 = Weekly
   DateTime _startDate = DateTime.now();
 
+  /// Returns a midnight-normalized [DateTime] for calendar day comparisons.
   DateTime _stripTime(DateTime dt) => DateTime(dt.year, dt.month, dt.day);
 
+  /// Shifts the visible calendar start date forward or backward by [days].
   void _shiftDate(int days) {
     setState(() {
       _startDate = _startDate.add(Duration(days: days));
     });
   }
 
+  /// Collects persisted tasks for [day] along with dynamic reminders for active
+  /// Varroa bottom-board checks and 14-day queen introduction lock expirations.
   List<ScheduledTask> _getTasksForDay(DateTime day) {
     final target = _stripTime(day);
     final tasks = _repository.scheduledTasks.where((t) {
       return _stripTime(t.scheduledDate) == target;
     }).toList();
 
-    // Ha van olyan kaptár, ahol az aljdeszka 3 napos ellenőrzése ma esedékes, megjelenítjük
+    // Synthesize reminders for hives whose bottom board or queen lock falls due on this day.
     for (var hive in _repository.hives) {
       for (var box in hive.boxes) {
         if (box.type == 'bottom' &&
@@ -57,7 +65,8 @@ class _CalendarScreenState extends State<CalendarScreen> {
         }
       }
 
-      // Ha van olyan kaptár, ahol a 14 napos nyugalmi lakat ma jár le
+      // Add a queen-acceptance inspection task if the 14-day rest lock expires today
+      // and no explicit inspection task is already scheduled for this hive.
       if (hive.lockedUntil != null) {
         final lockExpireDay = _stripTime(hive.lockedUntil!);
         if (lockExpireDay == target) {
@@ -85,8 +94,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
     return tasks;
   }
 
+  /// Formats [dt] as `YYYY.MM.DD. (weekday)` using Hungarian abbreviated weekday names.
   String _formatDate(DateTime dt) {
-    // Rövidített napnevek: hétfőtől vasárnapig
+    // Abbreviated weekday labels from Monday through Sunday.
     const shortWeekdays = ['h', 'k', 'sze', 'cs', 'p', 'szo', 'v'];
     final dayName = shortWeekdays[dt.weekday - 1];
     final month = dt.month.toString().padLeft(2, '0');
@@ -123,7 +133,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
         builder: (context, _) {
           return Column(
             children: [
-              // Felbontás választó (Napi / Háromnapi / Heti)
+              // Range selector (Daily / 3-day / Weekly) and date stepping bar.
               Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -167,7 +177,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    // Időszak léptető sáv
+                    // Period navigation header with previous/next day-range buttons.
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -201,7 +211,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 ),
               ),
 
-              // Naptári napok és feladatok listája
+              // Scrollable list of day cards and their scheduled tasks.
               Expanded(
                 child: ListView.builder(
                   padding: const EdgeInsets.all(12),
@@ -261,6 +271,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                               ],
                             ),
                             const Divider(color: Colors.white24, height: 16),
+                            // Render empty state or interactive completion checkboxes for each task.
                             if (dayTasks.isEmpty)
                               const Padding(
                                 padding: EdgeInsets.symmetric(vertical: 8),
@@ -279,13 +290,16 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                   activeColor: Colors.amber,
                                   value: task.isCompleted,
                                   onChanged: (val) {
-                                    setState(() {
-                                      task.isCompleted = val ?? false;
-                                    });
-                                    if (_repository.hives.isNotEmpty) {
-                                      _repository.updateHive(
-                                        _repository.hives.first,
-                                      );
+                                    if (val == true) {
+                                      setState(() {
+                                        task.isCompleted = true;
+                                      });
+                                      _repository.completeTask(task.id);
+                                    } else {
+                                      setState(() {
+                                        task.isCompleted = false;
+                                      });
+                                      _repository.saveHivesBoxesLocally();
                                     }
                                   },
                                   title: Text(

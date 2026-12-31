@@ -1,6 +1,18 @@
+// ============================================================================
+// hive_repository_persistence.dart
+//
+// Purpose: Handles local persistence in SharedPreferences and SecureKvStore,
+// including Supabase config loading, offline write-ahead queue serialization,
+// debounced/incremental snapshots of hives, boxes, queens, tasks, workflows,
+// frames, logs, weather history, and auxiliary hardware calibration/state.
+// ============================================================================
+
 part of 'hive_repository.dart';
 
+/// Local persistence and cache hydration extensions for [HiveRepository].
 extension HiveRepositoryPersistence on HiveRepository {
+  // Loads Supabase credentials (URL from SharedPreferences, anon key from
+  // SecureKvStore), popup flags, and dismissed urgent alert signatures.
   Future<void> _loadConfig({bool notify = true}) async {
     final prefs = await getPrefs();
     _supabaseUrl = HiveRepository.normalizeSupabaseUrl(prefs.getString('supabase_url') ?? '');
@@ -31,30 +43,73 @@ extension HiveRepositoryPersistence on HiveRepository {
     if (notify) _notifyListeners();
   }
 
+  // Restores the persisted offline write-ahead queue and permanently failed
+  // sync operations, stripping transient `inFlight` markers on startup.
   Future<void> _loadOfflineQueue() async {
     try {
       final prefs = await getPrefs();
       final String? queueStr = prefs.getString('offline_queue');
       if (queueStr != null) {
-        final List<dynamic> decoded = jsonDecode(queueStr);
-        _offlineQueue = decoded
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
+        final dynamic decoded = jsonDecode(queueStr);
+        if (decoded is List) {
+          _offlineQueue = decoded.whereType<Map>().map((e) {
+            final item = Map<String, dynamic>.from(e);
+            item.remove('inFlight');
+            return item;
+          }).toList();
+        }
+      }
+      final String? failedStr = prefs.getString('local_failed_sync_ops_v1');
+      if (failedStr != null && failedStr.isNotEmpty) {
+        final dynamic decodedFailed = jsonDecode(failedStr);
+        if (decodedFailed is List) {
+          failedSyncOps
+            ..clear()
+            ..addAll(
+              decodedFailed
+                  .whereType<Map>()
+                  .map((e) => Map<String, dynamic>.from(e)),
+            );
+        }
       }
     } catch (e) {
       debugPrint('Hiba az offline sor betöltésekor: $e');
     }
   }
 
-  Future<void> _saveOfflineQueue() async {
-    try {
-      final prefs = await getPrefs();
-      await prefs.setString('offline_queue', jsonEncode(_offlineQueue));
-    } catch (e) {
-      debugPrint('Hiba az offline sor mentésekor: $e');
+  // Persists the offline queue to SharedPreferences, debounced by 150 ms while
+  // in the foreground or flushed immediately on backgrounding / explicit request.
+  Future<void> _saveOfflineQueue({bool immediate = false}) async {
+    Future<void> flushNow() async {
+      try {
+        final prefs = await getPrefs();
+        final serializable = _offlineQueue.map((q) {
+          if (!q.containsKey('inFlight')) return q;
+          final copy = Map<String, dynamic>.from(q)..remove('inFlight');
+          return copy;
+        }).toList();
+        await prefs.setString('offline_queue', jsonEncode(serializable));
+      } catch (e) {
+        debugPrint('Hiba az offline sor mentésekor: $e');
+      }
     }
+
+    if (immediate || !_isAppInForeground) {
+      _offlineQueueSaveTimer?.cancel();
+      _offlineQueueSaveTimer = null;
+      await flushNow();
+      return;
+    }
+    _offlineQueueSaveTimer?.cancel();
+    _offlineQueueSaveTimer = Timer(const Duration(milliseconds: 150), () {
+      _offlineQueueSaveTimer = null;
+      unawaited(flushNow());
+    });
   }
 
+  /// Persists hives, boxes, and repository caches to SharedPreferences.
+  /// Debounces writes by 250 ms during foreground edits unless [immediate] is
+  /// `true` or the app is backgrounded.
   Future<void> saveHivesBoxesLocally({bool immediate = false}) async {
     for (final hive in _hives) {
       _locallyPersistedHiveIds.add(hive.id);
@@ -72,9 +127,12 @@ extension HiveRepositoryPersistence on HiveRepository {
     });
   }
 
+  // In-memory snapshot of last written JSON strings to skip redundant disk I/O.
   Map<String, String> get _savedPrefsSnapshot =>
       _lastSavedPrefsSnapshot ??= <String, String>{};
 
+  // Stages a SharedPreferences string write only when the serialized value has
+  // changed since the previous flush.
   Future<void> _setPrefStringIfChanged(
     SharedPreferences prefs,
     String key,
@@ -86,6 +144,9 @@ extension HiveRepositoryPersistence on HiveRepository {
     writes.add(prefs.setString(key, value));
   }
 
+  // Serializes and writes all dirty repository state (hives, boxes, queens,
+  // tasks, workflows, catalogs, honey stock, frames, logs, devices) atomically.
+  // Re-runs in a loop if another save request arrives mid-flush.
   Future<void> _flushHivesBoxesLocallyNow() async {
     if (_isLocalFlushRunning == true) {
       _localFlushDirtyAgain = true;
@@ -98,6 +159,7 @@ extension HiveRepositoryPersistence on HiveRepository {
         final prefs = await getPrefs();
         final List<Future<bool>> writes = [];
         final Map<String, dynamic> hivesMap = {};
+        // Stage all hive metadata, dirty flags, feeding parameters, and stacked boxes.
         for (var hive in _hives) {
           _locallyPersistedHiveIds.add(hive.id);
           hivesMap[hive.id] = {
@@ -163,6 +225,7 @@ extension HiveRepositoryPersistence on HiveRepository {
           jsonEncode(hivesMap),
           writes,
         );
+        // Stage auxiliary collections (queens, tasks, workflows, catalogs, frames, logs).
         await _setPrefStringIfChanged(
           prefs,
           'local_queens',
@@ -235,6 +298,7 @@ extension HiveRepositoryPersistence on HiveRepository {
             writes,
           );
         }
+        // Stage weather station, waterer, and syrup pump state & calibration.
         await _setPrefStringIfChanged(
           prefs,
           'local_map_devices',
@@ -277,6 +341,9 @@ extension HiveRepositoryPersistence on HiveRepository {
     }
   }
 
+  // Hydrates repository state from SharedPreferences on startup, restoring
+  // workflows, queens, tasks (pruning completed tasks older than 60 days),
+  // catalogs, frames, logs, device telemetry, and hive/box hierarchies.
   Future<void> _loadHivesBoxesLocally({bool notify = true}) async {
     try {
       final prefs = await getPrefs();
@@ -303,14 +370,26 @@ extension HiveRepositoryPersistence on HiveRepository {
 
       final String? tasksStr = prefs.getString('local_scheduled_tasks');
       if (tasksStr != null && tasksStr.isNotEmpty) {
-        final List<dynamic> tDecoded = jsonDecode(tasksStr);
-        _scheduledTasks
-          ..clear()
-          ..addAll(
-            tDecoded.whereType<Map>().map(
-              (m) => ScheduledTask.fromJson(Map<String, dynamic>.from(m)),
-            ),
+        final dynamic tDecoded = jsonDecode(tasksStr);
+        if (tDecoded is List) {
+          final DateTime completedCutoff = DateTime.now().subtract(
+            const Duration(days: 60),
           );
+          _scheduledTasks
+            ..clear()
+            ..addAll(
+              tDecoded
+                  .whereType<Map>()
+                  .map(
+                    (m) => ScheduledTask.fromJson(Map<String, dynamic>.from(m)),
+                  )
+                  .where(
+                    (t) =>
+                        !t.isCompleted ||
+                        !t.scheduledDate.isBefore(completedCutoff),
+                  ),
+            );
+        }
       }
 
       final String? catStr = prefs.getString('local_custom_catalogs');
@@ -387,6 +466,7 @@ extension HiveRepositoryPersistence on HiveRepository {
         weatherLogs.sort((a, b) => a.timestamp.compareTo(b.timestamp));
       }
 
+      // Restore auxiliary hardware positions, levels, interlocks, and calibrations.
       final String? devStr = prefs.getString('local_map_devices');
       if (devStr != null && devStr.isNotEmpty) {
         final dynamic d = jsonDecode(devStr);
@@ -469,9 +549,13 @@ extension HiveRepositoryPersistence on HiveRepository {
         }
       }
 
+      // Restore hives and their stacked BoxElements, merging into existing defaults.
       final String? boxesStr = prefs.getString('local_hives_boxes');
       if (boxesStr != null && boxesStr.isNotEmpty) {
-        final Map<String, dynamic> decoded = jsonDecode(boxesStr);
+        final dynamic rawBoxesDecoded = jsonDecode(boxesStr);
+        final Map<String, dynamic> decoded = rawBoxesDecoded is Map
+            ? Map<String, dynamic>.from(rawBoxesDecoded)
+            : const <String, dynamic>{};
         for (final mapEntry in decoded.entries) {
           final String hiveId = mapEntry.key;
           final dynamic entry = mapEntry.value;
@@ -724,13 +808,17 @@ extension HiveRepositoryPersistence on HiveRepository {
               }
               final List<dynamic> boxList = (entry['boxes'] as List?) ?? [];
               hive.boxes = boxList
+                  .whereType<Map>()
                   .map((b) => BoxElement.fromJson(Map<String, dynamic>.from(b)))
                   .toList();
             } else if (entry is List) {
               hive.boxes = entry
+                  .whereType<Map>()
                   .map((b) => BoxElement.fromJson(Map<String, dynamic>.from(b)))
                   .toList();
             }
+            // Sanitize names, deduplicate excluders, normalize stack order, and
+            // reconcile dependent feeding / pollen-trap state.
             hive.name = sanitizeHiveDisplayName(hive.name);
             _deduplicateQueenExcluders(hive.boxes);
             sortHiveBoxes(hive.boxes);
@@ -742,6 +830,7 @@ extension HiveRepositoryPersistence on HiveRepository {
             _reconcileInactivePollenFunction(hive);
           }
         }
+        // Resolve map coordinate overlaps and recompute apiary records.
         _separateOverlappingHives(syncDb: false);
         _ensureSyrupPumpNearHives(syncDb: false);
         _recomputeApiaryRekorders();

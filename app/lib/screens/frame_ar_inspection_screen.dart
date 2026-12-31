@@ -1,3 +1,8 @@
+// Live augmented-reality (AR) brood frame inspection screen.
+//
+// Streams the device camera via [MobileScannerController] and provides
+// three primary toggles (hardware torch, RGB spectrum overlay, and AR guide
+// layer), frame freezing, and persistence of inspected frame records.
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -5,7 +10,9 @@ import '../hive_model.dart';
 import '../services/hive_repository.dart';
 import '../widgets/safe_camera_controller.dart';
 
+/// Interactive camera and AR inspection screen for a specific [hive].
 class FrameArInspectionScreen extends StatefulWidget {
+  /// Hive currently undergoing frame-by-frame visual/AR inspection.
   final HiveData hive;
   const FrameArInspectionScreen({super.key, required this.hive});
 
@@ -13,6 +20,7 @@ class FrameArInspectionScreen extends StatefulWidget {
   State<FrameArInspectionScreen> createState() => _FrameArInspectionScreenState();
 }
 
+/// Manages camera feed, lighting/AR toggles, pulse animations, and frame saving.
 class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
     with SingleTickerProviderStateMixin {
   final MobileScannerController _controller = MobileScannerController(
@@ -28,18 +36,18 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
 
   final HiveRepository _repository = HiveRepository.instance;
 
-  // ─── A HÁROM FŐ KAPCSOLÓ ──────────────────────────────────────────
-  bool _isTorchOn = false;      // 1. Vaku (Hardver fehér LED lámpa)
-  bool _isRgbTorchOn = false;   // 2. RGB vaku (Speciális méhészeti megvilágítás)
-  bool _isArOn = false;         // 3. AR (Kiterjesztett valóság elemzés)
+  // --- THREE PRIMARY TOGGLES ---
+  bool _isTorchOn = false;      // 1. Hardware white LED flashlight
+  bool _isRgbTorchOn = false;   // 2. RGB screen/border spectrum illumination
+  bool _isArOn = false;         // 3. Augmented-reality frame overlay
 
-  // RGB vaku színmód: 'red' (méhbarát vörös), 'uv' (atka/propolisz UV-kék), 'amber' (kontraszt)
+  // Active RGB lighting mode: 'red' (bee-safe 660nm), 'uv' (mite/propolis), 'amber' (contrast).
   String _rgbMode = 'red';
 
-  // Képfagyasztás
+  // Camera freeze-frame state.
   bool _isFrozen = false;
 
-  // AR Réteg finomhangolók (ha az AR be van kapcsolva)
+  // Granular AR overlay layer visibility flags when AR mode is active.
   bool _showQueen = true;
   bool _showBrood = true;
   bool _showHoney = true;
@@ -47,15 +55,16 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
   bool _showQueenCells = true;
   bool _showBeeDensity = true;
 
-  // Pulzáló animáció a célkereszthez és figyelmeztetésekhez
+  // Pulsing animation for queen reticle and queen-cell alerts.
   late AnimationController _pulseAnimController;
   late Animation<double> _pulseAnimation;
 
-  // Aktuális fészekkeret analízis adatok
+  // Current inspected frame metrics and session history.
   late _FrameArData _currentData;
   int _frameSequenceNumber = 1;
   final List<FrameAnalysisRecord> _inspectedFrames = [];
 
+  /// Initializes the pulsing reticle animation and initial neutral frame data.
   @override
   void initState() {
     super.initState();
@@ -72,6 +81,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
     _generateFrameData();
   }
 
+  /// Disposes the animation controller and camera scanner resources.
   @override
   void dispose() {
     _pulseAnimController.dispose();
@@ -79,10 +89,10 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
     super.dispose();
   }
 
+  /// Initializes clean, neutral frame data for the current sequence number.
   void _generateFrameData() {
-    // Nincs random anyabölcső / rajzásveszély / betegséggenerálás:
-    // tiszta, semleges kiindulási értékek, hogy ne kerüljenek véletlenszerű
-    // mű-bölcsők vagy ál-feladatok az adatbázisba!
+    // Avoid generating random queen cells, swarm alerts, or diseases so no
+    // synthetic alarms or false tasks enter the repository database.
     final String queenYearLabel = widget.hive.queen?.vintage ?? 'Ismeretlen';
     _currentData = _FrameArData(
       frameNumber: _frameSequenceNumber,
@@ -103,7 +113,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
     );
   }
 
-  // 1. VAKU KAPCSOLÓ
+  /// Toggles the hardware LED flashlight via [SafeCameraController].
   void _toggleTorch() {
     setState(() {
       _isTorchOn = !_isTorchOn;
@@ -111,14 +121,14 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
     });
   }
 
-  // 2. RGB VAKU KAPCSOLÓ
+  /// Toggles the RGB spectrum illumination overlay.
   void _toggleRgbTorch() {
     setState(() {
       _isRgbTorchOn = !_isRgbTorchOn;
     });
   }
 
-  // RGB vaku színének váltása
+  /// Cycles the RGB spectrum mode across red, UV-blue, and amber.
   void _cycleRgbColor() {
     setState(() {
       if (_rgbMode == 'red') {
@@ -131,13 +141,14 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
     });
   }
 
-  // 3. AR KAPCSOLÓ
+  /// Toggles visibility of the AR analytical overlay.
   void _toggleAr() {
     setState(() {
       _isArOn = !_isArOn;
     });
   }
 
+  /// Freezes or resumes the live camera feed for closer frame examination.
   void _toggleFreeze() {
     setState(() {
       _isFrozen = !_isFrozen;
@@ -150,6 +161,8 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
     });
   }
 
+  /// Persists the inspected frame record, schedules a swarm task if needed,
+  /// and advances to the next frame sequence number.
   void _saveInspection() {
     final record = FrameAnalysisRecord(
       id: '${widget.hive.id}_FRAME_${_frameSequenceNumber}_${DateTime.now().millisecondsSinceEpoch}',
@@ -170,9 +183,11 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
       broodHealthNote: _currentData.broodPattern,
     );
 
+    // Store frame inspection locally and append to session list.
     _repository.addLocalFrameAnalysis(record);
     _inspectedFrames.add(record);
 
+    // Schedule an urgent inspection task if queen cells were detected.
     if (_currentData.queenCellsCount > 0) {
       _repository.addScheduledTask(
         ScheduledTask(
@@ -197,6 +212,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
       ),
     );
 
+    // Increment frame sequence and unfreeze the camera for the next frame.
     setState(() {
       _frameSequenceNumber++;
       _generateFrameData();
@@ -207,18 +223,21 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
     });
   }
 
+  /// Returns the display color associated with the active [_rgbMode].
   Color _getCurrentRgbColor() {
-    if (_rgbMode == 'red') return const Color(0xFFFF1744); // 660nm méhbarát vörös
-    if (_rgbMode == 'uv') return const Color(0xFF7C4DFF);  // UV-kék atka/propolisz fluoreszcencia
-    return const Color(0xFFFFB300);                        // Borostyán méz-kontraszt
+    if (_rgbMode == 'red') return const Color(0xFFFF1744); // 660nm bee-safe red
+    if (_rgbMode == 'uv') return const Color(0xFF7C4DFF);  // UV-blue mite/propolis fluorescence
+    return const Color(0xFFFFB300);                        // Amber honey contrast
   }
 
+  /// Returns the human-readable title for the active [_rgbMode].
   String _getRgbModeTitle() {
     if (_rgbMode == 'red') return 'Vörös (660nm méhbarát)';
     if (_rgbMode == 'uv') return 'UV-Kék (Atka / Propolisz)';
     return 'Borostyán (Kontraszt)';
   }
 
+  /// Builds the full-screen camera preview, RGB/AR overlays, and HUD controls.
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
@@ -229,7 +248,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
         body: Stack(
         fit: StackFit.expand,
         children: [
-          // ─── 1. SIMA KAMERA KÉP ──────────────────────────────────────
+          // 1. Live camera preview with fallback error and camera-switch UI.
           MobileScanner(
             controller: _controller,
             errorBuilder: (context, error) {
@@ -269,7 +288,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
             onDetect: (_) {},
           ),
 
-          // ─── 2. RGB VAKU MEGVILÁGÍTÁS ÉS SPEKTRUM SZŰRŐ ─────────────
+          // 2. RGB spectrum illumination border and tint overlay.
           if (_isRgbTorchOn) ...[
             IgnorePointer(
               child: Container(
@@ -284,7 +303,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
             ),
           ],
 
-          // ─── 3. AR RÉTEG (CSAK HA AZ AR KAPCSOLÓ BE VAN KAPCSOLVA) ───
+          // 3. AR overlay layer (rendered only when the AR toggle is enabled).
           if (_isArOn) ...[
             AnimatedBuilder(
               animation: _pulseAnimation,
@@ -306,7 +325,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
             ),
           ],
 
-          // ─── 4. FELSŐ SÁV (Vissza gomb, Kaptár név, Keret számláló) ──
+          // 4. Top navigation bar: back button, hive/frame badge, and camera switcher.
           SafeArea(
             child: Align(
               alignment: Alignment.topCenter,
@@ -352,7 +371,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
                         ],
                       ),
                     ),
-                    // BOXKESZTYŰBARÁT KAMERA VÁLTÁS GOMB (Előlapi / Hátlapi / Külső USB)
+                    // Glove-friendly camera switch button (front / back / external USB).
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.black87,
@@ -376,7 +395,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
             ),
           ),
 
-          // ─── 5. A HÁROM KAPCSOLÓ LEBEGŐ PANELJE (VAKU, RGB VAKU, AR) ──
+          // 5. Floating control bar with the three primary toggles (Torch, RGB, AR).
           SafeArea(
             child: Align(
               alignment: Alignment.topCenter,
@@ -399,7 +418,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [
-                      // KAPCSOLÓ 1: VAKU (Hardver fehér LED)
+                      // Toggle 1: Hardware white LED torch
                       _buildMainToggle(
                         icon: _isTorchOn ? Icons.flashlight_on : Icons.flashlight_off,
                         label: 'Vaku',
@@ -410,7 +429,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
 
                       Container(width: 1, height: 38, color: Colors.white24),
 
-                      // KAPCSOLÓ 2: RGB VAKU (Méhbarát vörös / UV / Borostyán)
+                      // Toggle 2: RGB spectrum illumination (Red / UV / Amber)
                       _buildMainToggle(
                         icon: Icons.palette,
                         label: 'RGB vaku',
@@ -423,7 +442,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
 
                       Container(width: 1, height: 38, color: Colors.white24),
 
-                      // KAPCSOLÓ 3: AR (Kiterjesztett Valóság)
+                      // Toggle 3: Augmented-reality inspection overlay
                       _buildMainToggle(
                         icon: Icons.view_in_ar,
                         label: 'AR',
@@ -438,7 +457,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
             ),
           ),
 
-          // ─── 6. HA AZ RGB VAKU BE VAN KAPCSOLVA: SZÍNVÁLASZTÓ CHIP-EK ───
+          // 6. RGB spectrum selector chips (visible when RGB torch is active).
           if (_isRgbTorchOn) ...[
             Positioned(
               top: 136,
@@ -467,7 +486,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
             ),
           ],
 
-          // ─── 7. HA AZ AR BE VAN KAPCSOLVA: AR INFÓSÁV ÉS SZŰRŐK ────────
+          // 7. Live AR telemetry banner (visible when AR mode is active).
           if (_isArOn) ...[
             Positioned(
               top: _isRgbTorchOn ? 180 : 136,
@@ -475,7 +494,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
               right: 12,
               child: Column(
                 children: [
-                  // Élő AR detektált gyors infó
+                  // Summary bar showing queen status, bee count, and queen cells.
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -528,7 +547,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
             ),
           ],
 
-          // ─── 8. ALSÓ VEZÉRLŐSÁV (Képfagyasztás és Rögzítés) ────────────
+          // 8. Bottom action bar: freeze-frame toggle and save inspection button.
           SafeArea(
             child: Align(
               alignment: Alignment.bottomCenter,
@@ -536,7 +555,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
                 padding: const EdgeInsets.all(14.0),
                 child: Row(
                   children: [
-                    // Képfagyasztás gomb
+                    // Freeze / unfreeze camera image button
                     Expanded(
                       flex: 2,
                       child: SizedBox(
@@ -573,7 +592,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
 
                     const SizedBox(width: 10),
 
-                    // Rögzítés gomb
+                    // Save current frame inspection button
                     Expanded(
                       flex: 3,
                       child: SizedBox(
@@ -610,7 +629,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
   );
 }
 
-  // ─── EGYIK FŐ KAPCSOLÓ ÉPÍTŐJE ───────────────────────────────────────
+  /// Builds one of the primary HUD toggle buttons (Torch, RGB, or AR).
   Widget _buildMainToggle({
     required IconData icon,
     required String label,
@@ -678,6 +697,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
     );
   }
 
+  /// Builds a selectable spectrum color chip for the RGB lighting mode.
   Widget _buildRgbChip(String mode, String label) {
     final bool isSel = _rgbMode == mode;
     return GestureDetector(
@@ -705,7 +725,7 @@ class _FrameArInspectionScreenState extends State<FrameArInspectionScreen>
   }
 }
 
-// ─── Adatmodell a képkeret AR rétegéhez ─────────────────────────────────────────
+/// Immutable data snapshot rendered by [_FrameArPainter] on the AR overlay.
 class _FrameArData {
   final int frameNumber;
   final bool queenDetected;
@@ -742,7 +762,8 @@ class _FrameArData {
   });
 }
 
-// ─── Offline AR Grafikai Réteg Rajzoló (CustomPainter) ────────────────────────
+/// Custom painter that renders brood-frame zone overlays, queen reticle,
+/// queen-cell alerts, and bee-density markers onto the AR canvas.
 class _FrameArPainter extends CustomPainter {
   final _FrameArData data;
   final double pulseValue;
@@ -766,6 +787,7 @@ class _FrameArPainter extends CustomPainter {
     required this.isFrozen,
   });
 
+  /// Draws the frame boundary, food/brood zones, alerts, and bee density dots.
   @override
   void paint(Canvas canvas, Size size) {
     final double marginX = size.width * 0.06;
@@ -773,7 +795,7 @@ class _FrameArPainter extends CustomPainter {
     final double bottomY = size.height * 0.74;
     final Rect frameRect = Rect.fromLTRB(marginX, topY, size.width - marginX, bottomY);
 
-    // 1. Keret befoglaló határvonal
+    // 1. Frame outer bounding guide
     final framePaint = Paint()
       ..color = Colors.amberAccent.withAlpha(isFrozen ? 240 : 160)
       ..style = PaintingStyle.stroke
@@ -794,7 +816,7 @@ class _FrameArPainter extends CustomPainter {
       );
     }
 
-    // 2. Mézkoszorú Zóna (Felső ív)
+    // 2. Honey arc zone along the top of the frame
     if (showHoney) {
       final honeyPath = Path();
       honeyPath.moveTo(frameRect.left, frameRect.top);
@@ -828,7 +850,7 @@ class _FrameArPainter extends CustomPainter {
       );
     }
 
-    // 3. Virágpor / Méhkenyér Zóna
+    // 3. Pollen / bee-bread band below the honey arc
     if (showPollen) {
       final pollenPath = Path();
       pollenPath.moveTo(frameRect.left, frameRect.top + frameRect.height * 0.26);
@@ -861,7 +883,7 @@ class _FrameArPainter extends CustomPainter {
       );
     }
 
-    // 4. Fedett Fiasítás Zóna
+    // 4. Capped and open brood nest zone
     if (showBrood) {
       final broodRect = Rect.fromCenter(
         center: Offset(frameRect.center.dx, frameRect.top + frameRect.height * 0.62),
@@ -899,7 +921,7 @@ class _FrameArPainter extends CustomPainter {
       );
     }
 
-    // 5. Herefiasítás Zóna
+    // 5. Drone brood corner zone
     if (data.droneBroodPct > 0 && showBrood) {
       final droneRect = Rect.fromLTWH(
         frameRect.right - 80,
@@ -921,7 +943,7 @@ class _FrameArPainter extends CustomPainter {
       );
     }
 
-    // 6. Anyabölcső Riasztás
+    // 6. Pulsing queen-cell swarm alert marker
     if (data.queenCellsCount > 0 && showQueenCells) {
       final cellX = frameRect.left + frameRect.width * 0.25;
       final cellY = frameRect.bottom - 12;
@@ -947,7 +969,7 @@ class _FrameArPainter extends CustomPainter {
       );
     }
 
-    // 7. Méhanya Detektálás & Célkereszt
+    // 7. Queen detection crosshair reticle
     if (data.queenDetected && showQueen) {
       final qX = frameRect.left + (frameRect.width * data.queenX);
       final qY = frameRect.top + (frameRect.height * data.queenY);
@@ -991,7 +1013,7 @@ class _FrameArPainter extends CustomPainter {
       );
     }
 
-    // 8. Méhsűrűség Pettyezés
+    // 8. Bee density scatter markers
     if (showBeeDensity) {
       final beePaint = Paint()
         ..color = Colors.amber.withAlpha(70)
@@ -1005,6 +1027,7 @@ class _FrameArPainter extends CustomPainter {
     }
   }
 
+  /// Draws a pill badge with monospace text at [offset] on the AR canvas.
   void _drawTextBadge({
     required Canvas canvas,
     required Offset offset,

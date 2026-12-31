@@ -1,25 +1,62 @@
+// Part of the hive domain library (`hive_model.dart`).
+// Defines auxiliary apiary hardware device models (`StationData`, `WatererData`,
+// `SyrupPumpData`) and the beekeeping rule engine that validates compatibility
+// between a colony's `familyFunction` and hive boxes or accessories (Zubehör).
+
 part of '../hive_model.dart';
 
+/// Represents a field weather & environmental monitoring station in the apiary.
 class StationData {
+  /// Unique station identifier (e.g., `'WEATHER_01'`).
   final String id;
+
+  /// Human-readable station display name.
   final String name;
+
+  /// GPS coordinates on the apiary map.
   LatLng location;
+
+  /// Ambient air temperature in °C.
   final double temp;
+
+  /// Relative ambient humidity percentage (`0–100`).
   final double humidity;
+
+  /// Atmospheric pressure in hPa.
   final double pressure;
+
+  /// Solar UV index.
   final double uvIndex;
+
+  /// Ambient illuminance in Lux (used for bee-flight and feeder daylight windows).
   final double lightLux;
+
+  /// Measured wind speed in m/s.
   final double windSpeed;
+
+  /// Compass wind direction label.
   final String windDirection;
+
+  /// Accumulated rainfall in millimeters.
   final double rainAmount;
+
+  /// Station battery voltage in Volts.
   final double batteryVoltage;
-  String status; // 'green': Supabase kapcsolat OK, 'red': Nincs kapcsolat
+
+  /// Connection status (`'green'` = Supabase connected, `'red'` = offline).
+  String status;
+
+  // Hot-reload-safe backing field for anti-theft / tamper alarm state.
   bool? _isTheftAlarm;
+
+  /// Whether the station's anti-theft/tamper alarm is currently triggered.
   bool get isTheftAlarm => _isTheftAlarm ?? false;
   set isTheftAlarm(bool v) => _isTheftAlarm = v;
 
+  /// Whether the station is currently reporting online (`status == 'green'`).
   bool get isOnline => status == 'green';
 
+  /// Creates a [StationData] snapshot.
   StationData({
     required this.id,
     required this.name,
@@ -37,42 +74,69 @@ class StationData {
   });
 }
 
+/// Represents a smart apiary waterer station with water-level, freeze-risk,
+/// battery-voltage, and safety-interlock monitoring.
 class WatererData {
+  /// Unique waterer device identifier.
   final String id;
+
+  /// Human-readable waterer display name.
   final String name;
+
+  /// GPS coordinates on the apiary map.
   LatLng location;
-  double waterLevel; // Vízszint % (0.0 - 100.0)
-  double waterTemp; // Vízhőmérséklet (°C)
+
+  /// Remaining water level percentage (`0.0–100.0`).
+  double waterLevel;
+
+  /// Measured water temperature in °C.
+  double waterTemp;
+
+  /// Waterer battery voltage in Volts.
   final double batteryVoltage;
-  bool isInterlocked; // Vészleállítás / kézi vagy automata reteszelés
+
+  /// Emergency stop / manual or automatic safety interlock flag.
+  bool isInterlocked;
+
+  /// Optional reason explaining why the waterer was interlocked.
   String? emergencyStopReason;
+
+  // Backing field for explicit status overrides (e.g., `'orange'`, `'blinking_red'`).
   String _customStatus;
+
+  // Hot-reload-safe backing field for anti-theft / tamper alarm state.
   bool? _isTheftAlarm;
+
+  /// Whether the waterer's anti-theft/tamper alarm is triggered.
   bool get isTheftAlarm => _isTheftAlarm ?? false;
   set isTheftAlarm(bool v) => _isTheftAlarm = v;
 
+  /// Computes the effective alarm/fill status code (`'blinking_red'`, `'red'`,
+  /// `'orange'`, `'yellow'`, or `'green'`) prioritizing safety interlocks,
+  /// freeze hazards (`<= 1.0 °C`), and critical battery (`< 3.3 V`).
   String get status {
     if (isTheftAlarm || isInterlocked || _customStatus == 'blinking_red') {
       return 'blinking_red';
     }
-    // Fagyveszély: 1.0 °C vagy alatti vízhőmérséklet esetén azonnali vészleállítás és fagyvédelmi jelzés
+    // Freeze hazard: at <= 1.0 °C, trigger immediate emergency stop and freeze alert.
     if (waterTemp <= 1.0) {
       return 'blinking_red';
     }
-    // Kritikus feszültség: 3.3V alatt lemerült akku vészjelzés
+    // Critical battery: below 3.3 V triggers a low-battery emergency alert.
     if (batteryVoltage < 3.3) {
       return 'blinking_red';
     }
     if (_customStatus == 'orange') return 'orange';
-    if (waterLevel <= 5.0) return 'red'; // Kiszáradt / üres itató
+    if (waterLevel <= 5.0) return 'red'; // Dry / empty waterer
     if (waterLevel < 25.0)
-      return 'orange'; // Alacsony szint / utántöltést igényel
-    if (waterLevel < 50.0) return 'yellow'; // Közepes szint
-    return 'green'; // Optimális szint
+      return 'orange'; // Low level / refill needed soon
+    if (waterLevel < 50.0) return 'yellow'; // Medium level
+    return 'green'; // Optimal water level
   }
 
   set status(String val) => _customStatus = val;
 
+  /// Creates a [WatererData] snapshot.
   WatererData({
     required this.id,
     required this.name,
@@ -86,25 +150,58 @@ class WatererData {
   }) : _customStatus = status;
 }
 
+/// Represents a centralized syrup pump & tank assembly serving paired hives.
 class SyrupPumpData {
+  /// Unique pump/tank identifier.
   final String id;
+
+  /// Human-readable pump/tank display name.
   final String name;
+
+  /// GPS coordinates on the apiary map.
   LatLng location;
+
+  /// Cumulative syrup volume pumped in liters.
   double totalPumpedLiters;
+
+  /// Human-readable status of the most recent pumping or SZTOJ operation.
   String lastOperationStatus;
-  bool isPumpInterlocked; // Villogó piros esetén a szivattyú indítása szigorúan TILTVA
+
+  /// Safety interlock flag; when `true` (blinking red), starting the pump is strictly forbidden.
+  bool isPumpInterlocked;
+
+  /// Optional reason explaining why the pump is interlocked.
   String? emergencyStopReason;
+
+  /// Names of hives currently paired with this syrup tank.
   List<String> pairedHiveNames;
-  double tankLevelPercent; // Valós idejű szenzoros szintmérés (%)
-  double tankCapacityLiters; // Tartály névleges összkapacitása (L)
-  bool? _isEnabled; // Hot-reload biztos ki/be kapcsoló (alapból BE)
+
+  /// Real-time sensor-measured syrup tank fill percentage (`0.0–100.0`).
+  double tankLevelPercent;
+
+  /// Nominal total syrup tank capacity in liters.
+  double tankCapacityLiters;
+
+  // Hot-reload-safe power toggle (defaults to enabled).
+  bool? _isEnabled;
+
+  /// Whether the syrup pump is enabled (`true` by default).
   bool get isEnabled => _isEnabled ?? true;
   set isEnabled(bool v) => _isEnabled = v;
+
+  // Backing field for explicit status overrides (e.g., `'orange'`, `'blinking_red'`).
   String _customStatus;
+
+  // Hot-reload-safe backing field for anti-theft / tamper alarm state.
   bool? _isTheftAlarm;
+
+  /// Whether the syrup pump's anti-theft/tamper alarm is triggered.
   bool get isTheftAlarm => _isTheftAlarm ?? false;
   set isTheftAlarm(bool v) => _isTheftAlarm = v;
 
+  /// Computes the effective pump status (`'blinking_red'`, `'off'`, `'red'`,
+  /// `'orange'`, `'yellow'`, or `'green'`), preserving active SZTOJ/dosing
+  /// `'orange'` state when applicable.
   String get status {
     if (isTheftAlarm) return 'blinking_red';
     if (!isEnabled) return 'off';
@@ -124,6 +221,7 @@ class SyrupPumpData {
 
   set status(String val) => _customStatus = val;
 
+  /// Creates a [SyrupPumpData] snapshot.
   SyrupPumpData({
     required this.id,
     required this.name,
@@ -141,16 +239,28 @@ class SyrupPumpData {
 }
 
 // ============================================================================
-// CSALÁDFUNKCIÓ ↔ FIÓK / ZUBEHÖR (KELLÉK) KOMPATIBILITÁSI SZABÁLYRENDSZER
+// FAMILY FUNCTION <-> BOX / ZUBEHÖR (ACCESSORY) COMPATIBILITY RULESET
 // ============================================================================
 
+/// Describes an apicultural incompatibility between a colony's assigned
+/// `familyFunction` and a box or accessory installed (or about to be placed).
 class FamilyFunctionBoxMismatch {
+  /// Display label of the colony's assigned function.
   final String functionLabel;
+
+  /// Display label of the conflicting box or accessory.
   final String elementLabel;
+
+  /// Compact badge summary combining the colony function and element.
   final String badgeText;
+
+  /// Primary warning headline shown to the beekeeper.
   final String primaryMessage;
+
+  /// Detailed apicultural rationale explaining why the combination is discouraged.
   final String explanation;
 
+  /// Creates an immutable [FamilyFunctionBoxMismatch] warning descriptor.
   const FamilyFunctionBoxMismatch({
     required this.functionLabel,
     required this.elementLabel,
@@ -160,8 +270,8 @@ class FamilyFunctionBoxMismatch {
   });
 }
 
-/// Normalizált családfunkció kategória:
-/// 'honey' | 'pollen' | 'propolis' | 'nurse' | 'breeder' | 'drone_breeder' | 'donor' | 'reserve' | 'cull' | 'hans' | 'other'
+/// Normalizes a raw colony function string into a canonical category key:
+/// `'honey' | 'pollen' | 'propolis' | 'nurse' | 'breeder' | 'drone_breeder' | 'donor' | 'reserve' | 'cull' | 'hans' | 'other'`.
 String normalizeHiveFamilyFunctionCategory(String rawFunc) {
   final f = _normalizeBoxToken(rawFunc);
   if (f.isEmpty ||
@@ -198,6 +308,7 @@ String normalizeHiveFamilyFunctionCategory(String rawFunc) {
   return 'other';
 }
 
+/// Returns the localized Hungarian display label for a raw colony function string.
 String getHiveFamilyFunctionLabel(String rawFunc) {
   switch (normalizeHiveFamilyFunctionCategory(rawFunc)) {
     case 'honey':
@@ -225,6 +336,8 @@ String getHiveFamilyFunctionLabel(String rawFunc) {
   }
 }
 
+/// Canonicalizes heterogeneous box/accessory type strings and display names
+/// (including numeric legacy codes and Hungarian variants) into standard keys.
 String canonicalizeHiveElementType(String rawType, {String rawName = ''}) {
   final t = _normalizeBoxToken(rawType);
   final n = _normalizeBoxToken(rawName);
@@ -308,6 +421,7 @@ String canonicalizeHiveElementType(String rawType, {String rawName = ''}) {
   return t;
 }
 
+// Resolves a default localized element label when the caller provides no boxName.
 String _defaultElementDisplayName(String canonicalType, String fallback) {
   switch (canonicalType) {
     case 'honey':
@@ -333,9 +447,13 @@ String _defaultElementDisplayName(String canonicalType, String fallback) {
   }
 }
 
-/// Ellenőrzi, hogy a felhelyezendő / aktiválandó fiók vagy kellék (zubehör) összeillik-e
-/// a család aktuális feladatával (`familyFunction`). Ha nem illik össze, részletes
-/// méhészeti figyelmeztetést ad vissza; ha megfelelő, `null`-t ad vissza.
+/// Checks whether a box or accessory (`boxType`/`boxName`) being placed or
+/// activated is compatible with the colony's current `familyFunction` (or
+/// [overrideFamilyFunction] during a function-change preview).
+///
+/// Returns a detailed [FamilyFunctionBoxMismatch] if incompatible, or `null`
+/// if permitted. Setting [ignoreExistingBroodCheck] treats `brood_box` as an
+/// additional brood box even when inspecting existing tower elements.
 FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
   required HiveData hive,
   required String boxType,
@@ -350,7 +468,7 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
     boxType,
     rawName: boxName,
   );
-  // Ha általános fiókot ('box' / 'half_box') helyezünk fel, a szerepét az anyarács és a Demaree adja!
+  // For generic frame boxes ('box' / 'half_box'), infer the actual role from queen excluder & Demaree state.
   final String elemType = (rawElemType == 'box' || rawElemType == 'half_box')
       ? (hive.hasQueenExcluder
             ? (hive.isDemaree ? 'demaree' : 'honey')
@@ -360,8 +478,8 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
       ? boxName.trim()
       : _defaultElementDisplayName(elemType, boxType);
 
-  // Alapelemek és általánosan használható elemek (aljdeszka, tető, szellőző, kezelőcsík, szöktető)
-  // minden családon megengedettek (leszöktetés vagy kezelés melletti szöktető bármely családon használható!)
+  // Universal base/utility elements (bottom board, roof, vent, treatment strips, bee escape)
+  // are permitted on every colony regardless of role.
   if (elemType == 'bottom' ||
       elemType == 'roof' ||
       elemType == 'vent' ||
@@ -370,7 +488,7 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
     return null;
   }
 
-  // Az első (alap) fészekfiók minden családnak létszükséglete
+  // The primary brood box is mandatory for all colonies; only warn on adding extra brood boxes to cull colonies.
   if (elemType == 'brood_box') {
     final bool hasBroodAlready =
         ignoreExistingBroodCheck ||
@@ -392,7 +510,7 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
     return null;
   }
 
-  // 1. MÉZTÉRI FIÓK: kizárólag méztermelő családra való!
+  // 1. HONEY SUPER: only appropriate for honey-producing colonies.
   if (elemType == 'honey') {
     if (fnCat == 'honey') return null;
 
@@ -434,7 +552,7 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
     );
   }
 
-  // 3. ANYARÁCS (ZUBEHÖR): méztermelésnél, tenyész/dajkacsaládnál és Demaree szaporításnál indokolt; apacsaládnál hibás!
+  // 3. QUEEN EXCLUDER (ZUBEHÖR): valid for honey, breeder/nurse, reserve, and Demaree; fatal for drone breeders.
   if (elemType == 'queen_excluder') {
     if (hive.isDemaree ||
         fnCat == 'honey' ||
@@ -462,7 +580,7 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
     );
   }
 
-  // 4. VIRÁGPORGYŰJTŐ (ZUBEHÖR): csak virágporgyűjtő feladatú családon célszerű!
+  // 4. POLLEN TRAP (ZUBEHÖR): only advisable on dedicated pollen-harvesting colonies.
   if (elemType == 'pollen_trap') {
     if (fnCat == 'pollen') return null;
 
@@ -490,7 +608,7 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
     );
   }
 
-  // 4b. PROPOLISZHÁLÓ (ZUBEHÖR): propoliszgyűjtő családon ideális!
+  // 4b. PROPOLIS GRID (ZUBEHÖR): intended for propolis-harvesting colonies.
   if (elemType == 'propolis_grid') {
     if (fnCat == 'propolis') return null;
     return FamilyFunctionBoxMismatch(
@@ -504,7 +622,7 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
     );
   }
 
-  // 5. TETŐETETŐ (ZUBEHÖR): méztermelő, propoliszos és selejt családon nem javasolt!
+  // 5. ROOF FEEDER (ZUBEHÖR): discouraged on honey-production, propolis, and cull colonies.
   if (elemType == 'feeder') {
     if (fnCat == 'honey') {
       return FamilyFunctionBoxMismatch(
@@ -537,7 +655,7 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
     return null;
   }
 
-  // 6. LÉPÉPÍTŐ FIÓK: dajkacsaládon és selejt családon nem megfelelő!
+  // 6. COMB BUILDER BOX: unsuitable for nurse and cull colonies.
   if (elemType == 'comb_builder') {
     if (fnCat == 'nurse') {
       return FamilyFunctionBoxMismatch(
@@ -561,7 +679,7 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
     return null;
   }
 
-  // 7. SZAPORÍTÓ (DEMAREE) FIÓK: selejt, tartalék és dajkacsaládon nem megfelelő!
+  // 7. DEMAREE PROPAGATION BOX: unsuitable for cull, reserve/swarm, and active nurse colonies.
   if (elemType == 'demaree') {
     if (fnCat == 'cull') {
       return FamilyFunctionBoxMismatch(
@@ -598,8 +716,10 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
   return null;
 }
 
-/// Megkeresi a kaptártornyon MÁR FENN LÉVŐ olyan fiókokat / aktív kellékeket,
-/// amelyek ütköznek egy újonnan kiválasztott családfunkcióval (`targetFamilyFunction`).
+/// Scans all boxes and active accessories currently installed on [hive] to find
+/// any elements that would conflict with switching to [targetFamilyFunction].
+/// Deduplicates warnings per canonical element type and skips inactive pollen
+/// traps, disabled feeders, and the primary brood box.
 List<FamilyFunctionBoxMismatch> findExistingTowerMismatchesForFunction(
   HiveData hive,
   String targetFamilyFunction,
@@ -617,7 +737,7 @@ List<FamilyFunctionBoxMismatch> findExistingTowerMismatchesForFunction(
       seenFirstBrood = true;
       continue;
     }
-    // Inaktív alj-pollengyűjtő ház (kihúzott ráccsal) és kikapcsolt etető ne riasszon funkcióváltáskor
+    // Inactive pollen trap drawers (grid pulled out) and turned-off feeders should not alert on role change.
     if (elemType == 'pollen_trap' && !box.isActive) continue;
     if (elemType == 'feeder' && hive.feedingMode == 'off') continue;
     if (seenElemTypes.contains(elemType)) continue;

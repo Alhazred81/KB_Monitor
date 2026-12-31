@@ -1,12 +1,19 @@
 -- ============================================================================
--- 10 db tiszta Dadant kaptár beszúrása a Supabase-be (idempotens szkript)
--- Torony minden kaptárnál:
---   1. Aljdeszka (bottom)
---   2. Pollengyűjtő (pollen_trap, dadant)
---   3. Fészekfiók (brood_box, dadant)
---   4. Tető (roof, dadant)
+-- SEED 10 CLEAN DADANT TEST HIVES INTO SUPABASE (IDEMPOTENT SCRIPT)
+-- Populates public.monitors with 10 test hives (AA:BB:CC:DD:EE:01 .. 0A) laid
+-- out in a 2x5 grid and builds a standard 4-tier Dadant tower in public.bodies
+-- for each hive:
+--   1. Bottom board (bottom)
+--   2. Pollen trap  (pollen_trap, dadant)
+--   3. Brood box    (brood_box, dadant)
+--   4. Roof         (roof, dadant)
 -- ============================================================================
 
+-- ----------------------------------------------------------------------------
+-- 1. UPSERT THE 10 TEST HIVE MONITORS
+-- Uses ON CONFLICT (mac_address) DO UPDATE so re-running resets test hive
+-- names, status, GPS coordinates, entrance heading, and feeding defaults.
+-- ----------------------------------------------------------------------------
 INSERT INTO public.monitors (
   mac_address,
   hive_number,
@@ -42,7 +49,12 @@ ON CONFLICT (mac_address) DO UPDATE SET
   updated_at       = NOW(),
   tower_updated_at = NOW();
 
--- Régi torony-elemek cseréje ezen a 10 tesztkaptáron
+-- ----------------------------------------------------------------------------
+-- 2. REBUILD HIVE TOWER COMPONENTS FOR THE 10 TEST HIVES
+-- Delete any pre-existing body rows for these 10 test MAC addresses, then
+-- Cartesian-join the 10 MACs with the 4 standard Dadant layers (activating
+-- only the brood box by default).
+-- ----------------------------------------------------------------------------
 DELETE FROM public.bodies
 WHERE monitor_mac IN (
   'AA:BB:CC:DD:EE:01','AA:BB:CC:DD:EE:02','AA:BB:CC:DD:EE:03','AA:BB:CC:DD:EE:04','AA:BB:CC:DD:EE:05',

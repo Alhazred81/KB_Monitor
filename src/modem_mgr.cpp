@@ -1,4 +1,12 @@
-//modem_mgr.cpp
+/**
+ * @file modem_mgr.cpp
+ * @brief SIM7000G cellular modem lifecycle, SMS, voice call, GPRS/LTE data, and AT diagnostics.
+ *
+ * Manages modem power sequencing, SIM/PIN unlocking, cellular network registration
+ * (manual or automatic), SMS sending and inbox polling (with UCS-2 hex decoding),
+ * outgoing call monitoring, IP data context / ping / SH* HTTPS alerts, status LED
+ * control, and AT configuration snapshots.
+ */
 
 #include <LittleFS.h>
 #include "modem_mgr.h"
@@ -14,6 +22,11 @@ int gSmsInboxHead = 0;
 int gSmsInboxLimit = SMS_INBOX_DEFAULT_LIMIT;
 String gManualNetCode = "";
 
+/**
+ * @brief Appends a diagnostic log entry prefixed with elapsed uptime in `[s.ds]` format.
+ *
+ * @param msg Diagnostic message text.
+ */
 void diagAddWithTimestamp(const String& msg) {
   unsigned long ms = millis();
   unsigned long secs = ms / 1000;
@@ -26,6 +39,13 @@ void diagAddWithTimestamp(const String& msg) {
   diagAdd(timestampedMsg);
 }
 
+/**
+ * @brief Powers on the SIM7000G modem if it is not already responding to AT commands.
+ *
+ * Opens the modem UART at 9600 baud and probes with AT first so an already-running
+ * modem is not inadvertently toggled off by PWRKEY. Otherwise asserts PWRKEY LOW for
+ * 1.2 s and waits 5 s for baseband boot.
+ */
 void modemPowerOn() {
 #if HAS_MODEM
   diagAddWithTimestamp(F("[MODEM] Bekapcsolas ellenorzese..."));
@@ -49,6 +69,9 @@ void modemPowerOn() {
 #endif
 }
 
+/**
+ * @brief Powers down the cellular modem and clears runtime state flags.
+ */
 void modemPowerOff() {
   modem.poweroff();
   gModem.powered   = false;
@@ -56,7 +79,11 @@ void modemPowerOff() {
   gModem.registered= false;
 }
 
-// ─── Hálózat típus lekérdezés ───────────────────────────────
+/**
+ * @brief Queries the active radio access technology via `AT+CNSMOD?`.
+ *
+ * @return Localized network mode label (e.g., GSM, GPRS, LTE-M, NB-IoT, or "?").
+ */
 String getNetType() {
   modem.sendAT("+CNSMOD?");
   if(modem.waitResponse(2000L, GF("+CNSMOD:")) != 1){
@@ -77,7 +104,11 @@ String getNetType() {
   }
 }
 
-// ─── Halozati ido lekerdezese (AT+CCLK?) ────────────────────
+/**
+ * @brief Reads the cellular network-synchronized clock via `AT+CCLK?`.
+ *
+ * @return Formatted `"YYYY-MM-DD HH:MM:SS"` string, or empty string if unavailable.
+ */
 String modemGetTime() {
   if(!gModem.ready) return "";
   modemDrain();
@@ -99,6 +130,9 @@ String modemGetTime() {
   return "20" + yy + "-" + mo + "-" + dd + " " + hh + ":" + mi + ":" + ss;
 }
 
+/**
+ * @brief Returns the best available wall-clock timestamp (NTP/RTC first, then modem CCLK).
+ */
 String bestAvailableTimestamp() {
   if(gTime.synced) {
     String t = formatLocalTime();
@@ -109,8 +143,14 @@ String bestAvailableTimestamp() {
   return "";
 }
 
-// ─── Frissíti a modem állapotát (loop-ban hívható) ──────────
+// Periodically refreshes signal strength, registration, operator name, and RAT mode.
 unsigned long lastStatUpdate = 0;
+
+/**
+ * @brief Polls modem signal quality, network registration, operator, and RAT every 15 s.
+ *
+ * Skipped when the modem is not ready or a voice call is active to avoid UART contention.
+ */
 void updateModemStats() {
   if(!gModem.ready) return;
   if(gModem.callActive) return; 
@@ -129,7 +169,15 @@ void updateModemStats() {
   }
 }
 
-// ─── Fő inicializálás ───────────────────────────────────────
+/**
+ * @brief Runs the multi-phase modem initialization and cellular network registration sequence.
+ *
+ * Phases: (1) UART setup, (2) AT responsiveness check, (3) TinyGSM init/restart fallback,
+ * (4) SIM presence & PIN unlock via stored PIN, (5) manual MCC/MNC or automatic network
+ * registration, and SMS/CLCC/CLTS configuration.
+ *
+ * @return true if the modem is initialized and registered on the cellular network.
+ */
 bool modemInit() {
 #if !HAS_MODEM
   return false;
@@ -173,6 +221,7 @@ bool modemInit() {
     delay(1000); yield();
   }
 
+  // Phase 4: Query SIM status with retries and read CCID.
   gModem.initPhase = "SIM kartya ellenorzese...";
   gModem.initPhaseNum = 4;
   SimStatus ss = SIM_ERROR;
@@ -234,10 +283,10 @@ bool modemInit() {
   gModem.initPhase = "IMEI lekerdezese...";
   gModem.simIMEI = modem.getIMEI();
 
+  // Phase 5: Prefer saved manual MCC/MNC operator code for faster attach, falling back to automatic scan.
   gModem.initPhase = "Halozatra csatlakozas...";
   gModem.initPhaseNum = 5;
   
-  // Gyorsított hálózatregisztráció ellenőrzés (ha van mentett kézi kód)
   bool netConnected = false;
   if (gManualNetCode.length() >= 5) {
     diagAddWithTimestamp("[MODEM] Gyors csatlakozás kézi hálózathoz: " + gManualNetCode);
@@ -277,6 +326,7 @@ bool modemInit() {
 
   diagAddWithTimestamp("[MODEM] OK – " + gModem.operatorName);
 
+  // Configure call-state reporting, SMS text mode, domain preference, and URC routing.
   modemSerial.println("AT+CLCC=1");
   delay(200);
   modem.sendAT("+CMGF=1");
@@ -286,10 +336,8 @@ bool modemInit() {
   modem.sendAT("+CNMI=2,1,0,0,0");
   modem.waitResponse();
 
-// --- ÚJ: Hálózati idő szinkronizálás engedélyezése a GNSS/Modem számára ---
+  // Enable cellular network time synchronization (RES-FW-04: omit AT&W to avoid modem NVRAM wear).
   modem.sendAT("+CLTS=1");
-  modem.waitResponse();
-  modem.sendAT("&W"); // Konfiguráció mentése a modem flash memóriájába
   modem.waitResponse();
 
   gModem.initInProgress = false;
@@ -298,7 +346,13 @@ bool modemInit() {
 #endif
 }
 
-// --- SIM PIN modositas a SIM-en (AT+CPWD) -----------------------
+/**
+ * @brief Changes the SIM card PIN on the UICC via `AT+CPWD` and persists the new PIN on success.
+ *
+ * @param oldPin Current SIM PIN.
+ * @param newPin New SIM PIN to store on both SIM and local config.
+ * @return Empty string on success, or a localized error description on failure.
+ */
 String changeSIMPin(const String& oldPin, const String& newPin) {
   if(!gModem.powered) return "A modem nincs bekapcsolva.";
   if(!gModem.ready)   return "A modem nincs inicializalva.";
@@ -333,7 +387,13 @@ String changeSIMPin(const String& oldPin, const String& newPin) {
   return "A modem nem valaszolt a PIN csere parancsra.";
 }
 
-// --- SMSC (SMS-kozpont) lekerdezese/beallitasa -------------------
+/**
+ * @brief Queries the SMS Service Center (SMSC) number stored on the SIM via `AT+CSCA?`.
+ *
+ * Updates `gModem.smscNumber`, `gModem.smscChecked`, and `gModem.smscCheckedAt`.
+ *
+ * @return SMSC phone number string, or empty string if unreadable/unset.
+ */
 String getSmsc() {
   if(!gModem.ready) return "";
   modemDrain();
@@ -358,6 +418,12 @@ String getSmsc() {
   return gModem.smscNumber;
 }
 
+/**
+ * @brief Writes a new SMSC number to the SIM via `AT+CSCA`.
+ *
+ * @param number SMSC phone number in international format.
+ * @return Empty string on success, or a localized error description.
+ */
 String setSmsc(const String& number) {
   if(!gModem.ready) return "A modem nincs inicializalva.";
   if(number.length() == 0) return "Az SMSC szam nem lehet ures.";
@@ -375,7 +441,17 @@ String setSmsc(const String& number) {
   return "Az SMSC beallitasa sikertelen.";
 }
 
-// --- SMS kuldes -------------------------------------------------
+/**
+ * @brief Sends an SMS text message in GSM 7-bit text mode via `AT+CMGS`.
+ *
+ * Validates modem readiness, network registration, and SMSC presence before switching to
+ * text mode (`AT+CMGF=1`), selecting GSM charset, waiting for the `>` prompt, and
+ * terminating the body with Ctrl+Z (`0x1A`).
+ *
+ * @param number Recipient phone number.
+ * @param text Message body.
+ * @return Empty string on success, or a descriptive error string.
+ */
 String sendSMS(const String& number, const String& text) {
   if(!gModem.powered)  return "A modem nincs bekapcsolva.";
   if(!gModem.ready)    return "A modem nincs inicializalva.";
@@ -420,7 +496,12 @@ String sendSMS(const String& number, const String& text) {
   return "SMS kuldes timeout vagy ures modemvalasz.";
 }
 
-// --- Hívás indítás ------------------------------------------
+/**
+ * @brief Initiates a voice call to the given number via `ATD<number>;`.
+ *
+ * @param number Destination phone number.
+ * @return Empty string if dialing started (`gModem.callActive = true`), or an error reason.
+ */
 String startCall(const String& number) {
   if(!gModem.powered)    return "A modem nincs bekapcsolva.";
   if(!gModem.ready)      return "A modem nincs inicializalva.";
@@ -443,6 +524,9 @@ String startCall(const String& number) {
   return "Hivas inditasa sikertelen.";
 }
 
+/**
+ * @brief Terminates an active voice call with `ATH` and resets call tracking flags.
+ */
 void hangUp() {
   modem.sendAT("H");
   modem.waitResponse(3000L);
@@ -450,6 +534,12 @@ void hangUp() {
   gModem.ringCount  = 0;
 }
 
+/**
+ * @brief Monitors an active outgoing call via URCs and enforces automatic hang-up guards.
+ *
+ * Automatically hangs up after 3 RINGs, when the remote party answers (`+CLCC` state 0),
+ * or after a 60-second safety timeout.
+ */
 void monitorCall() {
   if(!gModem.callActive) return;
 
@@ -480,6 +570,13 @@ void monitorCall() {
   }
 }
 
+/**
+ * @brief Opens a GPRS/LTE PDP context (`internet` APN) and activates SIM7000G app network (`AT+CNACT`).
+ *
+ * Updates `gData.active`, `gData.ip`, and `gData.lastError`.
+ *
+ * @return Empty string on success, or error message from `gData.lastError`.
+ */
 String dataConnEnable() {
   if (!gModem.ready) return "Modem nincs kesz.";
   
@@ -512,6 +609,12 @@ String dataConnEnable() {
   return gData.lastError;
 }
 
+/**
+ * @brief Pings a target IPv4 address via SIM7000G `AT+SNPING4`, trying PDP ID 1 then 0.
+ *
+ * @param targetIp IPv4 destination string.
+ * @return Status/latency summary stored in `gData.pingResult`.
+ */
 String dataConnPing(const String& targetIp) {
   gData.pingInProgress = true;
   gData.pingTarget = targetIp;
@@ -566,6 +669,11 @@ String dataConnPing(const String& targetIp) {
   return gData.pingResult;
 }
 
+/**
+ * @brief Deactivates the SIM7000G application network connection via `AT+CNACT=1,0`.
+ *
+ * @return Empty string on success, or an error description.
+ */
 String dataConnDisable() {
   if(!gModem.ready) return "A modem nincs inicializalva.";
   gData.inProgress = true;
@@ -586,6 +694,16 @@ String dataConnDisable() {
   return "";
 }
 
+/**
+ * @brief Sends an alert message to the configured Ntfy server using the SIM7000G `AT+SH*` HTTPS stack.
+ *
+ * Automatically brings up the cellular data connection if inactive, enforces HTTPS,
+ * configures TLS context 1 via `modemTlsConfigureHttps(1)`, uploads the body with
+ * `AT+SHDATA`, issues a POST via `AT+SHREQ`, and verifies an HTTP 200 response.
+ *
+ * @param message Alert text body to POST.
+ * @return true if the server returned HTTP 200.
+ */
 bool sendNtfyAlert(const String& message) {
   if (!gData.active) {
     String err = dataConnEnable();
@@ -687,6 +805,9 @@ bool sendNtfyAlert(const String& message) {
   return success;
 }
 
+/**
+ * @brief Appends a decoded SMS entry to the RAM circular inbox buffer.
+ */
 void smsInboxAdd(const String& sender, const String& timestamp, const String& text) {
   int limit = gSmsInboxLimit;
   if (limit < 1) limit = 1;
@@ -702,6 +823,9 @@ void smsInboxAdd(const String& sender, const String& timestamp, const String& te
   gSmsTotalReceived++;
 }
 
+/**
+ * @brief Heuristic check whether an SMS string is uppercase/lowercase UCS-2 hex encoding.
+ */
 bool looksLikeUcs2Hex(const String& s) {
   if(s.length() < 4 || s.length() % 4 != 0) return false;
   for(size_t i = 0; i < s.length(); i++) {
@@ -712,6 +836,9 @@ bool looksLikeUcs2Hex(const String& s) {
   return true;
 }
 
+/**
+ * @brief Converts a UCS-2 big-endian hex string into a UTF-8 Arduino String.
+ */
 String decodeUcs2Hex(const String& hex) {
   String out;
   out.reserve(hex.length() / 4);
@@ -731,11 +858,17 @@ String decodeUcs2Hex(const String& hex) {
   return out;
 }
 
+/**
+ * @brief Decodes SMS content from UCS-2 hex if detected, otherwise returns the input verbatim.
+ */
 String autoDecodeSmsText(const String& raw) {
   if(looksLikeUcs2Hex(raw)) return decodeUcs2Hex(raw);
   return raw;
 }
 
+/**
+ * @brief Polls unread SMS messages via `AT+CMGL="REC UNREAD"`, stores them, and deletes them from SIM.
+ */
 void pollIncomingSms() {
   if(!gModem.ready) return;
 
@@ -811,6 +944,10 @@ void pollIncomingSms() {
 }
 
 #define SMS_POLL_INTERVAL_MS 30000UL
+
+/**
+ * @brief Periodic main-loop hook that polls incoming SMS every 30 s when the modem is idle.
+ */
 void smsInboxLoop() {
   if(!gModem.ready) return;
   if(gModem.callActive) return;               
@@ -822,12 +959,18 @@ void smsInboxLoop() {
   pollIncomingSms();
 }
 
+/**
+ * @brief Persists the current status LED mode and custom GPIO pin to EEPROM.
+ */
 void saveLedConfig() {
   EEPROM.write(ADDR_LED_MODE, gLed.mode);
   EEPROM.write(ADDR_LED_CUSTOM, gLed.customPin);
   EEPROM.commit();
 }
 
+/**
+ * @brief Loads status LED mode and custom GPIO pin from EEPROM, clamping invalid values to defaults.
+ */
 void loadLedConfig() {
   uint8_t m = EEPROM.read(ADDR_LED_MODE);
   uint8_t p = EEPROM.read(ADDR_LED_CUSTOM);
@@ -835,6 +978,9 @@ void loadLedConfig() {
   gLed.customPin = (p >= 2 && p <= 39) ? p : DEFAULT_CUSTOM_PIN;
 }
 
+/**
+ * @brief Resolves the GPIO pin associated with the active LED mode, or -1 if AT-controlled.
+ */
 int currentLedGpio() {
   switch(gLed.mode) {
     case LED_MODE_V10:    return LED_PIN_V10;
@@ -844,6 +990,9 @@ int currentLedGpio() {
   }
 }
 
+/**
+ * @brief Configures the active status LED GPIO pin as output and drives it LOW.
+ */
 void ledPinReinit() {
   int pin = currentLedGpio();
   if(pin >= 0) {
@@ -852,11 +1001,17 @@ void ledPinReinit() {
   }
 }
 
+/**
+ * @brief Enables or disables the modem NETLIGHT LED using `AT+CNETLIGHT`.
+ */
 void setNetLightAT(bool on) {
   modem.sendAT("+CNETLIGHT=" + String(on ? 1 : 0));
   modem.waitResponse(1000L);
 }
 
+/**
+ * @brief Toggles the status LED manually and enters manual override mode.
+ */
 void ledTrigger() {
   gLed.triggerOn = !gLed.triggerOn;
   gLed.manualOverride = true;
@@ -870,6 +1025,9 @@ void ledTrigger() {
   }
 }
 
+/**
+ * @brief Returns the status LED to automatic firmware control.
+ */
 void ledSetAuto() {
   gLed.manualOverride = false;
   gLed.triggerOn = false;
@@ -879,6 +1037,9 @@ bool gAtStatusInProgress = false;
 String gAtStatusSnapshot = "";
 unsigned long gAtStatusSnapshotAt = 0;
 
+/**
+ * @brief Executes a single raw AT command and returns the trimmed response or timeout marker.
+ */
 String modemAtQuery(const String& cmd, unsigned long timeoutMs) {
   modemDrain(25);
   modemSerial.println(cmd);
@@ -888,12 +1049,17 @@ String modemAtQuery(const String& cmd, unsigned long timeoutMs) {
   return resp;
 }
 
+/**
+ * @brief Queries a comprehensive suite of 30 AT diagnostic commands into `gAtStatusSnapshot`.
+ *
+ * Compactly formats each command and normalized one-line response for web UI inspection.
+ */
 void refreshAtStatusSnapshot() {
-  // A fejléc rövidítése
+  // Build compact snapshot header.
   gAtStatusSnapshot = "AT ÁLLAPOT SNAPSHOT | " + gTime.localTime + "\n";
   gAtStatusSnapshot += "=========================================================\n";
 
-  // A parancsok tömbje (ez már megvan a kódodban)
+  // Diagnostic AT command list covering identity, SIM, RF, PDP, SMS, clock, battery, and GNSS.
   const char* cmds[] = {
     "AT", "ATI", "AT+CGMI", "AT+CGMM", "AT+CGMR", "AT+CGSN", "AT+CIMI", 
     "AT+CCID", "AT+CPIN?", "AT+CSQ", "AT+COPS?", "AT+CREG?", "AT+CGREG?", 
@@ -906,16 +1072,16 @@ void refreshAtStatusSnapshot() {
 
   for (int i = 0; i < cmdCount; i++) {
     String cmd = cmds[i];
-    String resp = modemAtQuery(cmd, 1500); // Parancs küldése
+    String resp = modemAtQuery(cmd, 1500);
     
-    // --- TÖMÖRÍTÉS LOGIKÁJA ---
+    // Compact multi-line responses into a single aligned table line.
     
-    // 1. Sortörések és kocsivisszák eltüntetése (szóközre cserélve)
+    // 1. Strip CR and collapse LF into spaces.
     resp.replace("\r", "");
     resp.replace("\n", " ");
     resp.trim();
     
-    // 2. Felesleges "OK" levágása a végéről, ha van előtte érdemi adat (pl. "+CSQ: 31,99 OK" -> "+CSQ: 31,99")
+    // 2. Strip trailing "OK" when meaningful payload precedes it (e.g. "+CSQ: 31,99 OK" -> "+CSQ: 31,99").
     if (resp.endsWith(" OK") && resp.length() > 3) {
       resp = resp.substring(0, resp.length() - 3);
     } else if (resp.endsWith("OK") && resp.length() > 2) {
@@ -923,10 +1089,10 @@ void refreshAtStatusSnapshot() {
     }
     resp.trim();
     
-    // 3. Ha teljesen üres maradt (csak egy OK volt), visszaírjuk
+    // 3. Restore "OK" if the response contained nothing else.
     if (resp.length() == 0) resp = "OK";
     
-    // 4. Szépen igazított, egysoros formázás: [01/30] AT+CSQ         -> +CSQ: 31,99
+    // 4. Format aligned line: [01/30] AT+CSQ         -> +CSQ: 31,99
     char lineBuf[256];
     snprintf(lineBuf, sizeof(lineBuf), "[%02d/%02d] %-14s -> %s\n", i + 1, cmdCount, cmd.c_str(), resp.c_str());
     
@@ -934,6 +1100,15 @@ void refreshAtStatusSnapshot() {
   }
 }
 
+/**
+ * @brief Applies advanced RF/RAT/SMS/band AT settings across a `+CFUN=0` / `+CFUN=1` cycle.
+ *
+ * @param cnmp Preferred network mode (`AT+CNMP`).
+ * @param cgsms SMS bearer preference (`AT+CGSMS`).
+ * @param bands LTE Cat-M band list (`AT+CBANDCFG="CATM",...`).
+ * @param cmnb Preferred LTE-M/NB-IoT mode (`AT+CMNB`).
+ * @return Execution log detailing each command's modem response.
+ */
 String modemApplyExpertConfig(const String& cnmp, const String& cgsms, const String& bands, const String& cmnb) {
   String log = "";
   modem.sendAT("+CFUN=0"); modem.waitResponse(2000L);
@@ -961,6 +1136,9 @@ String modemApplyExpertConfig(const String& cnmp, const String& cgsms, const Str
   return log;
 }
 
+/**
+ * @brief Resets modem radio parameters (LTE-only, Cat-M bands 3/8/20) to project defaults.
+ */
 void modemResetExpertConfig() {
   modem.sendAT("+CFUN=0"); modem.waitResponse(2000L);
   modem.sendAT("+CNMP=38"); modem.waitResponse(1000L);
@@ -970,7 +1148,9 @@ void modemResetExpertConfig() {
   modem.sendAT("+CFUN=1"); modem.waitResponse(3000L);
 }
 
-// Elérhető hálózatok listázása (AT+COPS=?)
+/**
+ * @brief Performs a blocking operator scan via `AT+COPS=?` (up to 45 s).
+ */
 String scanAvailableNetworks() {
   if(!gModem.ready) return "A modem nincs kész.";
   modemDrain();
@@ -980,6 +1160,9 @@ String scanAvailableNetworks() {
   return resp;
 }
 
+/**
+ * @brief Loads the persisted manual MCC/MNC operator code from `/net.cfg` in LittleFS.
+ */
 void loadNetConfig() {
     if (LittleFS.exists("/net.cfg")) {
         File f = LittleFS.open("/net.cfg", "r");
@@ -991,6 +1174,9 @@ void loadNetConfig() {
     }
 }
 
+/**
+ * @brief Saves the manual operator code (or empty string for auto mode) to `/net.cfg`.
+ */
 void saveNetConfig(const String& netCode) {
     gManualNetCode = netCode;
     File f = LittleFS.open("/net.cfg", "w");
@@ -1000,24 +1186,30 @@ void saveNetConfig(const String& netCode) {
     }
 }
 
+/**
+ * @brief Forces manual operator selection via `AT+COPS=1,2,"<code>"` and saves on success.
+ */
 String setManualNetwork(const String& code, int act) {
     if (code.length() < 5) return "Érvénytelen hálózati kód.";
     
-    // AT+COPS=1 (kézi), 2 (numerikus formátum), "kód"
+    // AT+COPS=1 (manual), 2 (numeric MCC/MNC format), "code"
     String cmd = "AT+COPS=1,2,\"" + code + "\"";
     String resp = modemAtQuery(cmd, 35000);
     
     if (resp.indexOf("OK") != -1) {
-        saveNetConfig(code); // Sikeres csatlakozás után mentjük
+        saveNetConfig(code); // Persist only after a successful manual attach.
         return ""; 
     }
     return "A modem elutasította a kézi hálózatot.";
 }
 
+/**
+ * @brief Restores automatic operator selection (`AT+COPS=0`) and clears `/net.cfg`.
+ */
 String setAutoNetwork() {
     String resp = modemAtQuery("AT+COPS=0", 35000);
     if (resp.indexOf("OK") != -1) {
-        saveNetConfig(""); // Üres string jelzi az automatikus módot
+        saveNetConfig(""); // Empty string indicates automatic selection mode.
         return "";
     }
     return "Hiba az automatikus mód visszaállításakor.";

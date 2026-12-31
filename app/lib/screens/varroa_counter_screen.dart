@@ -1,3 +1,10 @@
+// Dual-mode Varroa mite counter screen for bottom-board inspection.
+//
+// Supports two workflows:
+// 1. Live AR mode: real-time camera preview with 4-zone grid overlay and
+//    tap-to-mark crosshairs.
+// 2. Multi-photo calibration mode: capturing high-resolution sector photos
+//    with zoomable manual point annotation for documentation and training.
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -10,7 +17,7 @@ import '../hive_model.dart';
 import '../services/hive_repository.dart';
 import '../widgets/safe_camera_controller.dart';
 
-/// Adatmodell egy fotózott aljdeszka szektorról (több fotós kalibrációs módhoz)
+/// Data model representing a captured bottom-board sector photo and its marked mites.
 class PhotoSectorRecord {
   final String id;
   final String imagePath;
@@ -29,10 +36,9 @@ class PhotoSectorRecord {
   int get miteCount => normalizedMitePoints.length;
 }
 
-/// Kétfunkciós Atkaszámláló:
-/// 1. Élőképes AR mód: Valós idejű kamerakép, célkeresztekkel és zónás pásztázással
-/// 2. Több fotós kalibrációs mód: Részletes szektorfotók készítése, nagyítás és pontozás
-///    (betanuláshoz, modell finomhangoláshoz és kétes tálcák ellenőrzéséhez)
+/// Dual-mode Varroa counter screen:
+/// 1. Live AR mode with real-time camera feed, crosshairs, and 4-zone scanning.
+/// 2. Multi-photo calibration mode for detailed zoomed sector annotation.
 class VarroaCounterScreen extends StatefulWidget {
   final HiveData hive;
   const VarroaCounterScreen({super.key, required this.hive});
@@ -41,6 +47,7 @@ class VarroaCounterScreen extends StatefulWidget {
   State<VarroaCounterScreen> createState() => _VarroaCounterScreenState();
 }
 
+/// Manages camera lifecycle, zone/photo mite annotations, and analysis persistence.
 class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     with SingleTickerProviderStateMixin {
   final MobileScannerController _cameraController = MobileScannerController(
@@ -52,10 +59,10 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
   final ImagePicker _imagePicker = ImagePicker();
   final HiveRepository _repository = HiveRepository.instance;
 
-  // 0: Élőképes AR, 1: Több fotós (Kalibráció / Betanulás)
+  // 0: Live AR mode, 1: Multi-photo calibration mode.
   int _activeTabMode = 0;
 
-  // --- ÉLŐKÉPES MÓD ÁLLAPOTAI ---
+  // --- LIVE AR MODE STATE ---
   bool _isTorchOn = false;
   bool _showGridGuide = true;
 
@@ -73,14 +80,15 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
   };
   List<Offset> _liveMites = [];
 
-  // --- TÖBB FOTÓS MÓD ÁLLAPOTAI ---
+  // --- MULTI-PHOTO MODE STATE ---
   final List<PhotoSectorRecord> _photoSectors = [];
   bool _isCapturingPhoto = false;
 
-  // --- KÖZÖS SZÁMLÁLÓ ADATOK ---
+  // --- SHARED COUNTER METADATA ---
   int _daysInserted = 3;
   bool _removeBoardAfterCheck = true;
 
+  /// Starts the crosshair pulse animation and computes bottom-board insertion days.
   @override
   void initState() {
     super.initState();
@@ -93,7 +101,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
       CurvedAnimation(parent: _pulseAnimController, curve: Curves.easeInOut),
     );
 
-    // Kaptár aljdeszka bentlét napjainak lekérése
+    // Derive insertion duration from the hive's active bottom board timestamp.
     final bottomBox = widget.hive.boxes.where((b) => b.type == 'bottom').firstOrNull;
     if (bottomBox != null && bottomBox.isActive && bottomBox.statusUpdatedAt != null) {
       final diff = DateTime.now().difference(bottomBox.statusUpdatedAt!).inDays;
@@ -103,26 +111,41 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     _generateInitialLiveMites();
   }
 
+  bool _didSaveResult = false;
+
+  /// Cleans up unsaved temporary sector photos and disposes camera/animation controllers.
   @override
   void dispose() {
+    if (!_didSaveResult) {
+      for (final sec in _photoSectors) {
+        final p = sec.imagePath.trim();
+        if (p.isNotEmpty) {
+          try {
+            final f = File(p);
+            if (f.existsSync()) f.deleteSync();
+          } catch (_) {}
+        }
+      }
+    }
     _pulseAnimController.dispose();
     _cameraController.dispose();
     super.dispose();
   }
 
+  /// Initializes live mite markers to an empty list so only user-verified points are saved.
   void _generateInitialLiveMites() {
-    // Nem generálunk véletlenszerű mű-atkákat: a számláló mindig 0-ról indul,
-    // és kizárólag a méhész által megjelölt valós találatokat menti az adatbázisba!
+    // Do not pre-populate synthetic mites: start at 0 so only real points marked
+    // by the beekeeper are recorded in the database.
     _liveMites = <Offset>[];
   }
 
-  // Teljes atkaszám: vagy a fotós szektorokból, vagy az élőképesből
+  /// Total mite count across either all photo sectors or all live AR zones.
   int get _totalMitesCount {
     if (_activeTabMode == 1) {
-      // Fotós mód: szektoronként rögzített pontok összege
+      // Multi-photo mode: sum annotated points across all sector photos.
       return _photoSectors.fold(0, (sum, sec) => sum + sec.miteCount);
     } else {
-      // Élőképes mód: zónák összege + aktuális élő
+      // Live AR mode: sum locked zone counts plus active un-locked points.
       int locked = 0;
       _zoneMites.forEach((key, list) => locked += list.length);
       if (_zoneMites[_currentZoneIndex]!.isNotEmpty) {
@@ -132,15 +155,18 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     }
   }
 
+  /// Average mites dropped per day based on [_daysInserted].
   double get _dailyDrop =>
       _daysInserted > 0 ? _totalMitesCount / _daysInserted : _totalMitesCount.toDouble();
 
+  /// Severity indicator color derived from the daily mite drop rate.
   Color get _severityColor {
     if (_dailyDrop >= 5.0) return Colors.redAccent;
     if (_dailyDrop >= 2.0) return Colors.amber;
     return Colors.greenAccent;
   }
 
+  /// Localized advisory text summarizing infestation severity.
   String get _severityAdvice {
     if (_dailyDrop >= 5.0) {
       return 'KRITIKUS fertőzöttség (${_dailyDrop.toStringAsFixed(1)} atka/nap)! Azonnali beavatkozás szükséges.';
@@ -151,13 +177,14 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     return 'Alacsony természetes hullás (${_dailyDrop.toStringAsFixed(1)} atka/nap). Normál állapot.';
   }
 
+  /// Toggles the rear camera flashlight in live AR mode.
   void _toggleTorch() {
     _isTorchOn = !_isTorchOn;
     _cameraController.safeToggleTorch();
     setState(() {});
   }
 
-  // --- ÉLŐKÉPES ÉRINTÉSKEZELÉS ---
+  /// Adds or removes a mite crosshair near the tapped position on the live preview.
   void _handleLiveScreenTap(TapDownDetails details, Size screenSize) {
     HapticFeedback.selectionClick();
     final normX = (details.localPosition.dx / screenSize.width).clamp(0.05, 0.95);
@@ -208,6 +235,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     });
   }
 
+  /// Locks the current zone's marked mites and advances to the next zone if any remain.
   void _lockCurrentZoneAndNext() {
     HapticFeedback.mediumImpact();
     setState(() {
@@ -234,6 +262,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     });
   }
 
+  /// Clears all mite markers in the current zone so the user can re-scan it.
   void _rescanCurrentZone() {
     HapticFeedback.lightImpact();
     setState(() {
@@ -242,7 +271,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     });
   }
 
-  // --- TÖBB FOTÓS MÓD: FOTÓ KÉSZÍTÉSE ÉS BETANULÁSI RÖGZÍTÉS ---
+  /// Captures a high-resolution sector photo using the device camera and opens the annotator.
   Future<void> _takeSectorPhoto() async {
     try {
       setState(() => _isCapturingPhoto = true);
@@ -261,9 +290,14 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
       final fileName =
           '${widget.hive.id}_SECTOR_${sectorNum}_${DateTime.now().millisecondsSinceEpoch}.jpg';
       final savedFile = await File(photo.path).copy('${tempDir.path}/$fileName');
+      if (photo.path != savedFile.path) {
+        try {
+          await File(photo.path).delete();
+        } catch (_) {}
+      }
 
-      // Üres pontlistával nyílik meg, hogy kizárólag a méhész által bejelölt
-      // valódi atkák kerüljenek az adatbázisba (nincs random pontgenerálás!)
+      // Open with an empty point list so only mites manually marked by the
+      // beekeeper are persisted to the database.
       final estimatedPoints = <Offset>[];
 
       final sector = PhotoSectorRecord(
@@ -279,7 +313,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
         _isCapturingPhoto = false;
       });
 
-      // Azonnal felkínáljuk az interaktív felülvizsgálatot
+      // Immediately open the interactive zoomable annotator for the new photo.
       _openPhotoAnnotator(sector);
     } catch (e) {
       setState(() => _isCapturingPhoto = false);
@@ -291,7 +325,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     }
   }
 
-  // Fotó megnyitása interaktív kinagyításra és kézi célkereszt pontozásra
+  /// Opens a full-height bottom sheet to zoom into [sector] and tap-annotate mites.
   void _openPhotoAnnotator(PhotoSectorRecord sector) {
     showModalBottomSheet(
       context: context,
@@ -304,7 +338,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
               height: MediaQuery.of(context).size.height * 0.90,
               child: Column(
                 children: [
-                  // Fejléc
+                  // Sheet header with sector label and confirm button.
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
                     child: Row(
@@ -337,7 +371,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
                   ),
                   const Divider(color: Colors.white24, height: 16),
 
-                  // Nagyítható kép interaktív pontokkal
+                  // Zoomable photo canvas with normalized tap-to-toggle mite crosshairs.
                   Expanded(
                     child: Builder(
                       builder: (_) {
@@ -365,7 +399,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
                                     .clamp(0.02, 0.98),
                               );
 
-                              // Keressük, hogy meglévő pontra bökött-e
+                              // Remove an existing marker if tapped nearby; otherwise add one.
                               int found = -1;
                               for (int i = 0;
                                   i < sector.normalizedMitePoints.length;
@@ -407,7 +441,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
                     ),
                   ),
 
-                  // Alsó vezérlő
+                  // Bottom confirmation action bar.
                   Padding(
                     padding: const EdgeInsets.all(16),
                     child: SizedBox(
@@ -440,8 +474,9 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     );
   }
 
-  // --- EREDMÉNY MENTÉSE ÉS NAPLÓZÁSA ---
+  /// Saves the counted Varroa analysis record to [HiveRepository] and pops the screen.
   void _saveResult() {
+    _didSaveResult = true;
     final String imagePathInfo = _activeTabMode == 1 && _photoSectors.isNotEmpty
         ? _photoSectors.map((s) => s.imagePath).join(';')
         : 'live_ar_detection';
@@ -474,6 +509,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     Navigator.pop(context);
   }
 
+  /// Builds the scaffold with the mode switcher, active counter view, and summary footer.
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -530,19 +566,19 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
       ),
       body: Column(
         children: [
-          // FŐ TARTALOM: Élőképes AR vagy Több fotós nézet
+          // Main viewport: either live AR camera overlay or multi-photo list.
           Expanded(
             child: _activeTabMode == 0 ? _buildLiveArView() : _buildMultiPhotoView(),
           ),
 
-          // ALSÓ STATISZTIKAI ÉS MENTÉSI SÁV (Mindkét módhoz egységes)
+          // Shared bottom statistics and save bar.
           _buildBottomSummaryCard(),
         ],
       ),
     );
   }
 
-  // --- 1. ÉLŐKÉPES AR NÉZET ---
+  /// Builds the live AR camera preview with crosshair painter, zone chips, and torch/grid controls.
   Widget _buildLiveArView() {
     final currentList = _zoneMites[_currentZoneIndex]!.isNotEmpty
         ? _zoneMites[_currentZoneIndex]!
@@ -555,7 +591,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
         return Stack(
           fit: StackFit.expand,
           children: [
-            // Kamera élőkép
+            // Live camera stream.
             MobileScanner(
               controller: _cameraController,
               errorBuilder: (context, error) {
@@ -577,7 +613,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
               },
             ),
 
-            // Érintés- és Célkereszt-réteg
+            // Touch-input and animated crosshair overlay layer.
             GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTapDown: (details) => _handleLiveScreenTap(details, screenSize),
@@ -598,7 +634,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
               ),
             ),
 
-            // Felső vezérlősáv: Zónák + Vaku + Rács
+            // Top overlay bar: active zone count, torch/grid toggles, and zone selector chips.
             Positioned(
               top: 0,
               left: 0,
@@ -637,7 +673,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
                         ),
                       ],
                     ),
-                    // Zóna választó chip-ek
+                    // Horizontal zone selector chips.
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: Row(
@@ -680,7 +716,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
               ),
             ),
 
-            // Lebegő Szektor-rögzítő gombok az élőkép alján
+            // Floating action bar at the bottom of the live feed to rescan or lock the zone.
             Positioned(
               bottom: 12,
               left: 16,
@@ -723,14 +759,14 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     );
   }
 
-  // --- 2. TÖBB FOTÓS KALIBRÁCIÓS NÉZET ---
+  /// Builds the multi-photo calibration view for capturing and inspecting sector photos.
   Widget _buildMultiPhotoView() {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Magyarázó kártya
+          // Informational banner explaining multi-photo calibration mode.
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -755,7 +791,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
           ),
           const SizedBox(height: 16),
 
-          // Fotózás indító gomb
+          // Capture new sector photo button.
           SizedBox(
             width: double.infinity,
             height: 50,
@@ -783,7 +819,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
           ),
           const SizedBox(height: 16),
 
-          // Fotózott szektorok listája
+          // Captured sector photos list or empty placeholder.
           if (_photoSectors.isEmpty)
             Container(
               height: 150,
@@ -919,7 +955,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     );
   }
 
-  // --- KÖZÖS ALSÓ ÖSSZEGZŐ KÁRTYA ---
+  /// Builds the persistent bottom card displaying total count, daily drop, advice, and save action.
   Widget _buildBottomSummaryCard() {
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
@@ -933,7 +969,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Statisztika
+          // Summary statistics row.
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
@@ -946,7 +982,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
           ),
           const SizedBox(height: 8),
 
-          // Értékelő tanács banner
+          // Infestation severity advice banner.
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
@@ -971,7 +1007,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
           ),
           const SizedBox(height: 10),
 
-          // Mentés gomb
+          // Save analysis button.
           SizedBox(
             width: double.infinity,
             height: 48,
@@ -995,6 +1031,7 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
     );
   }
 
+  /// Builds a centered metric column for the bottom summary card.
   Widget _buildStatColumn(String label, String value, Color color) {
     return Column(
       children: [
@@ -1006,11 +1043,12 @@ class _VarroaCounterScreenState extends State<VarroaCounterScreen>
   }
 }
 
-/// CustomPainter a fotón lévő célkeresztekhez (Photo Annotator)
+/// Custom painter that renders numbered crosshairs over a captured sector photo.
 class PhotoPointsPainter extends CustomPainter {
   final List<Offset> points;
   PhotoPointsPainter({required this.points});
 
+  /// Draws red crosshairs, orange rings, and `#N` labels at each normalized mite point.
   @override
   void paint(Canvas canvas, Size size) {
     final crossPaint = Paint()
@@ -1055,7 +1093,7 @@ class PhotoPointsPainter extends CustomPainter {
   bool shouldRepaint(covariant PhotoPointsPainter oldDelegate) => true;
 }
 
-/// CustomPainter a célkeresztek (+), pulzáló körök és segédrács kirajzolásához (Élőképes AR)
+/// Custom painter that draws the 2x2 scanning grid and pulsing mite crosshairs in live AR mode.
 class MiteCrosshairPainter extends CustomPainter {
   final List<Offset> mites;
   final Size screenSize;
@@ -1071,9 +1109,10 @@ class MiteCrosshairPainter extends CustomPainter {
     required this.zoneName,
   });
 
+  /// Renders the optional 2x2 zone guide frame and animated crosshair markers.
   @override
   void paint(Canvas canvas, Size size) {
-    // 1. Zóna segédvonalak (2x2 négyzetháló)
+    // 1. Optional 2x2 zone guide lines and bounding rectangle.
     if (showGrid) {
       final gridPaint = Paint()
         ..color = Colors.tealAccent.withAlpha(50)
@@ -1110,7 +1149,7 @@ class MiteCrosshairPainter extends CustomPainter {
       );
     }
 
-    // 2. Atka Célkeresztek (+) kirajzolása
+    // 2. Render mite crosshairs (+) and pulsing indicator rings.
     final crossPaint = Paint()
       ..color = Colors.deepOrangeAccent
       ..strokeWidth = 2.5

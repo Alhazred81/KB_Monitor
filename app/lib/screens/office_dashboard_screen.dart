@@ -1,3 +1,10 @@
+// Office dashboard screen and dynamic catalog data model.
+//
+// Hosts [CatalogItem] for configurable master data (sites, colony functions,
+// box/accessory types, treatment protocols, and feed types) and
+// [OfficeDashboardScreen], which provides site-level colony summaries,
+// SLIX NFC frame management shortcuts, hive history overviews, and
+// asset/catalog registration entry points.
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -22,8 +29,12 @@ part 'office_dashboard_dialogs_part.dart';
 part 'office_item_registration_part.dart';
 
 // ============================================================================
-// DINAMIKUS TÖRZSADAT MODELL (Adatbázis elemekhez)
+// DYNAMIC MASTER DATA MODEL (Used for configurable database catalog items)
 // ============================================================================
+/// Represents a configurable master-data entry grouped by [category].
+///
+/// Used across the office dashboard and registration workflows for sites,
+/// colony functions, box/accessory types, treatment protocols, and feed types.
 class CatalogItem {
   final String category;
   final String code;
@@ -33,6 +44,7 @@ class CatalogItem {
   final String colorHex;
   final int sortOrder;
 
+  /// Creates a [CatalogItem] with optional default size, icon, color, and sort order.
   CatalogItem({
     required this.category,
     required this.code,
@@ -43,6 +55,7 @@ class CatalogItem {
     this.sortOrder = 0,
   });
 
+  /// Deserializes a [CatalogItem] from a JSON map returned by storage/Supabase.
   factory CatalogItem.fromJson(Map<String, dynamic> json) {
     return CatalogItem(
       category: json['category'] ?? '',
@@ -55,6 +68,7 @@ class CatalogItem {
     );
   }
 
+  /// Serializes this catalog item into a JSON map for persistence.
   Map<String, dynamic> toJson() => {
     'category': category,
     'code': code,
@@ -65,6 +79,7 @@ class CatalogItem {
     'sort_order': sortOrder,
   };
 
+  /// Parses [colorHex] into a Flutter [Color], falling back to amber accent on error.
   Color get color {
     try {
       final clean = colorHex.replaceAll('#', '');
@@ -74,9 +89,11 @@ class CatalogItem {
     }
   }
 
+  /// Whether this item should render using the custom [HoneyPotIcon] widget.
   bool get isHoneyPotIcon =>
       iconName == 'breakfast_dining' || iconName == 'honey_pot';
 
+  /// Builds the appropriate icon widget (custom honey pot or Material [Icon]).
   Widget buildIconWidget({required double size, Color? overrideColor}) {
     final Color c = overrideColor ?? color;
     if (isHoneyPotIcon) {
@@ -85,6 +102,7 @@ class CatalogItem {
     return Icon(icon, color: c, size: size);
   }
 
+  /// Maps [iconName] to a Material [IconData].
   IconData get icon {
     switch (iconName) {
       case 'breakfast_dining':
@@ -134,8 +152,13 @@ class CatalogItem {
 }
 
 // ============================================================================
-// IRODAI VEZÉRLŐPULT KÉPERNYŐ
+// OFFICE DASHBOARD SCREEN
 // ============================================================================
+/// Main office management dashboard screen.
+///
+/// Displays apiary site selection, colony breakdowns by function, an optional
+/// per-hive status/task list, SLIX NFC frame management cards, history log
+/// quick-filters, and actions to register items or add catalog types.
 class OfficeDashboardScreen extends StatefulWidget {
   final HiveRepository repository;
 
@@ -145,11 +168,15 @@ class OfficeDashboardScreen extends StatefulWidget {
   State<OfficeDashboardScreen> createState() => _OfficeDashboardScreenState();
 }
 
+/// State for [OfficeDashboardScreen], managing site filtering, catalog merging,
+/// and dashboard layout state.
 class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
   late String _selectedSiteCode;
+  /// Helper allowing part-file extensions to trigger a widget rebuild safely.
   void _runSetState(VoidCallback fn) => setState(fn);
   bool _showSiteHiveList = false;
 
+  // Built-in default catalog items covering sites, colony functions, boxes, accessories, protocols, and feeds.
   final List<CatalogItem> _catalogs = [
     CatalogItem(
       category: 'site',
@@ -384,6 +411,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
     _selectedSiteCode = _getByCategory('site').first.code;
   }
 
+  /// Appends any custom catalog entries saved in [HiveRepository] without duplicating built-ins.
   void _mergeCustomCatalogsFromRepository() {
     for (final raw in widget.repository.customCatalogItems) {
       final item = CatalogItem.fromJson(raw);
@@ -397,10 +425,12 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
     }
   }
 
+  /// Returns all catalog items belonging to the given [category].
   List<CatalogItem> _getByCategory(String category) {
     return _catalogs.where((c) => c.category == category).toList();
   }
 
+  /// Resolves a raw colony function code (including legacy aliases) to its [CatalogItem].
   CatalogItem _resolveFunctionItem(String? rawCode) {
     final clean = (rawCode ?? 'meztermeles').trim().toLowerCase();
     final functions = _getByCategory('family_function');
@@ -422,6 +452,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
     return functions.first;
   }
 
+  /// Returns hives belonging to the currently selected apiary site.
   List<HiveData> _getHivesForSelectedSite() {
     if (_selectedSiteCode == 'site_main') {
       return widget.repository.hives;
@@ -429,6 +460,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
     return [];
   }
 
+  /// Builds a high-error-correction QR code widget sized in millimeters for PDF printing.
   pw.Widget _buildPdfQrCode({
     required String code,
     required double sizeMm,
@@ -445,6 +477,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Aggregate colony counts by resolved function for the selected site.
     final sites = _getByCategory('site');
     final siteHives = _getHivesForSelectedSite();
 
@@ -471,6 +504,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
             ),
           ],
         ),
+        // Top toolbar actions: QR generator, workflow editor, weekly calendar, and Supabase sync.
         actions: [
           IconButton(
             icon: const Icon(Icons.qr_code_2_rounded, color: Colors.amberAccent),
@@ -517,6 +551,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            // Apiary site selector dropdown card.
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
@@ -568,6 +603,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
             ),
             const SizedBox(height: 14),
 
+            // Colony count breakdown by function and optional expandable per-hive list.
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -700,12 +736,14 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
                       },
                     ),
 
+                    // Expandable per-hive rows showing badges, next-task urgency, and history link.
                     if (_showSiteHiveList) ...[
                       const Divider(color: Colors.white12, height: 24),
                       ...siteHives.map((hive) {
                         final item = _resolveFunctionItem(hive.familyFunction);
                         final nextTask = widget.repository
                             .getNextTaskOverviewForHive(hive);
+                        // Map task urgency level to its badge indicator color.
                         Color? taskCol;
                         if (nextTask != null) {
                           switch (nextTask.urgencyCode) {
@@ -897,7 +935,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
             ),
             const SizedBox(height: 16),
 
-            // KERETMENEDZSMENT (SLIX NFC) – A Beállításokban kapcsolható be/ki
+            // FRAME MANAGEMENT (SLIX NFC) – Toggled on/off in Settings.
             ListenableBuilder(
               listenable: widget.repository,
               builder: (context, _) {
@@ -911,6 +949,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
                 final Map<String, int> fnCounts =
                     widget.repository.frameCountsByFunction;
 
+                // Local helper to launch FrameManagementScreen on the requested tab.
                 void openFrames(int tabIndex) {
                   Navigator.push(
                     context,
@@ -1069,6 +1108,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
               },
             ),
 
+            // Hive log & history summary card with category breakdown shortcuts.
             ListenableBuilder(
               listenable: widget.repository,
               builder: (context, _) {
@@ -1094,6 +1134,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
                   }
                 }
 
+                // Local helper to open OfficeHistoryScreen pre-filtered to a category.
                 void openHistory({String category = 'all'}) {
                   Navigator.push(
                     context,
@@ -1106,6 +1147,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
                   );
                 }
 
+                // Local helper to build one compact category count tile inside the history card.
                 Widget miniCatButton({
                   required String cat,
                   required String label,
@@ -1252,6 +1294,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
             ),
             const SizedBox(height: 16),
 
+            // Primary action button to launch the new asset registration wizard.
             SizedBox(
               width: double.infinity,
               height: 48,
@@ -1274,6 +1317,7 @@ class _OfficeDashboardScreenState extends State<OfficeDashboardScreen> {
             ),
             const SizedBox(height: 12),
 
+            // Secondary action button to add a custom catalog entry.
             SizedBox(
               width: double.infinity,
               height: 48,

@@ -1,18 +1,39 @@
+// Part of the hive domain library (`hive_model.dart`).
+// Defines audit/telemetry log models (`HistoryLogEntry`) used by the office
+// history timeline and weather station time-series records (`WeatherLogPoint`)
+// used to evaluate suitable bee flight hours.
+
 part of '../hive_model.dart';
 
 // ============================================================================
-// IRODAI ELŐZMÉNYEK & KAPTÁRNAPLÓ MODELL (FIÓKOK, ZUBEHÖR, KEZELÉS, OSZTÁLYOZÁS)
+// OFFICE HISTORY & APIARY LOG MODEL (BOXES, ACCESSORIES, TREATMENTS, GRADING)
 // ============================================================================
 
+/// Represents a single chronological audit or sensor-telemetry entry in a
+/// hive's history log, supporting categorization for UI filters.
 class HistoryLogEntry {
+  /// Database primary key when persisted to Supabase, or `null` for unsynced local entries.
   int? dbId;
+
+  /// Deterministic local identifier used for deduplication before cloud sync.
   final String localId;
+
+  /// MAC address or identifier of the hive/device associated with this event.
   final String monitorMac;
+
+  /// Machine-readable event type slug (e.g., `'torony_bovites'`, `'automata_meres'`).
   final String eventType;
+
+  /// Human-readable event description shown in the history timeline.
   final String description;
+
+  /// Local timestamp when the event occurred or was recorded.
   DateTime createdAt;
+
+  /// Optional structured payload (sensor metrics, element metadata, box types).
   final Map<String, dynamic>? metadata;
 
+  /// Creates a [HistoryLogEntry] record.
   HistoryLogEntry({
     this.dbId,
     required this.localId,
@@ -23,6 +44,7 @@ class HistoryLogEntry {
     this.metadata,
   });
 
+  /// Serializes this log entry to a JSON/Supabase-compatible map (UTC timestamp).
   Map<String, dynamic> toJson() => {
     'id': dbId,
     'local_id': localId,
@@ -33,6 +55,8 @@ class HistoryLogEntry {
     'metadata': metadata,
   };
 
+  /// Deserializes a [HistoryLogEntry] from JSON, handling both Map and JSON-encoded
+  /// string `metadata` fields and generating a fallback `localId` if missing.
   factory HistoryLogEntry.fromJson(Map<String, dynamic> json) {
     final int? parsedId = (json['id'] as num?)?.toInt();
     Map<String, dynamic>? parsedMeta;
@@ -69,7 +93,8 @@ class HistoryLogEntry {
     );
   }
 
-  /// Automatikus ESP32 / SIM7000G szenzormérés (`public.hive_meters` sor) átalakítása időrendi naplóelemmé
+  /// Converts an automatic ESP32 / SIM7000G telemetry row (`public.hive_meters`)
+  /// into a formatted chronological [HistoryLogEntry].
   factory HistoryLogEntry.fromHiveMeterRow(Map<String, dynamic> row) {
     final int? meterId = (row['id'] as num?)?.toInt();
     final String mac = (row['monitor_mac'] ?? row['mac_address'] ?? 'HIVE_01')
@@ -90,6 +115,7 @@ class HistoryLogEntry {
     final double? weight = (row['weight'] as num?)?.toDouble();
     final double? battery = (row['battery_voltage'] as num?)?.toDouble();
 
+    // Build a concise human-readable telemetry summary from available sensor fields.
     final List<String> parts = [];
     if (temp != null) parts.add('Fészekhő: ${temp.toStringAsFixed(1)} °C');
     if (hum != null) parts.add('Pára: ${hum.toStringAsFixed(0)}%');
@@ -117,9 +143,12 @@ class HistoryLogEntry {
     );
   }
 
+  /// Whether this entry originates from automated sensor telemetry (`hive_meters`).
   bool get isAutoTelemetry =>
       eventType == 'automata_meres' || metadata?['source'] == 'hive_meters';
 
+  // Checks free-form description text for accessory keywords while guarding against
+  // the substring overlap between "tető" (roof) and "szöktető" (escapement) / "etető" (feeder).
   bool _mentionsAccessoryInText(String text) {
     final norm = _normalizeBoxToken(text);
     return norm.contains('tetoeteto') ||
@@ -139,6 +168,7 @@ class HistoryLogEntry {
             !norm.contains('eteto'));
   }
 
+  // Distinguishes structural frame-box tower events from accessory (Zubehör) events.
   bool _isFrameBoxTowerEvent() {
     final meta = metadata;
     if (meta != null) {
@@ -158,19 +188,19 @@ class HistoryLogEntry {
     return true;
   }
 
-  /// Fő kategória az Irodai History szűrőkhöz:
-  /// 'boxes' | 'zubehor' | 'treatments' | 'classification' | 'telemetry' | 'other'
+  /// Primary category used by the Office History filter chips:
+  /// `'boxes' | 'zubehor' | 'treatments' | 'classification' | 'telemetry' | 'other'`.
   String get mainCategory {
     if (isAutoTelemetry) return 'telemetry';
     final ev = _normalizeBoxToken(eventType);
     final descNorm = _normalizeBoxToken(description);
 
-    // 1. Kifejezett Zubehör (kellék) események
+    // 1. Explicit accessory (Zubehör) lifecycle events
     if (ev == 'pollengyujto' || ev == 'atkaellenorzes' || ev == 'szoktetes') {
       return 'zubehor';
     }
 
-    // 2. Torony bővítés / csökkentés / átrendezés / felülbírálás -> Fiók vs Zubehör szétválasztása!
+    // 2. Frame operations and tower expansions/removals/reordering -> split Boxes vs. Zubehör
     if (ev == 'keret_regisztracio' ||
         ev == 'keret_felujitas' ||
         ev == 'keret_mulepezes' ||
@@ -187,14 +217,14 @@ class HistoryLogEntry {
       return _isFrameBoxTowerEvent() ? 'boxes' : 'zubehor';
     }
 
-    // Szöktetés kész -> méztéri fiókok elvétele a toronyból
+    // Completed bee escape implies removing honey-super boxes from the tower
     if (ev == 'pergetes' &&
         descNorm.contains('szoktetes kesz') &&
         descNorm.contains('fiok')) {
       return 'boxes';
     }
 
-    // 3. Osztályozás, funkció, tenyészbírálat és anyakezelés
+    // 3. Colony grading, role assignment, breeding evaluation, and queen management
     if (ev.contains('statusz') ||
         ev.contains('funkcio') ||
         ev.contains('biralat') ||
@@ -206,7 +236,7 @@ class HistoryLogEntry {
       return 'classification';
     }
 
-    // 4. Kezelések, felerősítés, etetés, egészségügy, vizsgálatok
+    // 4. Treatments, colony strengthening, feeding, health reports, and inspections
     if (ev.contains('kezeles') ||
         ev.contains('atkairt') ||
         ev.contains('oxalsav') ||
@@ -227,7 +257,8 @@ class HistoryLogEntry {
     return 'other';
   }
 
-  /// Részletes művelet-irány (+ felrakás / - levétel / be-ki kapcsolás / stb.)
+  /// Fine-grained action classification (added, removed, active_on/off, warning, etc.)
+  /// used for badge styling and directional filtering.
   String get actionKind {
     if (isAutoTelemetry) return 'telemetry';
     final ev = _normalizeBoxToken(eventType);
@@ -275,10 +306,14 @@ class HistoryLogEntry {
     return 'system';
   }
 
+  /// Whether this entry represents adding or activating a tower element.
   bool get isAddedAction => actionKind == 'added' || actionKind == 'active_on';
+
+  /// Whether this entry represents removing or deactivating a tower element.
   bool get isRemovedAction =>
       actionKind == 'removed' || actionKind == 'active_off';
 
+  /// Localized uppercase badge label displayed next to this log entry in the UI.
   String get actionBadgeLabel {
     final cat = mainCategory;
     switch (actionKind) {
@@ -319,24 +354,52 @@ class HistoryLogEntry {
 }
 
 // ============================================================================
-// IDŐJÁRÁS-ÁLLOMÁS IDŐSOROS MÉRÉSI PONT (ÓRÁNKÉNTI / NAPI / HETI HISTORY-HOZ)
+// WEATHER STATION TIME-SERIES SAMPLE (HOURLY / DAILY / WEEKLY HISTORY)
 // ============================================================================
 
+/// Represents a single weather station measurement sample used for hourly,
+/// daily, and weekly environmental charts and bee-flight suitability checks.
 class WeatherLogPoint {
+  /// Optional database record ID.
   final int? dbId;
+
+  /// Identifier of the reporting weather station (defaults to `'WEATHER_01'`).
   final String stationId;
+
+  /// Local timestamp of the sample.
   final DateTime timestamp;
+
+  /// Ambient air temperature in °C.
   final double tempC;
+
+  /// Relative ambient humidity percentage (`0–100`).
   final double humidityPct;
+
+  /// Barometric pressure in hPa.
   final double pressureHpa;
+
+  /// Wind speed in meters per second.
   final double windSpeedMs;
+
+  /// Localized compass wind direction label (e.g., `'ÉNy'`).
   final String windDirection;
+
+  /// Accumulated precipitation in millimeters.
   final double rainMm;
+
+  /// Solar UV index.
   final double uvIndex;
+
+  /// Ambient illuminance in Lux.
   final double lightLux;
+
+  /// Station battery voltage in Volts.
   final double batteryVoltage;
+
+  /// Whether this point was locally synthesized rather than fetched from telemetry.
   final bool isSimulated;
 
+  /// Creates an immutable [WeatherLogPoint] sample.
   const WeatherLogPoint({
     this.dbId,
     this.stationId = 'WEATHER_01',
@@ -353,6 +416,7 @@ class WeatherLogPoint {
     this.isSimulated = false,
   });
 
+  /// Converts a wind azimuth angle in degrees (`0–360`) into a Hungarian 8-point compass label.
   static String compassLabelFromDeg(double deg) {
     final d = ((deg % 360) + 360) % 360;
     if (d >= 337.5 || d < 22.5) return 'É';
@@ -365,14 +429,16 @@ class WeatherLogPoint {
     return 'ÉNy';
   }
 
-  /// Méhek röpködésére / hordásra alkalmas óra-e:
-  /// Nappali fény, legalább 12 °C, csapadékmentes (< 0.2 mm), mérsékelt szél (< 7.5 m/s)
+  /// Whether weather conditions during this hour allow bee flight and foraging:
+  /// daylight (`>= 1500` lux or `07:00–19:00`), ambient temperature `>= 12 °C`,
+  /// dry (`< 0.2 mm` rain), and moderate wind (`< 7.5 m/s`).
   bool get isGoodBeeFlightHour {
     final bool isDaylight =
         lightLux >= 1500 || (timestamp.hour >= 7 && timestamp.hour <= 19);
     return isDaylight && tempC >= 12.0 && rainMm < 0.2 && windSpeedMs < 7.5;
   }
 
+  /// Serializes this weather measurement to a Supabase-compatible JSON map (UTC timestamp).
   Map<String, dynamic> toJson() => {
     'id': dbId,
     'station_id': stationId,
@@ -388,6 +454,8 @@ class WeatherLogPoint {
     'battery_voltage': batteryVoltage,
   };
 
+  /// Deserializes a [WeatherLogPoint] from JSON, deriving compass direction from
+  /// `wind_direction_deg` when a text direction is absent.
   factory WeatherLogPoint.fromJson(Map<String, dynamic> json) {
     final double? dirDeg = (json['wind_direction_deg'] as num?)?.toDouble();
     final String dirText =

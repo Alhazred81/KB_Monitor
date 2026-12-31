@@ -1,9 +1,14 @@
+// Contextual help bubble overlay and info/help icon buttons for hive elements.
+// Provides a tap-anywhere-to-dismiss thought-bubble dialog along with reusable
+// buttons for general tips, box identification metadata, and beekeeping protocol alerts.
+
 import 'package:flutter/material.dart';
 
 import '../hive_model.dart';
 
-/// Megjelenít egy univerzális gondolatbuborék (thought bubble) súgót.
-/// Bárhová kattintva (a háttérre, a kereten kívülre, vagy magára a buborékra) azonnal eltűnik.
+/// Displays a universal thought-bubble contextual help overlay.
+/// Tapping anywhere (on the backdrop, outside the card, or on the bubble itself)
+/// immediately dismisses the dialog.
 Future<void> showHelpBubble(
   BuildContext context, {
   required String message,
@@ -15,18 +20,18 @@ Future<void> showHelpBubble(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Bezárás',
-    barrierColor: Colors.black.withAlpha(140), // Finom fókuszáló sötétítés
+    barrierColor: Colors.black.withAlpha(140), // Subtle backdrop dimming to focus the bubble
     transitionDuration: const Duration(milliseconds: 220),
     pageBuilder: (ctx, anim1, anim2) {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
-        // BÁRHOVÁ kattintva (akár a háttérre) azonnal eltűnik
+        // Tapping anywhere on the screen immediately dismisses the help overlay.
         onTap: () => Navigator.of(ctx).pop(),
         child: Material(
           color: Colors.transparent,
           child: Center(
             child: GestureDetector(
-              // Magára a buborékra kattintva is azonnal eltűnik!
+              // Tapping directly on the bubble card also dismisses it.
               onTap: () => Navigator.of(ctx).pop(),
               child: Container(
                 margin: const EdgeInsets.symmetric(horizontal: 26, vertical: 24),
@@ -34,11 +39,11 @@ Future<void> showHelpBubble(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // FŐ GONDOLATBUBORÉK KÁRTYA
+                    // Main thought-bubble card.
                     Container(
                       padding: const EdgeInsets.all(20),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF0F172A), // Mélykék / pala sötét háttér
+                        color: const Color(0xFF0F172A), // Deep slate-blue card background
                         borderRadius: BorderRadius.circular(22),
                         border: Border.all(
                           color: accentColor.withAlpha(220),
@@ -61,7 +66,7 @@ Future<void> showHelpBubble(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          // Fejléc: 💭 Gondolatbuborék ikon + Cím + Bezárás ikon
+                          // Header: thought-bubble badge + title + close icon.
                           Row(
                             children: [
                               Container(
@@ -95,7 +100,7 @@ Future<void> showHelpBubble(
                           ),
                           const SizedBox(height: 14),
 
-                          // Súgó / magyarázó szöveg
+                          // Help / explanation body text.
                           Text(
                             message,
                             style: const TextStyle(
@@ -107,7 +112,7 @@ Future<void> showHelpBubble(
                           ),
                           const SizedBox(height: 16),
 
-                          // Lábléc: Egyértelmű jelzés az azonnali elrejthetőségről
+                          // Footer hint showing the dialog can be dismissed with any tap.
                           Row(
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: [
@@ -131,7 +136,7 @@ Future<void> showHelpBubble(
                       ),
                     ),
 
-                    // GONDOLATBUBORÉK FAROK (3 csökkenő méretű felhőgömb a klasszikus gondolatbuborék formához)
+                    // Thought-bubble tail: three descending circular puffs.
                     Align(
                       alignment: const Alignment(-0.65, 0.0),
                       child: Column(
@@ -206,14 +211,25 @@ Future<void> showHelpBubble(
   );
 }
 
-/// Univerzális Kérdőjel-ikon gomb, amire bökve felugrik a gondolatbuborék súgó.
-/// Bárhol elhelyezhető kártyákban, ListTile-ban, fejlécekben stb.
+/// Reusable circular icon button that opens [showHelpBubble] when tapped.
+/// Can be embedded in cards, list tiles, or section headers.
 class HelpBubbleButton extends StatelessWidget {
+  /// Body text shown inside the thought-bubble dialog.
   final String message;
+
+  /// Optional dialog title (defaults to 'Méhész Súgó').
   final String? title;
+
+  /// Accent color for the button border/icon and the resulting help bubble.
   final Color? iconColor;
+
+  /// Icon displayed inside the circular button.
   final IconData icon;
+
+  /// Icon size in logical pixels.
   final double size;
+
+  /// Inner padding around the icon.
   final EdgeInsetsGeometry padding;
 
   const HelpBubbleButton({
@@ -265,10 +281,16 @@ class HelpBubbleButton extends StatelessWidget {
   }
 }
 
-/// Infó gomb (ℹ️): Kiírja az azonosított kaptárelem részleteit (QR-kód, NFC, méret, adatbázis ID)
+/// Info icon button displaying identification details for a [BoxElement]
+/// (name, normalized box size, height equivalent, QR code, NFC code, and database ID).
 class BoxInfoButton extends StatelessWidget {
+  /// The hive tower element whose metadata should be displayed.
   final BoxElement box;
+
+  /// Icon size in logical pixels.
   final double size;
+
+  /// Inner padding around the icon.
   final EdgeInsetsGeometry padding;
 
   const BoxInfoButton({
@@ -280,6 +302,7 @@ class BoxInfoButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Format NFC pairing, database ID, and normalized hive standard size for display.
     final nfc = (box.secondaryCode != null && box.secondaryCode!.trim().isNotEmpty)
         ? box.secondaryCode!
         : 'Nincs párosítva';
@@ -321,11 +344,18 @@ class BoxInfoButton extends StatelessWidget {
   }
 }
 
-/// Segítség gomb (❓): Kizárólag olyan elemeknél jelenik meg, ahol nem triviális,
-/// időkritikus méhészeti vagy protokoll-szabályra kell figyelni (pl. napi ürítés, 3 napos kontroll, 24h leszöktetés).
+/// Contextual protocol-help button (`?`) shown only for hive components that
+/// carry non-trivial, time-critical beekeeping rules (e.g., 3-day varroa tray
+/// inspection, daily pollen trap emptying, next-morning bee escape removal, or
+/// propolis grid placement).
 class BoxHelpButton extends StatelessWidget {
+  /// The hive tower element to evaluate for protocol guidance.
   final BoxElement box;
+
+  /// Icon size in logical pixels.
   final double size;
+
+  /// Inner padding around the icon.
   final EdgeInsetsGeometry padding;
 
   const BoxHelpButton({
@@ -335,6 +365,8 @@ class BoxHelpButton extends StatelessWidget {
     this.padding = const EdgeInsets.all(5.0),
   });
 
+  /// Returns protocol help text if [box] has special beekeeping handling rules,
+  /// or `null` when no special warning is needed.
   static String? helpTextFor(BoxElement box) {
     final t = box.type.toLowerCase();
     final n = box.name.toLowerCase();
@@ -361,11 +393,13 @@ class BoxHelpButton extends StatelessWidget {
     return null;
   }
 
+  /// Convenience predicate indicating whether [box] has an associated help tip.
   static bool hasHelp(BoxElement box) => helpTextFor(box) != null;
 
   @override
   Widget build(BuildContext context) {
     final msg = helpTextFor(box);
+    // Render nothing when this element does not require special protocol instructions.
     if (msg == null) {
       return const SizedBox.shrink();
     }

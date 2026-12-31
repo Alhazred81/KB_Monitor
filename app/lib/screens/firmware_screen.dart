@@ -1,5 +1,9 @@
+// OTA firmware update configuration screen.
+// Lets the user toggle the local HTTP OTA file server (:8080) and select `.bin`
+// firmware binary paths for the central server (TTGO T-SIM7000G) and hive monitors.
 import 'package:flutter/material.dart';
 
+/// Configuration screen for managing local OTA file-server hosting and `.bin` file paths.
 class FirmwareScreen extends StatefulWidget {
   final bool initialApEnabled;
   final String? initialServerFwPath;
@@ -23,6 +27,7 @@ class FirmwareScreen extends StatefulWidget {
   State<FirmwareScreen> createState() => _FirmwareScreenState();
 }
 
+/// Manages local OTA toggle state, selected firmware file paths, and dialog input.
 class _FirmwareScreenState extends State<FirmwareScreen> {
   late bool _apEnabled;
   String? _serverFwPath;
@@ -36,6 +41,8 @@ class _FirmwareScreenState extends State<FirmwareScreen> {
     _monitorFwPath = widget.initialMonitorFwPath;
   }
 
+  /// Opens a path-entry dialog to specify a `.bin` firmware file for either
+  /// the central server (`isServer == true`) or the hive monitor client.
   Future<void> _selectFirmwareFile({required bool isServer}) async {
     final TextEditingController pathCtrl = TextEditingController(
       text: isServer
@@ -105,6 +112,7 @@ class _FirmwareScreenState extends State<FirmwareScreen> {
       },
     );
     } finally {
+      // Delay controller disposal until the dialog closing animation completes.
       Future<void>.delayed(const Duration(milliseconds: 300), pathCtrl.dispose);
     }
 
@@ -120,6 +128,8 @@ class _FirmwareScreenState extends State<FirmwareScreen> {
     }
   }
 
+  /// Builds a firmware file-selection card showing the active file name, full path,
+  /// clear action, and browse trigger.
   Widget _buildFileSelectorBar({
     required String title,
     required String subtitle,
@@ -289,6 +299,7 @@ class _FirmwareScreenState extends State<FirmwareScreen> {
               child: ListView(
                 padding: const EdgeInsets.all(20),
                 children: [
+                  // Local hotspot / HTTP OTA file-server toggle card.
                   Container(
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
@@ -342,6 +353,7 @@ class _FirmwareScreenState extends State<FirmwareScreen> {
                       ],
                     ),
                   ),
+                  // Server and hive-monitor firmware binary selectors.
                   const SizedBox(height: 20),
                   _buildFileSelectorBar(
                     title: 'Szerver Firmware (.bin)',
@@ -351,6 +363,7 @@ class _FirmwareScreenState extends State<FirmwareScreen> {
                     onBrowse: () => _selectFirmwareFile(isServer: true),
                     onClear: () => setState(() => _serverFwPath = null),
                   ),
+                  // Server and hive-monitor firmware binary selectors.
                   const SizedBox(height: 20),
                   _buildFileSelectorBar(
                     title: 'Kliens / Kaptármonitor Firmware (.bin)',
@@ -363,6 +376,7 @@ class _FirmwareScreenState extends State<FirmwareScreen> {
                 ],
               ),
             ),
+            // Bottom action bar with Cancel and Save/OK buttons.
             Container(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
               decoration: const BoxDecoration(

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Alapértelmezetten minden internetes kapcsolatnál (Supabase, ntfy) kötelező a HTTPS/TLS! -->
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- Cleartext HTTP kizárólag a közvetlen helyi ESP32 SoftAP / hotspot provisioning IP-címekre engedélyezett -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.4.1</domain>
+        <domain includeSubdomains="false">192.168.43.1</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

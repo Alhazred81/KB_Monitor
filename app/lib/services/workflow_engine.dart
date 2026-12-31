@@ -1,15 +1,34 @@
+// Beekeeping workflow template, step definition, and active per-hive state engine.
+// Models database-backed workflow definitions (`workflow_templates`, `workflow_steps`,
+// `hive_workflows`), provides built-in offline defaults for queen replacement, queen rearing,
+// Varroa treatments, and hardware timers, and materializes ScheduledTask plans.
+
 import '../hive_model.dart';
 
-/// Adatbázisban (`public.workflow_templates`) tárolt folyamat-sablon.
+/// Workflow template persisted in the database (`public.workflow_templates`).
 class WorkflowTemplate {
+  /// Unique machine identifier for this workflow (e.g., `'anyasitas'`, `'oxalsav_sorozat'`).
   final String code;
+
+  /// Localized human-readable display name.
   String name;
-  String category; // 'anyasitas' | 'anyaneveles' | 'atkairtas' | 'tartozek_idozito' | 'egyeb'
-  String mode; // 'sequential' | 'schedule_plan' | 'timer_rule'
+
+  /// Workflow category: `'anyasitas' | 'anyaneveles' | 'atkairtas' | 'tartozek_idozito' | 'egyeb'`.
+  String category;
+
+  /// Execution model: `'sequential' | 'schedule_plan' | 'timer_rule'`.
+  String mode;
+
+  /// Detailed description of the protocol or timer rule.
   String description;
+
+  /// Whether this workflow template is enabled for selection in the UI.
   bool isActive;
+
+  /// Display ordering index (ascending).
   int sortOrder;
 
+  /// Creates a [WorkflowTemplate].
   WorkflowTemplate({
     required this.code,
     required this.name,
@@ -20,6 +39,7 @@ class WorkflowTemplate {
     this.sortOrder = 0,
   });
 
+  /// Constructs a [WorkflowTemplate] from a Supabase/JSON row map.
   factory WorkflowTemplate.fromJson(Map<String, dynamic> json) {
     return WorkflowTemplate(
       code: (json['code'] ?? '').toString().trim(),
@@ -32,6 +52,7 @@ class WorkflowTemplate {
     );
   }
 
+  /// Serializes this template to a Supabase-compatible JSON map.
   Map<String, dynamic> toJson() => {
     'code': code,
     'name': name,
@@ -43,25 +64,57 @@ class WorkflowTemplate {
   };
 }
 
-/// Adatbázisban (`public.workflow_steps`) tárolt folyamat-lépés és időzítési szabály.
+/// Workflow step definition and timing rule persisted in the database (`public.workflow_steps`).
 class WorkflowStepDef {
+  /// Optional database primary key (`id`).
   int? dbId;
+
+  /// Foreign-key workflow template code (`workflow_code`).
   final String workflowCode;
+
+  /// 1-based ordinal position within the workflow.
   int stepOrder;
+
+  /// Stable machine key identifying this step (e.g., `'introduced_cage'`).
   String stepKey;
+
+  /// Localized step title displayed on task cards and action prompts.
   String title;
+
+  /// Detailed instructions for completing this step.
   String description;
+
+  /// Localized label for the completion action button.
   String buttonLabel;
+
+  /// Offset in hours from the workflow start / reference time until this step is due.
   int delayHours;
+
+  /// Minimum gap in hours before transitioning to the subsequent step (if applicable).
   int stepGapHours;
+
+  /// Expected active duration of the step in hours.
   int durationHours;
+
+  /// Optional preferred local hour of day (0..23) when scheduling multi-day steps (`delayHours >= 24`).
   int? preferredHour;
+
+  /// If `true`, marks this step completed immediately when the workflow plan is started.
   bool autoCompleteOnStart;
+
+  /// Quiet/lockout period in hours during which the hive should not be disturbed.
   int lockHours;
+
+  /// Optional acoustic monitoring cadence in minutes while this step is active.
   int? acousticIntervalMin;
+
+  /// Optional hive status badge override while on this step (e.g., `'red'`, `'green'`).
   String? statusEffect;
+
+  /// Optional UI urgency override (e.g., `'flashing_orange'`, `'flashing_red'`).
   String? urgencyOverride;
 
+  /// Creates a [WorkflowStepDef].
   WorkflowStepDef({
     this.dbId,
     required this.workflowCode,
@@ -81,6 +134,7 @@ class WorkflowStepDef {
     this.urgencyOverride,
   });
 
+  /// Returns a localized human-readable delay label derived from [delayHours].
   String get formattedDelayLabel {
     if (delayHours <= 0) return 'Azonnal (0. nap)';
     if (delayHours % 24 == 0) {
@@ -95,6 +149,10 @@ class WorkflowStepDef {
     return '$delayHours óra';
   }
 
+  /// Computes the scheduled due [DateTime] relative to [referenceTime].
+  ///
+  /// When [preferredHour] is set and [delayHours] is at least 24 hours, snaps the resulting
+  /// date to that local hour at `:00` minutes so reminders appear at a predictable time of day.
   DateTime computeDueDate(DateTime referenceTime) {
     final DateTime raw = referenceTime.add(Duration(hours: delayHours));
     if (preferredHour != null && delayHours >= 24) {
@@ -109,6 +167,7 @@ class WorkflowStepDef {
     return raw;
   }
 
+  /// Constructs a [WorkflowStepDef] from a Supabase/JSON row map.
   factory WorkflowStepDef.fromJson(Map<String, dynamic> json) {
     return WorkflowStepDef(
       dbId: (json['id'] as num?)?.toInt(),
@@ -130,6 +189,9 @@ class WorkflowStepDef {
     );
   }
 
+  /// Serializes this step definition to a Supabase-compatible JSON map.
+  ///
+  /// Omit `id` by setting [includeId] to `false` when inserting new rows.
   Map<String, dynamic> toJson({bool includeId = true}) => {
     if (includeId && dbId != null) 'id': dbId,
     'workflow_code': workflowCode,
@@ -150,19 +212,39 @@ class WorkflowStepDef {
   };
 }
 
-/// Egy adott kaptár aktív szekvenciális folyamat-állapota (`public.hive_workflows`).
+/// Active sequential workflow state for a specific hive (`public.hive_workflows`).
 class HiveWorkflowState {
+  /// Optional database primary key (`id`).
   int? dbId;
+
+  /// MAC address identifying the hive monitor.
   final String monitorMac;
+
+  /// Workflow template code currently executing on this hive.
   final String workflowCode;
+
+  /// Current 1-based step ordinal.
   int currentStepOrder;
+
+  /// Current step machine key.
   String stepKey;
+
+  /// Local timestamp when the workflow instance started.
   DateTime startedAt;
+
+  /// Local timestamp when the current step began.
   DateTime stepStartedAt;
+
+  /// Optional local due timestamp for the active step.
   DateTime? dueAt;
+
+  /// Whether the workflow has reached completion.
   bool isCompleted;
+
+  /// Arbitrary workflow context payload (e.g., queen ID, notes, counters).
   Map<String, dynamic> metadata;
 
+  /// Creates a [HiveWorkflowState], defaulting timestamps to `DateTime.now()`.
   HiveWorkflowState({
     this.dbId,
     required this.monitorMac,
@@ -178,6 +260,7 @@ class HiveWorkflowState {
        stepStartedAt = stepStartedAt ?? DateTime.now(),
        metadata = metadata ?? <String, dynamic>{};
 
+  /// Constructs a [HiveWorkflowState] from a Supabase/JSON row map, converting UTC timestamps to local time.
   factory HiveWorkflowState.fromJson(Map<String, dynamic> json) {
     Map<String, dynamic> parsedMeta = <String, dynamic>{};
     if (json['metadata'] is Map) {
@@ -205,6 +288,7 @@ class HiveWorkflowState {
     );
   }
 
+  /// Serializes this workflow state to JSON with UTC ISO-8601 timestamps for Supabase persistence.
   Map<String, dynamic> toJson({bool includeId = true}) => {
     if (includeId && dbId != null) 'id': dbId,
     'monitor_mac': monitorMac,
@@ -220,9 +304,10 @@ class HiveWorkflowState {
   };
 }
 
-/// Beépített alapértelmezett folyamat-definíciók (offline / első indítási tartalék,
-/// amely szinkronkor automatikusan frissül a Supabase `workflow_templates` és `workflow_steps` táblákból).
+/// Built-in default workflow definitions (offline / first-launch fallback that is
+/// automatically refreshed from Supabase `workflow_templates` and `workflow_steps` on sync).
 class DefaultBeeWorkflows {
+  /// Returns the default catalog of beekeeping [WorkflowTemplate] entries.
   static List<WorkflowTemplate> createDefaultTemplates() => [
     WorkflowTemplate(
       code: 'anyasitas',
@@ -360,8 +445,9 @@ class DefaultBeeWorkflows {
     ),
   ];
 
+  /// Returns the default [WorkflowStepDef] timing steps for all built-in templates.
   static List<WorkflowStepDef> createDefaultSteps() => [
-    // 1. ANYACSERE & ANYÁSÍTÁS
+    // 1. QUEEN REPLACEMENT & INTRODUCTION (SEQUENTIAL)
     WorkflowStepDef(
       workflowCode: 'anyasitas',
       stepOrder: 1,
@@ -413,7 +499,7 @@ class DefaultBeeWorkflows {
       statusEffect: 'green',
     ),
 
-    // 2. ÁLCÁS ANYANEVELÉSI MESTERTERV (ÁTLÁRVÁZÁS)
+    // 2. LARVAL-GRAFTING QUEEN REARING MASTER PLAN
     WorkflowStepDef(
       workflowCode: 'alcas_mesterterv',
       stepOrder: 1,
@@ -539,7 +625,7 @@ class DefaultBeeWorkflows {
       preferredHour: 9,
     ),
 
-    // 3. PETÉS ANYANEVELÉSI MESTERTERV
+    // 3. EGG-BASED QUEEN REARING MASTER PLAN
     WorkflowStepDef(
       workflowCode: 'petes_mesterterv',
       stepOrder: 1,
@@ -640,7 +726,7 @@ class DefaultBeeWorkflows {
       preferredHour: 9,
     ),
 
-    // 3/B. DEMAREE SZAPORÍTÁS & FÉSZEKMEGOSZTÁS
+    // 3/B. DEMAREE SWARM CONTROL & COLONY SPLIT
     WorkflowStepDef(
       workflowCode: 'demaree_szaporitas',
       stepOrder: 1,
@@ -677,7 +763,7 @@ class DefaultBeeWorkflows {
       urgencyOverride: 'flashing_orange',
     ),
 
-    // 4. GRUMPY CAT
+    // 4. GRUMPY CAT PROTOCOL (QUIET CAGED INTRODUCTION)
     WorkflowStepDef(
       workflowCode: 'grumpy_cat',
       stepOrder: 1,
@@ -717,7 +803,7 @@ class DefaultBeeWorkflows {
       preferredHour: 10,
     ),
 
-    // 5. NAPRAFORGÓ UTÁNI ANYAZÁRKÁZÁS + 3–4× OXÁLSAVAS SZUBLIMÁLÁS
+    // 5. POST-SUNFLOWER QUEEN CAGING + 3–4x OXALIC ACID SUBLIMATION SERIES
     WorkflowStepDef(
       workflowCode: 'oxalsav_sorozat',
       stepOrder: 1,
@@ -797,7 +883,7 @@ class DefaultBeeWorkflows {
       preferredHour: 10,
     ),
 
-    // 6. OXÁLSAVAS SZUBLIMÁLÁS (EGYSZERI / RÖVID SOROZAT)
+    // 6. OXALIC ACID SUBLIMATION (SINGLE / SHORT CHECK)
     WorkflowStepDef(
       workflowCode: 'oxalsav_egyszeri',
       stepOrder: 1,
@@ -844,7 +930,7 @@ class DefaultBeeWorkflows {
       preferredHour: 10,
     ),
 
-    // 6B. EGYSZERI ZÁRÓ CSORGATÁS (KÉSŐ ŐSZ / TÉL, FIASÍTÁSMENTES)
+    // 6B. SINGLE WINTER OXALIC ACID DRIBBLE (BROODLESS)
     WorkflowStepDef(
       workflowCode: 'oxalsav_csurgatas',
       stepOrder: 1,
@@ -880,7 +966,7 @@ class DefaultBeeWorkflows {
       preferredHour: 11,
     ),
 
-    // 7. HANGYASAVAS KEZELÉS (ÁLTALÁNOS / TARTALÉK ÁG)
+    // 7. FORMIC ACID EVAPORATION TREATMENT & CONTROLS
     WorkflowStepDef(
       workflowCode: 'hangyasav',
       stepOrder: 1,
@@ -950,7 +1036,7 @@ class DefaultBeeWorkflows {
       preferredHour: 10,
     ),
 
-    // 8. TARTÓS HORDOZÓ (PL. AKÁC UTÁNI KÍMÉLETES KIEGÉSZÍTÉS)
+    // 8. LONG-ACTING CARRIER STRIPS (6-WEEK CYCLE)
     WorkflowStepDef(
       workflowCode: 'tarto_hordozo',
       stepOrder: 1,
@@ -1058,7 +1144,7 @@ class DefaultBeeWorkflows {
       preferredHour: 10,
     ),
 
-    // 7. TARTOZÉK IDŐZÍTŐK
+    // 9. ACCESSORY TIMERS (BEE ESCAPE, VARROA BOARD, POLLEN TRAP)
     WorkflowStepDef(
       workflowCode: 'szoktetes_24h',
       stepOrder: 1,
@@ -1091,12 +1177,15 @@ class DefaultBeeWorkflows {
     ),
   ];
 
+  /// Materializes concrete [ScheduledTask] entries for [hiveId] starting at [startDate]
+  /// by sorting [steps] by `stepOrder` and computing each due timestamp via [WorkflowStepDef.computeDueDate].
   static List<ScheduledTask> generateScheduledTasks({
     required String hiveId,
     required WorkflowTemplate template,
     required List<WorkflowStepDef> steps,
     required DateTime startDate,
   }) {
+    // Sort a copy so caller-owned step lists are not mutated in place.
     final sorted = List<WorkflowStepDef>.from(steps)
       ..sort((a, b) => a.stepOrder.compareTo(b.stepOrder));
     final int batchTs = startDate.millisecondsSinceEpoch;

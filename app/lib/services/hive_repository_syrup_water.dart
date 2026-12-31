@@ -1,6 +1,18 @@
+// ============================================================================
+// hive_repository_syrup_water.dart
+//
+// Purpose: Manages automated syrup feeding settings, pump refill dispatching,
+// emergency interlocks (timeout/dry-run protection), auto-pairing discovery,
+// waterer monitoring, ultrasonic tank calibration, and hardware state sync.
+// ============================================================================
+
 part of 'hive_repository.dart';
 
+/// Syrup feeding, pump auto-pairing, emergency interlocks, and waterer
+/// management extensions for [HiveRepository].
 extension HiveRepositorySyrupWater on HiveRepository {
+  /// Persists updated feeding parameters on [targetHive] locally and queues a
+  /// Supabase state sync plus a history audit log entry.
   void updateHiveFeedingSettings(HiveData targetHive) {
     final HiveData hive = _canonicalHive(targetHive);
     if (!identical(hive, targetHive)) {
@@ -33,11 +45,16 @@ extension HiveRepositorySyrupWater on HiveRepository {
     _notifyListeners();
   }
 
+  /// Requests a syrup refill of [liters] for [hive] from the central pump.
+  /// Enforces pump enablement, emergency interlocks, and single-hive pumping
+  /// concurrency (SZTOJ cooldown when another hive is already refilling).
+  /// When [simulateTimeout] is `true`, triggers an emergency timeout fault.
   Future<void> requestSyrupRefillForHive(
     HiveData hive,
     double liters, {
     bool simulateTimeout = false,
   }) async {
+    // Guard: reject refill if central pump is disabled or interlocked.
     if (!_syrupPump.isEnabled) {
       hive.feederStatusMessage = 'A központi sziruptartály ki van kapcsolva!';
       _notifyListeners();
@@ -51,6 +68,7 @@ extension HiveRepositorySyrupWater on HiveRepository {
       return;
     }
 
+    // Concurrency guard: only one hive feeder may be pumped at a time.
     final busyHive = _hives.firstWhere(
       (h) => h.id != hive.id && h.isQueuedForRefill,
       orElse: () => HiveData(
@@ -89,6 +107,7 @@ extension HiveRepositorySyrupWater on HiveRepository {
         'Adagolás: ${hive.name} (${liters.toStringAsFixed(1)}L)';
     _notifyListeners();
 
+    // Simulate level-rise failure to verify emergency timeout interlock flow.
     if (simulateTimeout) {
       await Future.delayed(const Duration(seconds: 2));
       triggerSyrupEmergencyTimeout(
@@ -99,6 +118,7 @@ extension HiveRepositorySyrupWater on HiveRepository {
       return;
     }
 
+    // Update feeder fill percentage, cumulative volume, and auto-pairing state.
     await Future.delayed(const Duration(milliseconds: 1500));
     hive.isQueuedForRefill = false;
     hive.pairedTankId = _syrupPump.name;
@@ -155,6 +175,9 @@ extension HiveRepositorySyrupWater on HiveRepository {
     _notifyListeners();
   }
 
+  /// Latches the central [pump] into a flashing-red emergency interlock state
+  /// after a level-rise timeout on [hive], logs the fault, and dispatches a
+  /// high-priority push notification.
   void triggerSyrupEmergencyTimeout(
     HiveData hive,
     SyrupPumpData pump,
@@ -188,6 +211,8 @@ extension HiveRepositorySyrupWater on HiveRepository {
     );
   }
 
+  /// Clears the emergency interlock on [pump] and restores affected hives from
+  /// `'blinking_red'` back to normal status indicators.
   void resetPumpEmergencyInterlock(SyrupPumpData pump) {
     pump.isPumpInterlocked = false;
     pump.status = 'green';
@@ -212,6 +237,8 @@ extension HiveRepositorySyrupWater on HiveRepository {
     _notifyListeners();
   }
 
+  /// Dispatches [liters] of syrup from [pump] to the hive matched by
+  /// [targetHiveName] (by display name or MAC ID) if not interlocked.
   void pumpSyrup(SyrupPumpData pump, double liters, String targetHiveName) {
     if (pump.isPumpInterlocked || pump.status == 'blinking_red') {
       pump.lastOperationStatus = 'SZIVATTYÚ TILTVA (VILLOGÓ PIROS)!';
@@ -219,14 +246,23 @@ extension HiveRepositorySyrupWater on HiveRepository {
       return;
     }
 
-    final targetHive = _hives.firstWhere(
-      (h) => h.name == targetHiveName,
-      orElse: () => _hives.first,
-    );
+    final HiveData? targetHive = _hives
+        .cast<HiveData?>()
+        .firstWhere(
+          (h) => h != null && (h.name == targetHiveName || h.id == targetHiveName),
+          orElse: () => null,
+        );
+    if (targetHive == null) {
+      pump.lastOperationStatus = 'Ismeretlen célkaptár: $targetHiveName';
+      _notifyListeners();
+      return;
+    }
 
     requestSyrupRefillForHive(targetHive, liters);
   }
 
+  /// Updates the central syrup tank fill percentage (clamped 0–100%), logs
+  /// the measurement, and syncs device state to Supabase.
   void updateSyrupTankLevel(double levelPercent) {
     _syrupPump.tankLevelPercent = levelPercent.clamp(0.0, 100.0);
     _syncPumpAndDevicesToSupabase();
@@ -240,19 +276,22 @@ extension HiveRepositorySyrupWater on HiveRepository {
   }
 
 
+  /// Returns the list of all syrup pumps on the apiary (primary + extras).
   List<SyrupPumpData> get allSyrupPumps => <SyrupPumpData>[
     _syrupPump,
     ...?_additionalSyrupPumps,
   ];
 
+  /// Returns `true` if at least one syrup dispenser is currently enabled.
   bool get anySyrupPumpEnabled => allSyrupPumps.any((p) => p.isEnabled);
 
+  /// Returns `true` while auto-pairing discovery mode is active across pumps.
   bool get isSyrupAutoPairingDiscoveryActive =>
       _syrupAutoPairingDiscoveryActive ?? false;
 
-  /// Bekapcsolja a telephely összes szirupadagolóját az automatikus párosításhoz.
-  /// Miután egy kaptár visszaigazolja (szintemelkedés alapján), hogy melyik adagolóra
-  /// van rákötve, a [finalizeSyrupPumpPairing] automatikusan kikapcsolja a többit.
+  /// Enables all syrup dispensers on the apiary for automatic hive pairing.
+  /// Once a hive confirms via level rise which dispenser feeds it,
+  /// [finalizeSyrupPumpPairing] automatically turns off the remaining units.
   void enableAllSyrupPumpsForAutoPairing() {
     _syrupAutoPairingDiscoveryActive = true;
     final nowIso = DateTime.now().toUtc().toIso8601String();
@@ -283,8 +322,9 @@ extension HiveRepositorySyrupWater on HiveRepository {
     _notifyListeners();
   }
 
-  /// A rákötött szirupadagoló azonosítása után csak a [matchedPumpId] marad bekapcsolva,
-  /// az összes többi telephelyi adagoló automatikusan kikapcsol.
+  /// Keeps only [matchedPumpId] active after a hive confirms its connection
+  /// and automatically disables all other apiary dispensers opened during
+  /// discovery.
   void finalizeSyrupPumpPairing(String matchedPumpId) {
     final bool wasDiscovering = _syrupAutoPairingDiscoveryActive == true;
     _syrupAutoPairingDiscoveryActive = false;
@@ -320,6 +360,8 @@ extension HiveRepositorySyrupWater on HiveRepository {
     }
   }
 
+  /// Enables or disables the primary central syrup pump unless locked out by
+  /// an active emergency interlock, then persists and syncs the state.
   void setSyrupPumpEnabled(bool enabled) {
     _syrupPump.isEnabled = enabled;
     if (enabled) {
@@ -345,6 +387,8 @@ extension HiveRepositorySyrupWater on HiveRepository {
     _notifyListeners();
   }
 
+  /// Activates or clears the emergency interlock on the primary syrup pump,
+  /// logs the transition, and triggers live emergency re-evaluation.
   void setSyrupPumpEmergency(bool isEmergency, {String? reason}) {
     _syrupPump.isPumpInterlocked = isEmergency;
     if (isEmergency) {
@@ -368,6 +412,8 @@ extension HiveRepositorySyrupWater on HiveRepository {
     _notifyListeners();
   }
 
+  /// Updates the waterer fill percentage (clamped 0–100%) and sends a warning
+  /// notification if the level drops to 5% or below.
   void updateWatererLevel(double levelPercent) {
     _waterer.waterLevel = levelPercent.clamp(0.0, 100.0);
     _syncPumpAndDevicesToSupabase();
@@ -388,6 +434,8 @@ extension HiveRepositorySyrupWater on HiveRepository {
     _notifyListeners();
   }
 
+  // Converts an ultrasonic distance reading (mm) into a 0–100% tank fill
+  // level given calibrated empty and full distance thresholds.
   double _computeTankPercentFromDistance({
     required double rawMm,
     required double emptyMm,
@@ -398,6 +446,9 @@ extension HiveRepositorySyrupWater on HiveRepository {
     return (((emptyMm - rawMm) / span) * 100.0).clamp(0.0, 100.0);
   }
 
+  /// Stores ultrasonic calibration distances ([emptyMm], [fullMm]) and optional
+  /// [capacityLiters] for the syrup tank, recalculating fill % if [measuredRawMm]
+  /// is supplied. Ignores invalid ranges where `emptyMm <= fullMm + 5.0`.
   void updateSyrupTankCalibration({
     required double emptyMm,
     required double fullMm,
@@ -435,6 +486,9 @@ extension HiveRepositorySyrupWater on HiveRepository {
     _notifyListeners();
   }
 
+  /// Stores ultrasonic calibration distances ([emptyMm], [fullMm]) and optional
+  /// [capacityLiters] for the waterer tank, recalculating fill % if
+  /// [measuredRawMm] is supplied.
   void updateWatererCalibration({
     required double emptyMm,
     required double fullMm,
@@ -472,6 +526,8 @@ extension HiveRepositorySyrupWater on HiveRepository {
     _notifyListeners();
   }
 
+  /// Updates the waterer temperature and raises a freeze-risk emergency alert
+  /// when the temperature drops to 1.0 °C or below.
   void updateWatererTemp(double temp) {
     _waterer.waterTemp = temp;
     if (_waterer.waterTemp <= 1.0) {
@@ -495,6 +551,8 @@ extension HiveRepositorySyrupWater on HiveRepository {
     _notifyListeners();
   }
 
+  /// Sets or clears the waterer emergency interlock (e.g., leak protection)
+  /// and sends a critical push alert when engaged.
   void setWatererEmergency(bool isEmergency, {String? reason}) {
     _waterer.isInterlocked = isEmergency;
     if (isEmergency) {
@@ -522,6 +580,8 @@ extension HiveRepositorySyrupWater on HiveRepository {
     _notifyListeners();
   }
 
+  /// Resets the waterer emergency interlock, restores normal status, and
+  /// resets any sub-freezing cached temperature reading to a safe baseline.
   void resetWatererEmergency() {
     _waterer.isInterlocked = false;
     _waterer.emergencyStopReason = null;

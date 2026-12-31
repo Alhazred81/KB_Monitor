@@ -1,3 +1,6 @@
+// Full-screen telemetry history view for a single hive, offering metric cards,
+// time-window filters, summary statistics, and a custom-painted line chart.
+
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -5,20 +8,38 @@ import 'package:flutter/material.dart';
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
 
+/// Selectable hive sensor metrics supported by [SensorHistoryChartSheet].
 enum SensorChartMetric {
+  /// Internal hive temperature in degrees Celsius.
   temp('Hőm.', '°C', Icons.thermostat, Colors.amber),
+
+  /// Internal hive relative humidity percentage.
   humidity('Pára', '%', Icons.water_drop, Colors.lightBlueAccent),
+
+  /// Hive scale weight in kilograms.
   weight('Súly', 'kg', Icons.scale, Colors.greenAccent),
+
+  /// Acoustic zero-crossing rate (buzz frequency) in Hertz.
   zcr('Hang', 'Hz', Icons.mic, Colors.purpleAccent),
+
+  /// Hive node battery voltage in Volts.
   battery('Akku', 'V', Icons.battery_charging_full, Colors.tealAccent);
 
+  /// Short localized display label for the metric.
   final String label;
+
+  /// Measurement unit string appended to formatted values.
   final String unit;
+
+  /// Icon representing the metric on selector cards.
   final IconData icon;
+
+  /// Accent color used for selection highlights and chart rendering.
   final Color color;
 
   const SensorChartMetric(this.label, this.unit, this.icon, this.color);
 
+  /// Extracts the numeric value corresponding to this metric from a history point.
   double? extractValue(SensorHistoryPoint p) {
     switch (this) {
       case SensorChartMetric.temp:
@@ -34,6 +55,7 @@ enum SensorChartMetric {
     }
   }
 
+  /// Formats a numeric value using metric-specific precision and [unit].
   String formatValue(double v) {
     switch (this) {
       case SensorChartMetric.temp:
@@ -47,6 +69,7 @@ enum SensorChartMetric {
     }
   }
 
+  /// Formats the current live sensor reading directly from [hive].
   String formatLiveValue(HiveData hive) {
     switch (this) {
       case SensorChartMetric.temp:
@@ -63,11 +86,18 @@ enum SensorChartMetric {
   }
 }
 
+/// Interactive chart page showing historical and live telemetry for a [HiveData].
 class SensorHistoryChartSheet extends StatefulWidget {
+  /// Target hive whose telemetry history is plotted.
   final HiveData hive;
+
+  /// Repository supplying stored sensor history points and change notifications.
   final HiveRepository repository;
+
+  /// Metric selected when the sheet first opens.
   final SensorChartMetric initialMetric;
 
+  /// Creates a [SensorHistoryChartSheet] for [hive] backed by [repository].
   const SensorHistoryChartSheet({
     super.key,
     required this.hive,
@@ -75,6 +105,7 @@ class SensorHistoryChartSheet extends StatefulWidget {
     this.initialMetric = SensorChartMetric.temp,
   });
 
+  /// Pushes [SensorHistoryChartSheet] onto the current [Navigator] stack.
   static Future<void> open(
     BuildContext context,
     HiveData hive,
@@ -97,9 +128,11 @@ class SensorHistoryChartSheet extends StatefulWidget {
       _SensorHistoryChartSheetState();
 }
 
+// Manages the active metric selection and time-window filter state.
 class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
   late SensorChartMetric _selectedMetric;
-  int _selectedRangeHours = 168; // 7 nap alapból (24 | 168 | 720 | 8760 | 0)
+  // Time window in hours (24 | 168 | 720 | 8760 | 0 for all); defaults to 7 days.
+  int _selectedRangeHours = 168;
 
   @override
   void initState() {
@@ -107,6 +140,8 @@ class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
     _selectedMetric = widget.initialMetric;
   }
 
+  // Filters stored sensor history by the selected time range, appends the live
+  // reading if significantly newer than the latest sample, and sorts ascending.
   List<({DateTime time, double value})> _buildSeries() {
     final allPoints = widget.repository.getSensorHistoryForHive(widget.hive.id);
     final DateTime now = DateTime.now();
@@ -114,6 +149,7 @@ class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
         ? now.subtract(Duration(hours: _selectedRangeHours))
         : null;
 
+    // Collect valid, finite points within the active time cutoff.
     final List<({DateTime time, double value})> series = [];
     for (final p in allPoints) {
       if (cutoff != null && p.timestamp.isBefore(cutoff)) continue;
@@ -123,6 +159,7 @@ class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
       }
     }
 
+    // Include the live hive reading if non-zero (except temp != 0) and at least 5 min newer.
     final double? liveVal = switch (_selectedMetric) {
       SensorChartMetric.temp =>
         widget.hive.temp != 0 ? widget.hive.temp : null,
@@ -139,18 +176,21 @@ class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
       series.add((time: now, value: liveVal));
     }
 
+    // Ensure chronological ordering from oldest to newest before plotting.
     series.sort((a, b) => a.time.compareTo(b.time));
     return series;
   }
 
   @override
   Widget build(BuildContext context) {
+    // Rebuild automatically whenever new sensor points arrive in the repository.
     return ListenableBuilder(
       listenable: widget.repository,
       builder: (context, _) {
         final series = _buildSeries();
         final metric = _selectedMetric;
 
+        // Compute min, max, and average statistics across the visible series.
         double? minV;
         double? maxV;
         double avgV = 0;
@@ -193,7 +233,7 @@ class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Szenzor kártyák több sorban (2 oszlopos elrendezés, semmi nem lóg le)
+              // Responsive 2-column sensor selector cards so nothing overflows horizontally.
               LayoutBuilder(
                 builder: (context, constraints) {
                   const double spacing = 8;
@@ -268,7 +308,7 @@ class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
               ),
               const SizedBox(height: 12),
 
-              // Időtartam választó (Napi / Heti / Havi / Éves / Összes)
+              // Time-range selector row (Daily / Weekly / Monthly / Yearly / All).
               Row(
                 children: [
                   _rangeChip(24, 'Napi'),
@@ -284,7 +324,7 @@ class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
               ),
               const SizedBox(height: 12),
 
-              // Összegző értékek
+              // Summary statistics strip (Min, Avg, Max, Latest).
               if (series.isNotEmpty) ...[
                 Row(
                   children: [
@@ -304,7 +344,7 @@ class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
                 const SizedBox(height: 12),
               ],
 
-              // Teljes fennmaradó helyet kitöltő vonalgrafikon
+              // Line chart container filling the remaining vertical space.
               Expanded(
                 child: Container(
                   padding: const EdgeInsets.fromLTRB(12, 16, 14, 14),
@@ -343,6 +383,7 @@ class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
     );
   }
 
+  // Builds a single selectable time-range chip updating `_selectedRangeHours`.
   Widget _rangeChip(int hours, String label) {
     final bool selected = _selectedRangeHours == hours;
     return Expanded(
@@ -374,6 +415,7 @@ class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
     );
   }
 
+  // Builds a compact summary metric tile (e.g., Min, Avg, Max, Current).
   Widget _statTile(String title, String value, Color valueColor) {
     return Expanded(
       child: Container(
@@ -408,6 +450,8 @@ class _SensorHistoryChartSheetState extends State<SensorHistoryChartSheet> {
   }
 }
 
+// CustomPainter rendering a padded, gradient-filled time-series line chart
+// with horizontal gridlines, Y-axis value labels, and boundary timestamps.
 class _SensorLineChartPainter extends CustomPainter {
   final List<({DateTime time, double value})> series;
   final Color color;
@@ -426,6 +470,7 @@ class _SensorLineChartPainter extends CustomPainter {
     const double topPad = 10;
     const double rightPad = 10;
 
+    // Inner plotting rectangle reserving space for Y-axis labels and X-axis timestamps.
     final Rect plot = Rect.fromLTWH(
       leftPad,
       topPad,
@@ -433,6 +478,7 @@ class _SensorLineChartPainter extends CustomPainter {
       math.max(1, size.height - topPad - bottomPad),
     );
 
+    // Determine Y bounds and pad flat or narrow ranges to prevent zero-division.
     double minV = series.first.value;
     double maxV = series.first.value;
     for (final s in series) {
@@ -448,6 +494,7 @@ class _SensorLineChartPainter extends CustomPainter {
       maxV += pad;
     }
 
+    // Draw 5 horizontal gridlines with right-aligned Y-axis value labels.
     final Paint gridPaint = Paint()
       ..color = Colors.white12
       ..strokeWidth = 1;
@@ -465,6 +512,7 @@ class _SensorLineChartPainter extends CustomPainter {
       tp.paint(canvas, Offset(leftPad - tp.width - 6, y - tp.height / 2));
     }
 
+    // Project (timestamp, value) samples into plot coordinates.
     final int startMs = series.first.time.millisecondsSinceEpoch;
     final int endMs = series.last.time.millisecondsSinceEpoch;
     final int spanMs = math.max(1, endMs - startMs);
@@ -479,6 +527,7 @@ class _SensorLineChartPainter extends CustomPainter {
       return Offset(x, y);
     }).toList();
 
+    // Render vertical gradient area fill beneath the series polyline.
     if (pts.length > 1) {
       final Path fillPath = Path()..moveTo(pts.first.dx, plot.bottom);
       for (final p in pts) {
@@ -511,6 +560,7 @@ class _SensorLineChartPainter extends CustomPainter {
       );
     }
 
+    // Draw sample markers, downsampling to at most ~40 dots while always keeping the last point.
     final Paint dotPaint = Paint()..color = color;
     final Paint dotBorder = Paint()
       ..color = const Color(0xFF0F172A)
@@ -527,6 +577,7 @@ class _SensorLineChartPainter extends CustomPainter {
       canvas.drawCircle(pts.last, 3.5, dotBorder);
     }
 
+    // Paint start and end timestamps along the bottom axis.
     String fmtTime(DateTime dt) =>
         '${dt.month.toString().padLeft(2, '0')}.${dt.day.toString().padLeft(2, '0')} '
         '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';

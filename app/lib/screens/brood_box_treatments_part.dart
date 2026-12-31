@@ -1,5 +1,10 @@
+/// Investigations, treatments, Varroa mite control, medication, and feeding
+/// screen parts for `brood_box_control_screen.dart`.
+/// Contains camera/AR inspection entry points, safety guards (quarantine,
+/// extra-box, feeder, and Varroa drop checks), and glove-friendly treatment grids.
 part of 'brood_box_control_screen.dart';
 
+/// Hub screen for hive inspection workflows (camera-based Varroa count and AR nest inspection).
 class InvestigationsScreen extends StatefulWidget {
   final HiveData hive;
   final HiveRepository repository;
@@ -10,6 +15,7 @@ class InvestigationsScreen extends StatefulWidget {
     required this.repository,
   });
 
+  /// Navigates to [InvestigationsScreen] using the latest live [HiveData] instance.
   static Future<void> open(
     BuildContext context,
     HiveData hive,
@@ -30,16 +36,20 @@ class InvestigationsScreen extends StatefulWidget {
   State<InvestigationsScreen> createState() => _InvestigationsScreenState();
 }
 
+/// Manages optional inline scanner camera lifecycle, torch state, and navigation tiles.
 class _InvestigationsScreenState extends State<InvestigationsScreen> {
   MobileScannerController? _scannerController;
   bool _isCameraActive = false;
+  bool _isTorchOn = false;
   final bool _pullOutBoard = true;
 
+  /// Enables or disables the inline barcode/scanner camera preview and manages controller lifecycle.
   void _setInvestigationsCamera(bool active) {
     if (_isCameraActive == active) return;
     if (active) {
       _scannerController?.dispose();
       _scannerController = MobileScannerController(
+        torchEnabled: false,
         formats: const [
           BarcodeFormat.qrCode,
           BarcodeFormat.dataMatrix,
@@ -50,7 +60,20 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
       _scannerController?.dispose();
       _scannerController = null;
     }
-    setState(() => _isCameraActive = active);
+    setState(() {
+      _isCameraActive = active;
+      _isTorchOn = false;
+    });
+  }
+
+  /// Safely toggles the camera flashlight and updates local torch UI state.
+  Future<void> _toggleInvestigationsTorch() async {
+    final controller = _scannerController;
+    if (controller == null) return;
+    await controller.safeToggleTorch();
+    if (mounted) {
+      setState(() => _isTorchOn = !_isTorchOn);
+    }
   }
 
   @override
@@ -60,6 +83,7 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
     super.dispose();
   }
 
+  /// Persists a Varroa mite analysis record and closes the active camera overlay.
   void _saveVarroaResult(int mites, int days) {
     widget.repository.addVarroaAnalysis(
       hive: widget.hive,
@@ -84,6 +108,7 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Intercept back navigation while the inline camera is open so back closes the camera first.
     return PopScope(
       canPop: !_isCameraActive,
       onPopInvokedWithResult: (didPop, result) {
@@ -101,6 +126,7 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
             style: TextStyle(fontWeight: FontWeight.bold),
           ),
         ),
+        // Render full-screen camera overlay when active; otherwise show inspection option tiles.
         body: (_isCameraActive && _scannerController != null)
             ? GestureDetector(
                 behavior: HitTestBehavior.translucent,
@@ -151,9 +177,52 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
                       child: Padding(
                         padding: const EdgeInsets.all(16.0),
                         child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            // BOXKESZTYŰBARÁT KAMERA VÁLTÓ GOMB
+                            // Glove-friendly flashlight toggle button.
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: _isTorchOn
+                                    ? Colors.amberAccent
+                                    : Colors.black87,
+                                foregroundColor: _isTorchOn
+                                    ? Colors.black
+                                    : Colors.white,
+                                side: BorderSide(
+                                  color: _isTorchOn
+                                      ? Colors.white
+                                      : Colors.amberAccent,
+                                  width: 2,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                minimumSize: const Size(106, 48),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                elevation: 5,
+                              ),
+                              onPressed: _toggleInvestigationsTorch,
+                              icon: Icon(
+                                _isTorchOn
+                                    ? Icons.flash_on
+                                    : Icons.flash_off,
+                                size: 22,
+                                color: _isTorchOn
+                                    ? Colors.black
+                                    : Colors.amberAccent,
+                              ),
+                              label: Text(
+                                _isTorchOn ? 'Vaku BE' : 'Vaku',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            // Glove-friendly camera switch button.
                             ElevatedButton.icon(
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: Colors.black87,
@@ -163,20 +232,24 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
                                   width: 2,
                                 ),
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
+                                  horizontal: 12,
                                   vertical: 10,
                                 ),
-                                minimumSize: const Size(130, 48),
+                                minimumSize: const Size(110, 48),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                                 elevation: 5,
                               ),
-                              onPressed: () =>
-                                  _scannerController?.safeSwitchCamera(),
+                              onPressed: () {
+                                _scannerController?.safeSwitchCamera();
+                                if (_isTorchOn) {
+                                  setState(() => _isTorchOn = false);
+                                }
+                              },
                               icon: const Icon(
                                 Icons.cameraswitch,
-                                size: 24,
+                                size: 22,
                                 color: Colors.amberAccent,
                               ),
                               label: const Text(
@@ -187,6 +260,7 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
                                 ),
                               ),
                             ),
+                            const Spacer(),
                             IconButton(
                               onPressed: () => _setInvestigationsCamera(false),
                               icon: const Icon(
@@ -261,6 +335,7 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
     );
   }
 
+  /// Builds a large glove-friendly inspection launch button.
   Widget _buildTile(
     BuildContext context, {
     required IconData icon,
@@ -297,8 +372,9 @@ class _InvestigationsScreenState extends State<InvestigationsScreen> {
   }
 }
 
-/// Szigorú oxálsavszublimálási védelem:
-/// Szöktető (`escapement`) fenn maradhat, de tetőetető (`feeder`) NEM lehet a kaptáron!
+/// Strict safety guard before oxalic acid sublimation:
+/// An escapement (`escapement`) may stay on the hive, but a top feeder (`feeder`) MUST NOT remain!
+/// Prompts the user to remove the feeder box and offers a one-tap removal action.
 Future<bool> guardOxalicSublimationFeeder(
   BuildContext context,
   HiveData hive,
@@ -355,6 +431,7 @@ Future<bool> guardOxalicSublimationFeeder(
             ),
           ),
           onPressed: () {
+            // Remove every feeder box on the hive before continuing with sublimation.
             while (liveHive.feederBox != null) {
               repository.removeBoxFromHive(liveHive, liveHive.feederBox!);
             }
@@ -372,6 +449,8 @@ Future<bool> guardOxalicSublimationFeeder(
   return removed == true && !repository.resolveLiveHive(hive).hasFeeder;
 }
 
+/// Top-level hub screen for hive treatments and colony interventions
+/// (mite control, medication, feeding, queen replacement, and strengthening).
 class TreatmentsScreen extends StatelessWidget {
   final HiveData hive;
   final HiveRepository repository;
@@ -384,6 +463,7 @@ class TreatmentsScreen extends StatelessWidget {
     this.confirmAction,
   });
 
+  /// Validates quarantine and box-stacking preconditions before opening [TreatmentsScreen].
   static Future<void> open(
     BuildContext context,
     HiveData hive,
@@ -391,6 +471,7 @@ class TreatmentsScreen extends StatelessWidget {
     Function(BuildContext, String, VoidCallback)? confirmAction,
   }) async {
     final HiveData liveHive = repository.resolveLiveHive(hive);
+    // Block all treatments on colonies under Hans-protocol quarantine.
     if (liveHive.isQuarantined) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -402,6 +483,7 @@ class TreatmentsScreen extends StatelessWidget {
       );
       return;
     }
+    // Block treatments when extra non-feeder/non-escapement boxes are present on the hive.
     if (liveHive.hasBlockingBoxesForTreatment) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -425,6 +507,8 @@ class TreatmentsScreen extends StatelessWidget {
     );
   }
 
+  /// Prompts for confirmation when a honey super is installed (honey contamination risk),
+  /// or delegates to the injected [confirmAction] callback if provided.
   void _executeConfirm(
     BuildContext context,
     String actionTitle,
@@ -499,6 +583,7 @@ class TreatmentsScreen extends StatelessWidget {
         padding: const EdgeInsets.all(20.0),
         child: Column(
           children: [
+            // 2-column grid of primary treatment categories.
             Expanded(
               child: GridView.count(
                 crossAxisCount: 2,
@@ -598,6 +683,7 @@ class TreatmentsScreen extends StatelessWidget {
     );
   }
 
+  /// Builds a large glove-friendly treatment category tile.
   Widget _buildTile(
     BuildContext context, {
     required IconData icon,
@@ -635,10 +721,12 @@ class TreatmentsScreen extends StatelessWidget {
   }
 }
 
-/// Kesztyűbarát kézi lehulló atkaszám megadás dialógus.
-/// - 'save_and_treat': elmenti az atkaszámot és automatikusan készre viszi az atkairtást
-/// - 'save_only': csak az atkaszámot menti el, atkairtás nélkül
-/// - null / 'cancel': mégse (nem ment semmit)
+/// Glove-friendly dialog for manually entering fallen Varroa mite counts.
+/// Returns `true` only when the user chooses `'save_and_treat'` to continue
+/// directly into the mite treatment flow:
+/// - `'save_and_treat'`: saves the mite count and proceeds to finalize treatment
+/// - `'save_only'`: saves the mite count measurement without starting treatment
+/// - `null` / `'cancel'`: cancels without saving
 Future<bool> _showManualVarroaDropDialog(
   BuildContext context,
   HiveData hive,
@@ -655,6 +743,7 @@ Future<bool> _showManualVarroaDropDialog(
         final double daily = daysInserted > 0
             ? miteCount / daysInserted
             : miteCount.toDouble();
+        // Synchronizes numeric stepper updates with the text field and keeps cursor at end.
         void updateCount(int next) {
           final clamped = next.clamp(0, 9999);
           setDialogState(() {
@@ -910,10 +999,12 @@ Future<bool> _showManualVarroaDropDialog(
     ),
   );
 
+  // Delay controller disposal until the dialog dismiss animation finishes.
   Future<void>.delayed(const Duration(milliseconds: 300), countCtrl.dispose);
 
   if (action != 'save_and_treat' && action != 'save_only') return false;
 
+  // Record the manual Varroa count in the hive repository without altering board pull-out state.
   repository.addVarroaAnalysis(
     hive: hive,
     record: VarroaAnalysisRecord(
@@ -930,8 +1021,8 @@ Future<bool> _showManualVarroaDropDialog(
   return action == 'save_and_treat';
 }
 
-/// Atkairtás előtti figyelmeztetés: ajánlott a lehulló atka ellenőrzése,
-/// hogy a kezelés előtti és utáni hatékonyság összehasonlítható legyen.
+/// Pre-treatment prompt recommending a Varroa drop measurement (or sticky board reset)
+/// before starting mite control so baseline infestation and treatment efficacy can be compared.
 Future<bool> _guardVarroaDropBeforeMiteTreatment(
   BuildContext context,
   HiveData hive,
@@ -1083,6 +1174,7 @@ Future<bool> _guardVarroaDropBeforeMiteTreatment(
     ),
   );
 
+  // Handle user choice: manual entry, camera counter navigation, or direct proceed.
   if (choice == 'manual_entry' && context.mounted) {
     final saved = await _showManualVarroaDropDialog(context, hive, repository);
     return saved;
@@ -1097,7 +1189,7 @@ Future<bool> _guardVarroaDropBeforeMiteTreatment(
   return choice == 'proceed';
 }
 
-/// Atkairtás után automatikus időzítő / feladat: „Atkairtás ellenőrzése”.
+/// Schedules an automatic post-treatment Varroa drop check task after mite treatment.
 void _scheduleMiteTreatmentCheckTimer(
   HiveRepository repository,
   HiveData hive,
@@ -1118,6 +1210,8 @@ void _scheduleMiteTreatmentCheckTimer(
   );
 }
 
+/// Screen presenting Varroa mite treatment options (slow-release strips, formic acid,
+/// oxalic acid sub-menu, and lactic acid/essential oils) with pre-treatment guards.
 class _MiteTreatmentScreen extends StatelessWidget {
   final HiveData hive;
   final HiveRepository repository;
@@ -1275,6 +1369,7 @@ class _MiteTreatmentScreen extends StatelessWidget {
     );
   }
 
+  /// Builds a glove-friendly mite treatment option tile.
   Widget _buildTile(
     BuildContext context, {
     required IconData icon,
@@ -1312,6 +1407,7 @@ class _MiteTreatmentScreen extends StatelessWidget {
   }
 }
 
+/// Screen for logging non-Varroa colony medications, supplements, and hive hygiene actions.
 class _MedicationScreen extends StatelessWidget {
   final HiveData hive;
   final HiveRepository repository;
@@ -1449,6 +1545,7 @@ class _MedicationScreen extends StatelessWidget {
     );
   }
 
+  /// Builds a glove-friendly medication or hygiene action tile.
   Widget _buildTile(
     BuildContext context, {
     required IconData icon,
@@ -1486,6 +1583,8 @@ class _MedicationScreen extends StatelessWidget {
   }
 }
 
+/// Screen for oxalic acid Varroa treatments (single/series sublimation, strips, trickle).
+/// Reactively watches [repository] to display a warning banner if a top feeder is mounted.
 class _OxalicScreen extends StatelessWidget {
   final HiveData hive;
   final HiveRepository repository;
@@ -1519,6 +1618,7 @@ class _OxalicScreen extends StatelessWidget {
             padding: const EdgeInsets.all(20.0),
             child: Column(
               children: [
+                // Alert banner warning that top feeders must be removed prior to sublimation.
                 if (feederOnHive)
                   Container(
                     width: double.infinity,
@@ -1709,6 +1809,7 @@ class _OxalicScreen extends StatelessWidget {
     );
   }
 
+  /// Builds a glove-friendly oxalic acid treatment method tile.
   Widget _buildTile(
     BuildContext context, {
     required IconData icon,
@@ -1746,6 +1847,7 @@ class _OxalicScreen extends StatelessWidget {
   }
 }
 
+/// Screen for logging hive feeding actions (syrup dosing, sugar fondant, protein/medicated patties).
 class _FeedingScreen extends StatelessWidget {
   final HiveData hive;
   final HiveRepository repository;
@@ -1865,6 +1967,7 @@ class _FeedingScreen extends StatelessWidget {
     );
   }
 
+  /// Builds a glove-friendly feeding option tile.
   Widget _buildTile(
     BuildContext context, {
     required IconData icon,
@@ -1903,5 +2006,5 @@ class _FeedingScreen extends StatelessWidget {
 }
 
 // ============================================================================
-// NÉPESSÉG FELERŐSÍTÉSE KÉPERNYŐ (Fias kerettel és/vagy dajkaméhekkel)
+// COLONY STRENGTHENING SCREEN (With brood frames and/or nurse bees)
 // ============================================================================

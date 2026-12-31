@@ -1,3 +1,9 @@
+// Weather history analytics screen for the apiary weather station.
+//
+// Displays hourly (today, yesterday) and daily-aggregated (this week,
+// last week, past 30 days) telemetry from Supabase `weather_logs` or
+// fallback data, complete with KPI summary tiles, an interactive trend chart,
+// bee-flight-hour indicators, and drill-down hourly modal sheets.
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -5,6 +11,7 @@ import 'package:flutter/material.dart';
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
 
+/// Aggregated daily weather statistics computed from hourly [WeatherLogPoint] samples.
 class _DailyWeatherAggregate {
   final DateTime day;
   final List<WeatherLogPoint> hours;
@@ -34,6 +41,7 @@ class _DailyWeatherAggregate {
     required this.beeFlightHours,
   });
 
+  /// Aggregates a non-empty list of hourly points [pts] belonging to [day].
   static _DailyWeatherAggregate fromHours(
     DateTime day,
     List<WeatherLogPoint> pts,
@@ -81,6 +89,7 @@ class _DailyWeatherAggregate {
   }
 }
 
+/// Screen presenting historical weather trends, KPI cards, and hourly/daily breakdowns.
 class WeatherHistoryScreen extends StatefulWidget {
   final HiveRepository repository;
   final String initialRange;
@@ -95,10 +104,11 @@ class WeatherHistoryScreen extends StatefulWidget {
   State<WeatherHistoryScreen> createState() => _WeatherHistoryScreenState();
 }
 
+/// Manages selected time-range/metric filters and cloud refresh state.
 class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
-  // 'today' | 'yesterday' | 'this_week' | 'last_week' | 'month'
+  // Supported ranges: 'today' | 'yesterday' | 'this_week' | 'last_week' | 'month'
   late String _selectedRange;
-  // 'temp' | 'humidity' | 'rain' | 'wind' | 'pressure'
+  // Supported chart metrics: 'temp' | 'humidity' | 'rain' | 'wind' | 'pressure'
   String _selectedMetric = 'temp';
   bool _isRefreshing = false;
 
@@ -169,6 +179,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     'Vasárnap',
   ];
 
+  /// Subscribes to repository updates and initiates a cloud weather history refresh.
   @override
   void initState() {
     super.initState();
@@ -177,16 +188,19 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     _refreshFromCloud();
   }
 
+  /// Unsubscribes from [HiveRepository] notifications.
   @override
   void dispose() {
     widget.repository.removeListener(_onRepoChanged);
     super.dispose();
   }
 
+  /// Rebuilds the screen when repository weather logs update.
   void _onRepoChanged() {
     if (mounted) setState(() {});
   }
 
+  /// Fetches the last 32 days of weather telemetry from Supabase when online.
   Future<void> _refreshFromCloud() async {
     if (!widget.repository.isOnline) return;
     setState(() => _isRefreshing = true);
@@ -194,20 +208,25 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     if (mounted) setState(() => _isRefreshing = false);
   }
 
+  /// Returns true when [a] and [b] fall on the same calendar day.
   bool _isSameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
 
+  /// Returns midnight of the Monday starting [d]'s ISO week.
   DateTime _startOfWeekMonday(DateTime d) {
     final clean = DateTime(d.year, d.month, d.day);
     return clean.subtract(Duration(days: clean.weekday - 1));
   }
 
+  /// Formats a date as `MM.DD.`.
   String _formatDateShort(DateTime d) =>
       '${d.month.toString().padLeft(2, '0')}.${d.day.toString().padLeft(2, '0')}.';
 
+  /// Formats a date with year, month, day, and localized weekday name.
   String _formatDateFull(DateTime d) =>
       '${d.year}. ${d.month.toString().padLeft(2, '0')}. ${d.day.toString().padLeft(2, '0')}. (${_hunWeekdays[d.weekday - 1]})';
 
+  /// Selects a weather condition icon based on precipitation, light level, hour, and humidity.
   IconData _weatherConditionIcon({
     required double rainMm,
     required double lightLux,
@@ -223,6 +242,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     return Icons.wb_sunny_rounded;
   }
 
+  /// Selects a weather condition icon color matching precipitation and day/night state.
   Color _weatherConditionColor({
     required double rainMm,
     required double lightLux,
@@ -236,6 +256,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     return Colors.amberAccent;
   }
 
+  /// Opens a modal bottom sheet showing all hourly measurements for [dayAgg].
   void _showDayHourlySheet(_DailyWeatherAggregate dayAgg) {
     showModalBottomSheet(
       context: context,
@@ -310,6 +331,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     );
   }
 
+  /// Filters weather samples by [_selectedRange], computes aggregates, and renders the screen.
   @override
   Widget build(BuildContext context) {
     final allPoints = widget.repository.getEffectiveWeatherHistory(days: 32);
@@ -363,7 +385,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
 
     rangePoints.sort((a, b) => a.timestamp.compareTo(b.timestamp));
 
-    // Napi aggregációk kiszámítása a heti / havi nézethez
+    // Compute daily aggregates for weekly and 30-day views.
     final Map<DateTime, List<WeatherLogPoint>> byDayMap = {};
     for (final p in rangePoints) {
       final d = DateTime(p.timestamp.year, p.timestamp.month, p.timestamp.day);
@@ -372,7 +394,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     final List<_DailyWeatherAggregate> dailyAggregates = byDayMap.entries
         .map((e) => _DailyWeatherAggregate.fromHours(e.key, e.value))
         .toList()
-      ..sort((a, b) => b.day.compareTo(a.day)); // Legfrissebb nap felül a listában
+      ..sort((a, b) => b.day.compareTo(a.day)); // Show most recent day at the top.
 
     double periodMinTemp = 0;
     double periodMaxTemp = 0;
@@ -396,7 +418,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
       }
     }
 
-    // Grafikon adatpontok összeállítása (óránkénti vagy napi bontásban, kronológiai sorrendben)
+    // Build chart series values and X-axis labels in chronological order.
     final List<double> chartValues = [];
     final List<String> chartLabels = [];
     if (isHourlyMode) {
@@ -460,7 +482,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            // ─── IDŐTARTAM VÁLASZTÓ SÁV (MA, TEGNAP, EZEN A HÉTEN, MÚLT HÉTEN, 30 NAP) ───
+            // --- TIME RANGE SELECTOR BAR (TODAY, YESTERDAY, THIS WEEK, LAST WEEK, 30 DAYS) ---
             Container(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
               decoration: const BoxDecoration(
@@ -569,12 +591,12 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
               ),
             ),
 
-            // ─── GÖRGETHETŐ TARTALOM: KPI KÁRTYÁK + GRAFIKON + ÓRÁNKÉNTI/NAPI LISTA ───
+            // --- SCROLLABLE BODY: KPI TILES + CHART + HOURLY/DAILY LIST ---
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
                 children: [
-                  // 1. ÖSSZEFOGLALÓ MÉRŐSZÁMOK (4 KÁRTYA)
+                  // 1. PERIOD SUMMARY KPI CARDS (4 TILES)
                   Row(
                     children: [
                       _buildKpiTile(
@@ -610,7 +632,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
                   ),
                   const SizedBox(height: 14),
 
-                  // 2. INTERAKTÍV TREND GRAFIKON KÁRTYA
+                  // 2. INTERACTIVE METRIC TREND CHART CARD
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
@@ -706,7 +728,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
                   ),
                   const SizedBox(height: 16),
 
-                  // 3. RÉSZLETES ÓRÁNKÉNTI VAGY NAPI BONTÁSÚ LISTA
+                  // 3. DETAILED HOURLY OR DAILY BREAKDOWN LIST
                   Row(
                     children: [
                       Icon(
@@ -753,6 +775,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     );
   }
 
+  /// Extracts the selected metric value from a single hourly [WeatherLogPoint].
   double _extractMetricFromPoint(WeatherLogPoint p, String metric) {
     switch (metric) {
       case 'rain':
@@ -768,6 +791,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     }
   }
 
+  /// Extracts the selected metric value from a [_DailyWeatherAggregate] summary.
   double _extractMetricFromDay(_DailyWeatherAggregate d, String metric) {
     switch (metric) {
       case 'rain':
@@ -783,6 +807,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     }
   }
 
+  /// Builds a compact KPI summary tile used in the top metrics row.
   Widget _buildKpiTile({
     required String title,
     required String value,
@@ -829,6 +854,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     );
   }
 
+  /// Builds an hourly telemetry card with condition icon, metrics, and bee-flight badge.
   Widget _buildHourlyRowCard(WeatherLogPoint p) {
     final condIcon = _weatherConditionIcon(
       rainMm: p.rainMm,
@@ -957,6 +983,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
     );
   }
 
+  /// Builds a tappable daily summary row with temperature range bar and rainfall badge.
   Widget _buildDailyRowCard(
     _DailyWeatherAggregate d, {
     required double periodMinTemp,
@@ -1121,6 +1148,7 @@ class _WeatherHistoryScreenState extends State<WeatherHistoryScreen> {
   }
 }
 
+/// Custom painter that renders either a line/area trend chart or a rainfall bar chart.
 class _WeatherChartPainter extends CustomPainter {
   final List<double> values;
   final List<String> labels;
@@ -1134,6 +1162,7 @@ class _WeatherChartPainter extends CustomPainter {
     required this.isBarChart,
   });
 
+  /// Draws gridlines, Y-axis value labels, the bar/line series, and sparse X-axis labels.
   @override
   void paint(Canvas canvas, Size size) {
     if (values.isEmpty) return;
@@ -1165,7 +1194,7 @@ class _WeatherChartPainter extends CustomPainter {
       ..color = Colors.white.withAlpha(22)
       ..strokeWidth = 1;
 
-    // 3 vízszintes segédvonal + Y tengely feliratok
+    // Draw 3 horizontal guide lines and corresponding Y-axis labels.
     for (int i = 0; i <= 2; i++) {
       final double frac = i / 2.0;
       final double y = topPad + chartH * (1.0 - frac);
@@ -1259,7 +1288,7 @@ class _WeatherChartPainter extends CustomPainter {
       }
     }
 
-    // X tengely időfeliratok (max 6 felirat, hogy ne érjenek össze)
+    // Draw X-axis time/date labels (capped at ~5 labels to avoid overlap).
     final int step = math.max(1, (n / 5).ceil());
     for (int i = 0; i < n; i += step) {
       if (i >= labels.length) break;

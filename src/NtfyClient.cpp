@@ -1,13 +1,25 @@
+/**
+ * @file NtfyClient.cpp
+ * @brief Push notification and command-polling client over SIM7000G HTTP/HTTPS AT commands.
+ *
+ * Manages persisted Ntfy configuration in NVS Preferences, publishes alerts via HTTPS POST
+ * (enforcing URL/topic sanitization and TLS certificate verification), and polls remote
+ * JSON or raw command streams via HTTP GET.
+ */
+
 #include "NtfyClient.h"
 #include "modem_tls.h"
 #include <Preferences.h>
 
-// Alapértelmezett beállítások
+// Default Ntfy settings when NVS configuration is absent.
 String gNtfyTopic = "KB_Teszt_20260813_666"; 
 String gNtfyServer = "https://ntfy.sh"; 
 String gNtfyNickname = ""; 
 bool gNtfyStartupMsg = true;
 
+/**
+ * @brief Loads Ntfy server, topic, nickname, and startup-alert preferences from NVS.
+ */
 void loadNtfyConfig() {
   Preferences prefs;
   prefs.begin("ntfy_cfg", true);
@@ -18,6 +30,9 @@ void loadNtfyConfig() {
   prefs.end();
 }
 
+/**
+ * @brief Updates global Ntfy settings and persists them to the NVS "ntfy_cfg" namespace.
+ */
 void saveNtfyConfig(const String& server, const String& topic, const String& nickname, bool startupMsg) {
   gNtfyServer = server;
   gNtfyTopic = topic;
@@ -33,16 +48,25 @@ void saveNtfyConfig(const String& server, const String& topic, const String& nic
   prefs.end();
 }
 
+/**
+ * @brief Constructs an NtfyClient bound to the given modem serial stream.
+ */
 NtfyClient::NtfyClient(Stream& modemStream, const char* defaultTopic, const char* serverAddress)
     : _modem(modemStream), _lastHttpCode(0), _dbgStream(nullptr) {
 }
 
+/**
+ * @brief Overrides the global active Ntfy topic when non-null.
+ */
 void NtfyClient::setTopic(const char* topic) {
     if (topic) {
         gNtfyTopic = topic;
     }
 }
 
+/**
+ * @brief Writes a diagnostic trace line to the optional debug stream and hardware Serial.
+ */
 void NtfyClient::logDebug(const String& str) {
     if (_dbgStream) {
         _dbgStream->println("[NTFY] " + str);
@@ -50,10 +74,21 @@ void NtfyClient::logDebug(const String& str) {
     Serial.println("[NTFY-RAW] " + str);
 }
 
+/**
+ * @brief Discards any unread bytes pending in the modem RX buffer.
+ */
 void NtfyClient::flushInput() {
     while (_modem.available()) _modem.read();
 }
 
+/**
+ * @brief Sends an AT command and waits for `expectedResponse`, "ERROR", or timeout.
+ *
+ * @param cmd AT command string (without trailing newline).
+ * @param expectedResponse Substring indicating command success.
+ * @param timeoutMs Maximum wait time in milliseconds.
+ * @return true if `expectedResponse` was observed before timeout or ERROR.
+ */
 bool NtfyClient::sendCommand(const String& cmd, const char* expectedResponse, uint32_t timeoutMs) {
     flushInput();
     logDebug("CMD: " + cmd);
@@ -81,6 +116,13 @@ bool NtfyClient::sendCommand(const String& cmd, const char* expectedResponse, ui
     return false;
 }
 
+/**
+ * @brief Sends an AT command that enters bulk data mode and waits for "DOWNLOAD" or '>'.
+ *
+ * @param cmd AT command string (e.g., AT+HTTPDATA=...).
+ * @param timeoutMs Maximum wait time in milliseconds.
+ * @return true when the modem signals readiness to receive payload bytes.
+ */
 bool NtfyClient::waitForPrompt(const String& cmd, uint32_t timeoutMs) {
     flushInput();
     logDebug("CMD (waiting for prompt): " + cmd);
@@ -108,10 +150,16 @@ bool NtfyClient::waitForPrompt(const String& cmd, uint32_t timeoutMs) {
     return false;
 }
 
+/**
+ * @brief Publishes a notification to the currently configured default Ntfy topic.
+ */
 bool NtfyClient::send(const char* message, const char* title, NtfyPriority priority) {
     return sendToTopic(gNtfyTopic.c_str(), message, false, title, priority);
 }
 
+/**
+ * @brief Publishes a notification to a specific topic, optionally updating the default topic.
+ */
 bool NtfyClient::sendToTopic(const char* topic, const char* message, bool retainTopic, const char* title, NtfyPriority priority) {
     NtfyMessage msg;
     msg.topic = topic;
@@ -122,6 +170,18 @@ bool NtfyClient::sendToTopic(const char* topic, const char* message, bool retain
     return publish(msg);
 }
 
+/**
+ * @brief Executes an HTTPS POST to Ntfy using the SIM7000G AT+HTTP* stack.
+ *
+ * Enforces HTTPS, strips CR/LF/quote characters to prevent AT command injection,
+ * restricts topic characters, percent-encodes the optional title query parameter,
+ * configures TLS verification, uploads the payload via AT+HTTPDATA, and parses
+ * the +HTTPACTION response status code.
+ *
+ * @param msg Message descriptor (topic, body, optional title, priority).
+ * @param timeoutMs Operation timeout parameter (unused; action waits up to 35 s).
+ * @return true if the server returned an HTTP 2xx status code.
+ */
 bool NtfyClient::publish(const NtfyMessage& msg, uint32_t timeoutMs) {
     String activeTopic = (msg.topic && strlen(msg.topic) > 0) ? String(msg.topic) : gNtfyTopic;
 
@@ -142,46 +202,69 @@ bool NtfyClient::publish(const NtfyMessage& msg, uint32_t timeoutMs) {
     _lastHttpCode = 0;
 
     String serverToUse = gNtfyServer.length() > 0 ? gNtfyServer : "https://ntfy.sh";
-    if (!serverToUse.startsWith("http://") && !serverToUse.startsWith("https://")) {
+    // SEC-FW-04 & SEC-FW-05: Enforce HTTPS and strip CR/LF/quotes to prevent AT-command injection.
+    serverToUse.replace("\r", "");
+    serverToUse.replace("\n", "");
+    serverToUse.replace("\"", "");
+    if (serverToUse.startsWith("http://")) {
+        serverToUse = "https://" + serverToUse.substring(7);
+    } else if (!serverToUse.startsWith("https://")) {
         serverToUse = "https://" + serverToUse;
     }
 
-    bool useSsl = serverToUse.startsWith("https://");
+    // Allow only alphanumeric, underscore, and hyphen characters in the topic path segment.
+    String safeTopic;
+    safeTopic.reserve(activeTopic.length());
+    for (size_t i = 0; i < activeTopic.length(); i++) {
+        char c = activeTopic[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            safeTopic += c;
+        }
+    }
+    if (safeTopic.length() == 0) return false;
 
     String url = serverToUse;
     if (!url.endsWith("/")) url += "/";
-    url += activeTopic;
+    url += safeTopic;
 
+    // Append URL-encoded optional title and priority query parameters.
     bool firstParam = true;
     if (msg.title && strlen(msg.title) > 0) {
-        String encodedTitle = msg.title;
-        encodedTitle.replace(" ", "+");
+        String encodedTitle;
+        for (const char* p = msg.title; *p != '\0'; ++p) {
+            unsigned char c = static_cast<unsigned char>(*p);
+            if (c == ' ') encodedTitle += '+';
+            else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+                encodedTitle += static_cast<char>(c);
+            } else if (c >= 0x20 && c != '"' && c != '\\' && c != '&' && c != '#') {
+                char hexBuf[4];
+                snprintf(hexBuf, sizeof(hexBuf), "%%%02X", c);
+                encodedTitle += hexBuf;
+            }
+        }
         url += (firstParam ? "?" : "&") + String("title=") + encodedTitle;
         firstParam = false;
     }
-    
+
     if (msg.priority != NtfyPriority::Default) {
         url += (firstParam ? "?" : "&") + String("priority=") + String(static_cast<int>(msg.priority));
         firstParam = false;
     }
 
-    logDebug("HTTP Publishing to URL: " + url);
-    logDebug("SSL használat: " + String(useSsl ? "IGEN" : "NEM"));
-
+    // Reset any lingering HTTP session before initializing a fresh one.
     sendCommand("AT+HTTPTERM", "OK", 1000);
 
     if (!sendCommand("AT+HTTPINIT", "OK", 3000)) return false;
 
     sendCommand("AT+HTTPPARA=\"CID\",1", "OK", 2000);
 
-    if (useSsl) {
-        modemTlsEnsureCaCert();
-        sendCommand("AT+CSSLCFG=\"sslversion\",0,4", "OK", 1500);
-        sendCommand("AT+CSSLCFG=\"authmode\",0,1", "OK", 1500);
-        sendCommand("AT+HTTPPARA=\"SSL\",1", "OK", 2000);
-    } else {
-        sendCommand("AT+HTTPPARA=\"SSL\",0", "OK", 2000);
+    if (!modemTlsConfigureHttps(0)) {
+        sendCommand("AT+HTTPTERM", "OK", 1000);
+        return false;
     }
+    sendCommand("AT+HTTPPARA=\"SSL\",1", "OK", 2000);
     
     if (!sendCommand("AT+HTTPPARA=\"URL\",\"" + url + "\"", "OK", 2000)) {
         sendCommand("AT+HTTPTERM", "OK", 1000);
@@ -190,6 +273,7 @@ bool NtfyClient::publish(const NtfyMessage& msg, uint32_t timeoutMs) {
 
     sendCommand("AT+HTTPPARA=\"CONTENT\",\"text/plain\"", "OK", 2000);
 
+    // Stage the text body into the modem's HTTP buffer via AT+HTTPDATA.
     String textPayload = String(msg.message);
     size_t payloadLen = textPayload.length();
     
@@ -243,7 +327,7 @@ bool NtfyClient::publish(const NtfyMessage& msg, uint32_t timeoutMs) {
     uint32_t actionTimeout = 35000;
 
     while (millis() - start < actionTimeout) {
-        delay(20); // Fontos: watchdog-barát szünet, megakadályozza a CPU fagyás miatti újraindítást
+        delay(20); // Watchdog-friendly delay to prevent WDT resets while waiting for cellular I/O.
         if (_modem.available()) {
             String line = _modem.readStringUntil('\n');
             line.trim();
@@ -272,6 +356,12 @@ bool NtfyClient::publish(const NtfyMessage& msg, uint32_t timeoutMs) {
     return false;
 }
 
+/**
+ * @brief Reads the HTTP response body from the modem following a completed AT+HTTPACTION.
+ *
+ * @param timeoutMs Maximum time to wait for the +HTTPREAD payload and final OK.
+ * @return Response body lines joined by newline characters.
+ */
 String NtfyClient::readHttpResponseBody(uint32_t timeoutMs) {
     flushInput();
     logDebug("Executing AT+HTTPREAD");
@@ -304,6 +394,14 @@ String NtfyClient::readHttpResponseBody(uint32_t timeoutMs) {
     return body;
 }
 
+/**
+ * @brief Polls an Ntfy topic using the `/json?poll=1` endpoint.
+ *
+ * @param since Optional Ntfy `since` filter (message ID, timestamp, or duration like "10m").
+ * @param topic Topic override, or nullptr/empty to use `gNtfyTopic`.
+ * @param timeoutMs Maximum time to wait for AT+HTTPACTION=0 completion.
+ * @return Poll result containing success flag, HTTP status code, and raw NDJSON payload.
+ */
 NtfyPollResult NtfyClient::pollMessages(const char* since, const char* topic, uint32_t timeoutMs) {
     String activeTopic = (topic && strlen(topic) > 0) ? String(topic) : gNtfyTopic;
     NtfyPollResult result;
@@ -376,6 +474,14 @@ NtfyPollResult NtfyClient::pollMessages(const char* since, const char* topic, ui
     return result;
 }
 
+/**
+ * @brief Polls an Ntfy topic using the `/raw?poll=1` endpoint for plain-text messages.
+ *
+ * @param since Optional Ntfy `since` filter.
+ * @param topic Topic override, or nullptr/empty to use `gNtfyTopic`.
+ * @param timeoutMs Maximum time to wait for AT+HTTPACTION=0 completion.
+ * @return Poll result containing success flag, HTTP status code, and raw text body.
+ */
 NtfyPollResult NtfyClient::pollRaw(const char* since, const char* topic, uint32_t timeoutMs) {
     String activeTopic = (topic && strlen(topic) > 0) ? String(topic) : gNtfyTopic;
     NtfyPollResult result;

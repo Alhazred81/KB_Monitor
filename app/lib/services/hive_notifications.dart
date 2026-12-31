@@ -1,24 +1,45 @@
+// In-app emergency alert evaluation, notification dispatch (via NTFY),
+// urgent check acknowledgement, and daily task popup tracking for HiveRepository.
+
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 
 import '../hive_model.dart';
 import 'hive_repository.dart';
 import 'ntfy_service.dart';
 
-/// Alkalmazáson belüli riasztási esemény (borulás, vihar/fagy, szivattyú vészretesz, zárlat stb.).
+/// Represents an in-app alert event (e.g., hive tilt, storm/freeze, pump
+/// emergency interlock, or HANS quarantine).
 class AppAlertEvent {
+  /// Unique identifier used to deduplicate and acknowledge alerts.
   final String id;
+
+  /// Logical alert category (e.g., `'hive_tilt'`, `'pump_emergency'`, `'hans_acoustic'`).
   final String category;
+
+  /// Short alert headline displayed in the UI.
   final String title;
+
+  /// Detailed alert description and recommended response instructions.
   final String message;
+
+  /// Optional MAC/ID of the affected hive.
   final String? hiveId;
+
+  /// Optional display name of the affected hive.
   final String? hiveName;
+
+  /// Local timestamp when the alert event was created.
   final DateTime createdAt;
+
+  /// Optional override for severity level presentation.
   final String? forcedLevel;
+
+  /// Whether this alert was triggered as a manual test (bypasses acknowledgement suppression).
   final bool isTest;
 
+  /// Creates an [AppAlertEvent] instance.
   const AppAlertEvent({
     required this.id,
     required this.category,
@@ -32,10 +53,13 @@ class AppAlertEvent {
   });
 }
 
+/// Notification, emergency alerting, and alert acknowledgement helpers on [HiveRepository].
 extension HiveNotificationsExtension on HiveRepository {
-  /// NTFY értesítés küldése a Supabase-ből behúzott csatornákon.
-  /// Alacsony prioritás (<= 3): napi összefoglalók / teendők / statisztika.
-  /// Magas / kritikus prioritás (>= 4): azonnali riasztások.
+  /// Sends an NTFY push notification over channels configured in Supabase.
+  ///
+  /// Low priorities (`<= 3`) are used for daily summaries, tasks, and statistics.
+  /// High/critical priorities (`>= 4`) are used for immediate emergency alerts.
+  /// When [targetChannel] is omitted, publishes to all enabled configured channels.
   Future<void> sendNtfyNotification(
     String message, {
     String title = 'Szirup Rendszer',
@@ -66,36 +90,30 @@ extension HiveNotificationsExtension on HiveRepository {
             targetChannel: ch,
           );
         }
-        return;
       }
-
-      final url = Uri.parse('https://ntfy.sh/KB_Teszt_20260813_666');
-      final headers = <String, String>{
-        'Title': title,
-        'Priority': priority.toString(),
-      };
-      if (tagStr != null && tagStr.isNotEmpty) {
-        headers['Tags'] = tagStr;
-      }
-      await http
-          .post(url, headers: headers, body: message)
-          .timeout(const Duration(seconds: 8));
+      // SEC-APP-01: No hardcoded public ntfy.sh fallback topic (fail-closed if no private channel is configured).
     } catch (e) {
       debugPrint('Ntfy küldési hiba: $e');
     }
   }
 
+  /// Returns the `YYYY-MM-DD` key for the given date (or today) used to track
+  /// whether the tomorrow-tasks popup has already been displayed.
   String todayPopupKey([DateTime? now]) {
     final d = now ?? DateTime.now();
     return '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
   }
 
+  /// Returns `true` if the tomorrow-tasks summary popup has not yet been shown
+  /// today and there are grouped tasks scheduled for tomorrow.
   bool shouldAutoShowTomorrowPopup([DateTime? now]) {
     final String todayKey = todayPopupKey(now);
     if (lastTomorrowPopupDay == todayKey) return false;
     return getTomorrowGroupedTasks(now: now).isNotEmpty;
   }
 
+  /// Records that the tomorrow-tasks popup has been shown today and persists
+  /// the day key to [SharedPreferences].
   Future<void> markTomorrowPopupShownToday([DateTime? now]) async {
     final String todayKey = todayPopupKey(now);
     lastTomorrowPopupDay = todayKey;
@@ -105,6 +123,10 @@ extension HiveNotificationsExtension on HiveRepository {
     } catch (_) {}
   }
 
+  /// Queues or updates an in-app emergency alert and notifies listeners.
+  ///
+  /// Non-test alerts whose [id] is already in [ackKeys] are suppressed.
+  /// Active alerts are inserted at index 0 so the newest alert surfaces first.
   void triggerEmergencyAlert({
     required String id,
     required String category,
@@ -134,23 +156,34 @@ extension HiveNotificationsExtension on HiveRepository {
     notifyHiveChanged();
   }
 
+  /// Marks [alertId] as acknowledged, removes it from [pendingAppAlerts], and
+  /// notifies listeners.
   void acknowledgeAlert(String alertId) {
     ackKeys.add(alertId);
     pendingAppAlerts.removeWhere((a) => a.id == alertId);
     notifyHiveChanged();
   }
 
+  /// Builds a snapshot signature of a hive's critical telemetry so dismissed
+  /// urgent checks reappear automatically if sensor values or status change.
   static String urgentCheckSignature(HiveData h) =>
       '${h.status}|${h.temp.toStringAsFixed(1)}|${h.weight.toStringAsFixed(1)}|${h.zcr.toStringAsFixed(0)}';
 
+  /// Returns `true` if the urgent check for [targetHive] was already dismissed
+  /// for its current telemetry signature.
   bool isUrgentHiveCheckDismissed(HiveData targetHive) {
     final HiveData h = canonicalHive(targetHive);
     return urgentSigs[h.id] == urgentCheckSignature(h);
   }
 
-  /// Az "Azonnali fészekvizsgálat & Családmentés" teendő kézi készre jelentése / nyugtázása.
+  /// Manually marks the "Immediate brood inspection & colony rescue" task as
+  /// completed/acknowledged for [targetHive].
+  ///
+  /// Clears non-quarantined red/flashing-red statuses on the hive and its boxes,
+  /// stores the dismissal signature in [SharedPreferences], and logs the event.
   Future<void> acknowledgeUrgentHiveCheck(HiveData targetHive) async {
     final HiveData h = canonicalHive(targetHive);
+    // Restore green status only if the hive is not under official quarantine.
     if (!h.isQuarantined && (h.status == 'red' || h.status == 'flashing_red')) {
       h.status = 'green';
       targetHive.status = 'green';
@@ -174,7 +207,11 @@ extension HiveNotificationsExtension on HiveRepository {
     );
   }
 
-  /// Kaptár borulás / felborulás azonnali vészriasztás kiváltása.
+  /// Triggers an immediate emergency alert when a hive tilts or tips over.
+  ///
+  /// For live events (`isTest == false`), sets the hive status to `'flashing_red'`,
+  /// logs a history entry, dispatches a priority-5 NTFY alert, and persists locally
+  /// before raising the in-app alert banner.
   void triggerHiveTiltEmergency(
     HiveData targetHive, {
     double tiltDegrees = 48.0,
@@ -215,11 +252,17 @@ extension HiveNotificationsExtension on HiveRepository {
     );
   }
 
-  /// Élő telephelyi vészhelyzetek automatikus kiértékelése.
+  /// Evaluates live apiary-wide emergency conditions (syrup pump interlock,
+  /// waterer interlock/freeze risk, and HANS quarantine) and reconciles [pendingAppAlerts].
+  ///
+  /// Clears stale acknowledgements and resolved non-test alerts automatically so
+  /// recurring conditions can trigger fresh alerts. Set [notify] to `true` to
+  /// notify UI listeners when the alert list changes.
   void evaluateLiveEmergencies({bool notify = false}) {
     final Set<String> activeConditionIds = <String>{};
     bool changed = false;
 
+    // 1. Check syrup pump safety interlock / blinking-red fault.
     if (syrupPump.isPumpInterlocked || syrupPump.status == 'blinking_red') {
       const String id = 'PUMP_INTERLOCK';
       activeConditionIds.add(id);
@@ -237,6 +280,7 @@ extension HiveNotificationsExtension on HiveRepository {
       }
     }
 
+    // 2. Check waterer interlock or freezing temperature threshold (<= 1.0 °C).
     if (waterer.isInterlocked || waterer.waterTemp <= 1.0) {
       const String id = 'WATERER_EMERGENCY';
       activeConditionIds.add(id);
@@ -258,6 +302,7 @@ extension HiveNotificationsExtension on HiveRepository {
       }
     }
 
+    // 3. Check all hives for active HANS (AFB) quarantine.
     for (final h in rawHives) {
       if (h.isQuarantined) {
         final String id = 'HANS_${h.id}';
@@ -280,6 +325,7 @@ extension HiveNotificationsExtension on HiveRepository {
       }
     }
 
+    // Remove acknowledgements and active alerts for conditions that are no longer present.
     ackKeys.removeWhere(
       (ackId) =>
           (ackId == 'PUMP_INTERLOCK' ||

@@ -1,14 +1,28 @@
+/**
+ * @file syrup_manager.cpp
+ * @brief Automated syrup feeder controller, tank auto-pairing, collision avoidance, and safety interlocks.
+ *
+ * Coordinates syrup refill requests from hive monitor nodes, enforces single-active-refill
+ * collision protection via 5-minute SZTOJ holdoffs, monitors ultrasonic level rise to confirm
+ * monitor-to-tank pairing, triggers fail-safe blinking-red pump interlocks on dry-run/timeout or
+ * closed-valve anomalies, sends Ntfy push alerts, and persists pairing/interlock state in LittleFS.
+ */
+
 #include "syrup_manager.h"
 #include "NtfyClient.h"
 #include "diag_log.h"
 
 extern NtfyClient ntfy;
 
+/// Fixed-size registry of active monitor-to-tank pairings and refill states.
 static SyrupPairingEntry s_entries[MAX_SYRUP_ENTRIES];
 static int s_entryCount = 0;
 static const char* FILE_SYRUP_PAIRS = "/syrup_pairs.json";
 
-// Segédfüggvény: bejegyzés keresése vagy létrehozása
+/**
+ * @brief Looks up an existing pairing entry by `monitorId`, or allocates a new default entry.
+ * @return Pointer to the matching or newly initialized entry, or nullptr if invalid/full.
+ */
 static SyrupPairingEntry* findOrCreateEntry(const char* monitorId) {
     if (!monitorId || strlen(monitorId) == 0) return nullptr;
 
@@ -22,7 +36,7 @@ static SyrupPairingEntry* findOrCreateEntry(const char* monitorId) {
         SyrupPairingEntry* e = &s_entries[s_entryCount++];
         memset(e, 0, sizeof(SyrupPairingEntry));
         strncpy(e->monitorId, monitorId, sizeof(e->monitorId) - 1);
-        strncpy(e->tankId, "ABC", sizeof(e->tankId) - 1); // Alapértelmezett első tartály
+        strncpy(e->tankId, "ABC", sizeof(e->tankId) - 1); // Default primary tank
         e->state = SYRUP_GREEN;
         e->isAutoPaired = false;
         e->isRefilling = false;
@@ -34,7 +48,9 @@ static SyrupPairingEntry* findOrCreateEntry(const char* monitorId) {
     return nullptr;
 }
 
-// Konfiguráció betöltése Flash-ből
+/**
+ * @brief Loads persisted monitor-tank pairings and interlock flags from LittleFS (`/syrup_pairs.json`).
+ */
 static void loadPairsFromFs() {
     if (!LittleFS.exists(FILE_SYRUP_PAIRS)) return;
 
@@ -62,7 +78,9 @@ static void loadPairsFromFs() {
     }
 }
 
-// Konfiguráció mentése Flash-be
+/**
+ * @brief Persists current monitor-tank pairings and interlock flags to LittleFS (`/syrup_pairs.json`).
+ */
 static void savePairsToFs() {
     File f = LittleFS.open(FILE_SYRUP_PAIRS, FILE_WRITE);
     if (!f) return;
@@ -83,11 +101,24 @@ static void savePairsToFs() {
     f.close();
 }
 
+/**
+ * @brief Initializes the syrup manager by loading saved pairings and interlock states from Flash.
+ */
 void syrupManagerInit() {
     loadPairsFromFs();
     diagAdd("[SZIRUP] Szirupadagoló vezérlő és auto-párosító inicializálva.");
 }
 
+/**
+ * @brief Handles a refill request from a hive monitor, enforcing interlocks and collision protection.
+ *
+ * Rejects requests if an emergency interlock is active, if the monitor is in a SZTOJ cooldown,
+ * or if another monitor is currently refilling (triggering a 5-minute SZTOJ holdoff and Ntfy alert).
+ *
+ * @param monitorId       Unique identifier (e.g., MAC address) of the requesting monitor.
+ * @param preferredTankId Optional tank identifier; preserves existing pairing or defaults to "ABC".
+ * @return True if refill started immediately; false if blocked or queued in SZTOJ.
+ */
 bool syrupRequestRefill(const char* monitorId, const char* preferredTankId) {
     if (!monitorId) return false;
 
@@ -99,13 +130,13 @@ bool syrupRequestRefill(const char* monitorId, const char* preferredTankId) {
 
     uint32_t now = millis();
 
-    // 1. RETESZ ELLENŐRZÉS: Villogó piros állapotban a szivattyú SEMMIKÉPP nem indulhat el!
+    // 1. INTERLOCK CHECK: Under blinking-red emergency state, the pump MUST NEVER start.
     if (entry->isPumpInterlocked || entry->state == SYRUP_BLINKING_RED) {
         diagAdd("[SZIRUP BLOKKOLVA] " + String(monitorId) + " szivattyúzás TILTVA! Villogó piros vészretesz aktív.");
         return false;
     }
 
-    // 2. SZTOJ ELLENŐRZÉS: millis() átfordulás-biztos várakozási idő ellenőrzés
+    // 2. SZTOJ COOLDOWN CHECK: Rollover-safe signed delta check on millis() deadline.
     if (entry->isSztojActive && (int32_t)(entry->sztojUntilTime - now) > 0) {
         uint32_t remSec = (entry->sztojUntilTime - now) / 1000;
         diagAdd("[SZIRUP SZTOJ] " + String(monitorId) + " még várakozóban (" + String(remSec) + " mp van hátra).");
@@ -114,21 +145,21 @@ bool syrupRequestRefill(const char* monitorId, const char* preferredTankId) {
         entry->isSztojActive = false;
     }
 
-    // 3. ÜTKÖZÉSVIZSGÁLAT (COLLISION DETECTION):
-    // Ha egy másik monitor éppen utántöltés alatt áll és auto-párosítás vagy adagolás zajlik:
+    // 3. COLLISION DETECTION:
+    // If another monitor is currently refilling (auto-pairing or dosing in progress):
     for (int i = 0; i < s_entryCount; i++) {
         if (&s_entries[i] != entry && s_entries[i].isRefilling) {
-            // Ütközés van! Küldünk egy SZTOJ jelet a kérelmező monitornak (5 perc várakozás)
+            // Collision detected! Place the requesting monitor into a 5-minute SZTOJ holdoff.
             entry->sztojUntilTime = now + (SYRUP_SZTOJ_DURATION_SEC * 1000UL);
             entry->isSztojActive = true;
-            entry->state = SYRUP_ORANGE; // Narancs állapot: utántöltésre vár, várakoztatva
+            entry->state = SYRUP_ORANGE; // Orange state: waiting for refill / queued
             strncpy(entry->errorMessage, "SZTOJ: Várakozás másik kaptár feltöltésére", sizeof(entry->errorMessage) - 1);
             entry->errorMessage[sizeof(entry->errorMessage) - 1] = '\0';
 
             diagAdd("[SZIRUP ÜTKÖZÉS] " + String(monitorId) + " kért töltést, de " +
                     String(s_entries[i].monitorId) + " éppen töltődik! SZTOJ küldve (5 perc).");
 
-            // Ntfy értesítés az ütközésről és a sorbaállításról
+            // Send Ntfy notification about the collision and queueing.
             String ntfyMsg = "Ütközésvédelem: " + String(monitorId) + " kaptár várakozólistára (SZTOJ 5 perc) került, mert " +
                             String(s_entries[i].monitorId) + " töltése folyamatban van.";
             ntfy.send(ntfyMsg.c_str(), "Szirup SZTOJ Várakozó", NtfyPriority::Default);
@@ -136,7 +167,7 @@ bool syrupRequestRefill(const char* monitorId, const char* preferredTankId) {
         }
     }
 
-    // 4. HA NINCS ÜTKÖZÉS: Kijelöljük a tartályt (vagy megtartjuk a korábbi párosítást)
+    // 4. NO COLLISION: Assign target tank (or keep existing pairing / default to "ABC").
     if (preferredTankId && strlen(preferredTankId) > 0) {
         strncpy(entry->tankId, preferredTankId, sizeof(entry->tankId) - 1);
         entry->tankId[sizeof(entry->tankId) - 1] = '\0';
@@ -145,14 +176,14 @@ bool syrupRequestRefill(const char* monitorId, const char* preferredTankId) {
         entry->tankId[sizeof(entry->tankId) - 1] = '\0';
     }
 
-    // 5. SZIVATTYÚZÁS ÉS SZINTFIGYELÉS INDÍTÁSA
+    // 5. START PUMPING AND LEVEL-RISE MONITORING
     entry->isValveOpen = true;
     entry->isRefilling = true;
     entry->refillStartTime = now;
     entry->lastRiseCheckTime = now;
     entry->initialDistanceMm = (entry->currentDistanceMm > 0) ? entry->currentDistanceMm : FEEDER_DEFAULT_EMPTY_MM;
     entry->lastRiseDistanceMm = entry->initialDistanceMm;
-    entry->state = SYRUP_ORANGE; // Narancs = folyamatban lévő utántöltés
+    entry->state = SYRUP_ORANGE; // Orange = refill in progress
     entry->sztojUntilTime = 0;
     entry->isSztojActive = false;
     entry->errorMessage[0] = '\0';
@@ -163,6 +194,12 @@ bool syrupRequestRefill(const char* monitorId, const char* preferredTankId) {
     return true;
 }
 
+/**
+ * @brief Updates a monitor's latest ultrasonic distance reading and adjusts state or stops refill.
+ *
+ * Immediately stops active refills when the level reaches `FEEDER_DEFAULT_FULL_MM + 5` mm.
+ * Otherwise, maps the remaining fill percentage to GREEN/YELLOW/ORANGE/RED when idle.
+ */
 void syrupReportFeederLevel(const char* monitorId, uint16_t distanceMm) {
     if (!monitorId) return;
     SyrupPairingEntry* entry = findOrCreateEntry(monitorId);
@@ -170,7 +207,7 @@ void syrupReportFeederLevel(const char* monitorId, uint16_t distanceMm) {
 
     entry->currentDistanceMm = distanceMm;
 
-    // Százalékos szint kiszámítása (FEEDER_DEFAULT_EMPTY_MM vs FULL_MM)
+    // Compute fill percentage from calibrated empty vs full distance thresholds.
     uint16_t emptyMm = FEEDER_DEFAULT_EMPTY_MM;
     uint16_t fullMm = FEEDER_DEFAULT_FULL_MM;
     int pct = 0;
@@ -180,13 +217,13 @@ void syrupReportFeederLevel(const char* monitorId, uint16_t distanceMm) {
         else pct = (int)(((float)(emptyMm - distanceMm) / (float)(emptyMm - fullMm)) * 100.0f);
     }
 
-    // Ha elérte a tele szintet töltés közben, AZONNAL leállítjuk (első 60 mp-en belül is!)
+    // If full threshold is reached during refilling, stop IMMEDIATELY (even within the first 60 s).
     if (entry->isRefilling && distanceMm > 0 && distanceMm <= (fullMm + 5)) {
         syrupStopRefill(monitorId, false);
         return;
     }
 
-    // Ha nincs reteszben és nem töltődik éppen, állapot frissítése szint szerint
+    // When neither interlocked, refilling, nor in SZTOJ, update state indicator from fill percentage.
     const bool sztojActive = entry->isSztojActive && ((int32_t)(entry->sztojUntilTime - millis()) > 0);
     if (!entry->isPumpInterlocked && !entry->isRefilling && !sztojActive) {
         entry->isSztojActive = false;
@@ -202,6 +239,9 @@ void syrupReportFeederLevel(const char* monitorId, uint16_t distanceMm) {
     }
 }
 
+/**
+ * @brief Records a monitor's valve state; triggers emergency pump interlock if all valves close mid-refill.
+ */
 void syrupReportValveState(const char* monitorId, bool isOpen) {
     if (!monitorId) return;
     SyrupPairingEntry* entry = findOrCreateEntry(monitorId);
@@ -212,6 +252,9 @@ void syrupReportValveState(const char* monitorId, bool isOpen) {
     }
 }
 
+/**
+ * @brief Checks whether at least one monitor associated with `tankId` currently has an open valve.
+ */
 bool syrupHasAnyOpenValveForTank(const char* tankId) {
     for (int i = 0; i < s_entryCount; i++) {
         const bool sameTank = (!tankId || strlen(tankId) == 0) ||
@@ -223,6 +266,10 @@ bool syrupHasAnyOpenValveForTank(const char* tankId) {
     return false;
 }
 
+/**
+ * @brief Immediately halts and interlocks (`SYRUP_BLINKING_RED`) all entries for `tankId` when
+ *        the pump runs with no open valve, sends a high-priority Ntfy alert, and persists state.
+ */
 bool syrupEmergencyStopPumpNoValve(const char* tankId, const char* reason) {
     const char* safeTank = (tankId && strlen(tankId) > 0) ? tankId : "ABC";
     const char* err = (reason && strlen(reason) > 0)
@@ -243,6 +290,7 @@ bool syrupEmergencyStopPumpNoValve(const char* tankId, const char* reason) {
         }
     }
 
+    // Ensure at least one interlocked record exists for the tank even if no monitors were paired yet.
     if (!updatedAny) {
         SyrupPairingEntry* e = findOrCreateEntry(safeTank);
         if (e) {
@@ -268,6 +316,9 @@ bool syrupEmergencyStopPumpNoValve(const char* tankId, const char* reason) {
     return true;
 }
 
+/**
+ * @brief Validates that a running pump has an open valve; triggers emergency stop if not.
+ */
 void syrupReportPumpRunningState(const char* tankId, bool isRunning) {
     if (!isRunning) return;
     if (!syrupHasAnyOpenValveForTank(tankId)) {
@@ -275,6 +326,12 @@ void syrupReportPumpRunningState(const char* tankId, bool isRunning) {
     }
 }
 
+/**
+ * @brief Stops an active refill for `monitorId` either normally or as an emergency timeout interlock.
+ *
+ * When `emergencyTimeout` is true, latches `SYRUP_BLINKING_RED` and `isPumpInterlocked`, records
+ * `reason`, and dispatches a high-priority Ntfy alert to warn of potential pipe burst or leak.
+ */
 void syrupStopRefill(const char* monitorId, bool emergencyTimeout, const char* reason) {
     if (!monitorId) return;
     SyrupPairingEntry* entry = findOrCreateEntry(monitorId);
@@ -284,9 +341,9 @@ void syrupStopRefill(const char* monitorId, bool emergencyTimeout, const char* r
     entry->isValveOpen = false;
 
     if (emergencyTimeout) {
-        // VÉSZLEÁLLÍTÁS (TIMEOUT): Átlépés VILLOGÓ PIROSBA!
+        // EMERGENCY STOP (TIMEOUT): Transition to BLINKING RED interlock!
         entry->state = SYRUP_BLINKING_RED;
-        entry->isPumpInterlocked = true; // SZIVATTYÚ TELJESEN LETILTVA!
+        entry->isPumpInterlocked = true; // PUMP COMPLETELY DISABLED!
         const char* err = reason ? reason : "Szintemelkedési timeout: nem emelkedik a szirup";
         strncpy(entry->errorMessage, err, sizeof(entry->errorMessage) - 1);
         entry->errorMessage[sizeof(entry->errorMessage) - 1] = '\0';
@@ -294,14 +351,14 @@ void syrupStopRefill(const char* monitorId, bool emergencyTimeout, const char* r
         diagAdd("[SZIRUP VÉSZLEÁLLÍTÁS] " + String(monitorId) + " leállítva! Ok: " + String(err) +
                 " -> Szivattyú reteszelve (VILLOGÓ PIROS).");
 
-        // NTFY VÉSZJELZÉS KÜLDÉSE (Sürgős prioritás)
+        // Send high-priority Ntfy emergency alert.
         String ntfyTitle = "SZIRUP VÉSZLEÁLLÍTÁS: " + String(monitorId);
         String ntfyBody = "VÉSZLEÁLLÍTÁS! " + String(monitorId) + " kaptárnál a szivattyú (" +
                           String(entry->tankId) + ") jár, de a szirup szintje nem emelkedett (Timeout). " +
                           "A szivattyú leállítva és VILLOGÓ PIROS retesszel letiltva a csőtörés és szivárgás megelőzésére!";
         ntfy.send(ntfyBody.c_str(), ntfyTitle.c_str(), NtfyPriority::High);
     } else {
-        // Normál sikeres feltöltés vagy kézi leállítás
+        // Normal completion or manual stop.
         entry->state = SYRUP_GREEN;
         diagAdd("[SZIRUP STOP] " + String(monitorId) + " utántöltés befejeződött (OK).");
     }
@@ -309,6 +366,10 @@ void syrupStopRefill(const char* monitorId, bool emergencyTimeout, const char* r
     savePairsToFs();
 }
 
+/**
+ * @brief Clears the blinking-red pump interlock for all entries matching `tankOrMonitorId`.
+ * @return True if at least one matching entry was found and reset.
+ */
 bool syrupResetInterlock(const char* tankOrMonitorId) {
     if (!tankOrMonitorId) return false;
     bool found = false;
@@ -333,42 +394,49 @@ bool syrupResetInterlock(const char* tankOrMonitorId) {
     return found;
 }
 
+/**
+ * @brief Periodic 1 Hz state-machine supervisor for active refills.
+ *
+ * Enforces open-valve safety, immediate full-level shutoff, absolute `SYRUP_MAX_REFILL_SEC`
+ * runtime limit, and rolling `SYRUP_REFILL_TIMEOUT_SEC` level-rise verification (which also
+ * confirms automatic monitor-to-tank pairing on the first observed level rise).
+ */
 void syrupManagerLoop() {
     static unsigned long lastCheck = 0;
     unsigned long now = millis();
-    if (now - lastCheck < 1000) return; // 1 másodpercenként fut
+    if (now - lastCheck < 1000) return; // Execute at 1 Hz
     lastCheck = now;
 
     for (int i = 0; i < s_entryCount; i++) {
         SyrupPairingEntry* e = &s_entries[i];
 
-        // 1. TIMEOUT, TELE-SZINT ÉS NYITOTT SZELEP VIZSGÁLAT AKTÍV TÖLTÉS ALATT
+        // 1. TIMEOUT, FULL-LEVEL, AND OPEN-VALVE SUPERVISION DURING ACTIVE REFILL
         if (e->isRefilling) {
             if (!syrupHasAnyOpenValveForTank(e->tankId)) {
                 syrupEmergencyStopPumpNoValve(e->tankId, "Nincs nyitott szelep aktív szivattyúzáskor");
                 continue;
             }
-            // Azonnali tele-szint leállítás (első 60 mp-ben is!)
+            // Immediate full-level shutoff (even within the first 60 seconds).
             if (e->currentDistanceMm > 0 && e->currentDistanceMm <= (FEEDER_DEFAULT_FULL_MM + 5)) {
                 syrupStopRefill(e->monitorId, false);
                 continue;
             }
             const unsigned long elapsedSec = (now - e->refillStartTime) / 1000;
-            // Abszolút max. töltési idő védelem (végtelen szivattyúzás ellen)
+            // Absolute maximum refill duration guard against runaway pumping.
             if (elapsedSec >= SYRUP_MAX_REFILL_SEC) {
                 syrupStopRefill(e->monitorId, true, "Maximális töltési idő túllépve (5 perc)");
                 continue;
             }
-            // Gördülő 60 mp-es szintemelkedés-ellenőrzés
+            // Rolling 60-second level-rise verification (decreasing ultrasonic distance = rising syrup).
             if ((now - e->lastRiseCheckTime) >= (SYRUP_REFILL_TIMEOUT_SEC * 1000UL)) {
                 const int riseMm = (int)e->lastRiseDistanceMm - (int)e->currentDistanceMm;
                 if (riseMm < SYRUP_MIN_RISE_MM) {
-                    // NEM EMELKEDETT A SZIRUP SZINTJE -> VÉSZLEÁLLÍTÁS!
+                    // SYRUP LEVEL DID NOT RISE -> EMERGENCY STOP!
                     syrupStopRefill(e->monitorId, true, "Nem emelkedik a szirup szintje (Timeout)");
                 } else {
                     e->lastRiseCheckTime = now;
                     e->lastRiseDistanceMm = e->currentDistanceMm;
-                    // EMELKEDIK! -> Auto-párosítás sikeres megerősítése
+                    // LEVEL IS RISING -> Confirm automatic monitor-tank pairing.
                     if (!e->isAutoPaired) {
                         e->isAutoPaired = true;
                         diagAdd("[SZIRUP AUTO-PÁROSÍTÁS] " + String(e->monitorId) + " és " +
@@ -384,6 +452,9 @@ void syrupManagerLoop() {
     }
 }
 
+/**
+ * @brief Returns the current `SyrupState` for `monitorId` (defaults to `SYRUP_GREEN` if unknown).
+ */
 SyrupState syrupGetMonitorState(const char* monitorId) {
     if (!monitorId) return SYRUP_GREEN;
     for (int i = 0; i < s_entryCount; i++) {
@@ -394,9 +465,12 @@ SyrupState syrupGetMonitorState(const char* monitorId) {
     return SYRUP_GREEN;
 }
 
+/**
+ * @brief Returns `SYRUP_BLINKING_RED` if any monitor paired to `tankId` is interlocked; otherwise `SYRUP_GREEN`.
+ */
 SyrupState syrupGetTankState(const char* tankId) {
     if (!tankId) return SYRUP_GREEN;
-    // Ha a tartályhoz tartozó bármelyik monitor villogó pirosban van, a tartály is reteszelve van
+    // If any monitor assigned to this tank is blinking red, the entire tank is interlocked.
     for (int i = 0; i < s_entryCount; i++) {
         if (strcmp(s_entries[i].tankId, tankId) == 0) {
             if (s_entries[i].state == SYRUP_BLINKING_RED || s_entries[i].isPumpInterlocked) {
@@ -407,18 +481,24 @@ SyrupState syrupGetTankState(const char* tankId) {
     return SYRUP_GREEN;
 }
 
+/**
+ * @brief Checks whether the pump for `tankId` is permitted to run (fail-closed if `tankId` is empty).
+ */
 bool syrupIsPumpAllowed(const char* tankId) {
-    if (!tankId || tankId[0] == '\0') return false; // Fail-closed: ismeretlen tartálynál tiltva
+    if (!tankId || tankId[0] == '\0') return false; // Fail-closed: disallow for unknown tank
     for (int i = 0; i < s_entryCount; i++) {
         if (strcmp(s_entries[i].tankId, tankId) == 0) {
             if (s_entries[i].state == SYRUP_BLINKING_RED || s_entries[i].isPumpInterlocked) {
-                return false; // Villogó pirosnál SZIGORÚAN TILTVA
+                return false; // Strictly prohibited while blinking-red interlock is active
             }
         }
     }
     return true;
 }
 
+/**
+ * @brief Returns the tank ID paired with `monitorId`, or an empty string if not registered.
+ */
 const char* syrupGetPairedTank(const char* monitorId) {
     if (!monitorId) return "";
     for (int i = 0; i < s_entryCount; i++) {
@@ -429,6 +509,10 @@ const char* syrupGetPairedTank(const char* monitorId) {
     return "";
 }
 
+/**
+ * @brief Checks whether `monitorId` is currently in a SZTOJ collision-avoidance cooldown.
+ * @param remainingSec Optional pointer populated with remaining cooldown seconds if active.
+ */
 bool syrupIsMonitorInSztoj(const char* monitorId, uint32_t* remainingSec) {
     if (!monitorId) return false;
     uint32_t now = millis();
@@ -446,6 +530,9 @@ bool syrupIsMonitorInSztoj(const char* monitorId, uint32_t* remainingSec) {
     return false;
 }
 
+/**
+ * @brief Serializes all syrup pairing entries and live refill/SZTOJ states as a JSON array string.
+ */
 String syrupGetStatusJson() {
     JsonDocument doc;
     JsonArray arr = doc.to<JsonArray>();

@@ -1,25 +1,29 @@
+// Custom vector water-drop icon, 5-tier status color/label mapping helpers,
+// and status badge builder for smart apiary waterers.
+
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
-/// 5-fokozatú vízadagoló / itató státusz színek helper
+/// Returns the display color for a 5-tier waterer status code
+/// (`'green'`, `'yellow'`, `'orange'`, `'red'`, or `'blinking_red'`).
 Color getWatererStatusColor(String status) {
   switch (status.toLowerCase()) {
     case 'green':
-      return const Color(0xFF00E676); // Zöld: Optimális vízszint (> 50%)
+      return const Color(0xFF00E676); // Green: Optimal water level (> 50%)
     case 'yellow':
-      return const Color(0xFFFFD600); // Sárga: Közepes vízszint (25-50%)
+      return const Color(0xFFFFD600); // Yellow: Medium water level (25-50%)
     case 'orange':
-      return const Color(0xFFFF9100); // Narancs: Alacsony vízszint (< 25%, utántöltendő)
+      return const Color(0xFFFF9100); // Orange: Low water level (< 25%, refill needed)
     case 'red':
-      return const Color(0xFFFF1744); // Piros: Kiszáradt / Üres itató (<= 5%)
+      return const Color(0xFFFF1744); // Red: Dry / Empty waterer (<= 5%)
     case 'blinking_red':
-      return const Color(0xFFFF0033); // Villogó piros: Vészleállítás, Fagyveszély (vízhő <= 1°C), zárolás
+      return const Color(0xFFFF0033); // Blinking red: Emergency stop, freeze risk (<= 1°C), lockout
     default:
       return const Color(0xFF00E676);
   }
 }
 
-/// 5-fokozatú vízadagoló státusz szöveg
+/// Returns the localized 5-tier waterer status description for [status].
 String getWatererStatusLabel(String status) {
   switch (status.toLowerCase()) {
     case 'green':
@@ -37,13 +41,22 @@ String getWatererStatusLabel(String status) {
   }
 }
 
-/// Vektoros Vízcsepp (Itató) ikon, amely támogatja az 5-fokozatú állapotot és a villogó animációt
+/// Vector water-drop icon supporting the 5-tier waterer status palette and
+/// optional pulsing blink animation for `'blinking_red'` emergency states.
 class WatererIcon extends StatefulWidget {
+  /// Width and height of the rendered square icon in logical pixels.
   final double size;
+
+  /// Optional explicit override color; if null, derived from [status].
   final Color? color;
+
+  /// Waterer status key (`'green'`, `'yellow'`, `'orange'`, `'red'`, `'blinking_red'`).
   final String? status; // 'green', 'yellow', 'orange', 'red', 'blinking_red'
+
+  /// Whether to pulse opacity when [status] is `'blinking_red'`.
   final bool animateBlink;
 
+  /// Creates a [WatererIcon] with optional [status]-driven styling and blinking.
   const WatererIcon({
     super.key,
     this.size = 24.0,
@@ -56,6 +69,7 @@ class WatererIcon extends StatefulWidget {
   State<WatererIcon> createState() => _WatererIconState();
 }
 
+// Manages the optional blinking AnimationController lifecycle on status changes.
 class _WatererIconState extends State<WatererIcon>
     with SingleTickerProviderStateMixin {
   AnimationController? _blinkController;
@@ -75,6 +89,7 @@ class _WatererIconState extends State<WatererIcon>
     }
   }
 
+  // Starts or disposes the repeating blink controller based on current status.
   void _checkBlinkState() {
     final bool isBlinkingRed = (widget.status == 'blinking_red');
     if (isBlinkingRed && widget.animateBlink) {
@@ -107,6 +122,7 @@ class _WatererIconState extends State<WatererIcon>
             ? getWatererStatusColor(widget.status!)
             : const Color(0xFF00E676));
 
+    // Wrap with AnimatedBuilder only when blinking is active to avoid idle overhead.
     if (_blinkAnimation != null) {
       return AnimatedBuilder(
         animation: _blinkAnimation!,
@@ -130,6 +146,7 @@ class _WatererIconState extends State<WatererIcon>
   }
 }
 
+// CustomPainter drawing a crisp vector water droplet with outline, highlight, and wave.
 class _WaterDropPainter extends CustomPainter {
   final Color color;
 
@@ -141,13 +158,13 @@ class _WaterDropPainter extends CustomPainter {
     final double h = size.height;
     final double cx = w / 2.0;
 
-    // Vízcsepp Path: hegyes csúcs fent, lekerekített teltség lent
+    // Water-drop silhouette: pointed apex at top, rounded belly at bottom.
     final Path dropPath = Path();
-    dropPath.moveTo(cx, h * 0.08); // felső hegyes csúcs
+    dropPath.moveTo(cx, h * 0.08); // top pointed tip
     dropPath.cubicTo(
-      cx + w * 0.42, h * 0.45, // kontrollpont 1
-      cx + w * 0.46, h * 0.88, // kontrollpont 2
-      cx, h * 0.94,            // alsó lekerekített ív közepe
+      cx + w * 0.42, h * 0.45, // control point 1
+      cx + w * 0.46, h * 0.88, // control point 2
+      cx, h * 0.94,            // bottom arc center
     );
     dropPath.cubicTo(
       cx - w * 0.46, h * 0.88,
@@ -156,13 +173,13 @@ class _WaterDropPainter extends CustomPainter {
     );
     dropPath.close();
 
-    // 1. Kitöltés a státusz színével
+    // 1. Solid status-color fill.
     final Paint fillPaint = Paint()
       ..color = color
       ..style = PaintingStyle.fill;
     canvas.drawPath(dropPath, fillPaint);
 
-    // 2. Sötét kontúr a térképen való éles megjelenésért
+    // 2. Dark outline for crisp contrast on satellite/map backgrounds.
     final Paint outlinePaint = Paint()
       ..color = Colors.black.withAlpha(110)
       ..style = PaintingStyle.stroke
@@ -170,7 +187,7 @@ class _WaterDropPainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round;
     canvas.drawPath(dropPath, outlinePaint);
 
-    // 3. Fénycsillanás a bal felső íven
+    // 3. Specular highlight along the upper-left curve.
     final Path shinePath = Path();
     shinePath.moveTo(cx - w * 0.16, h * 0.38);
     shinePath.cubicTo(
@@ -186,7 +203,7 @@ class _WaterDropPainter extends CustomPainter {
       ..strokeWidth = math.max(1.2, w * 0.08);
     canvas.drawPath(shinePath, shinePaint);
 
-    // 4. Belső vízszint / apró hullám ív lent
+    // 4. Subtle internal waterline wave arc near the lower third.
     final Path wavePath = Path();
     wavePath.moveTo(cx - w * 0.22, h * 0.65);
     wavePath.quadraticBezierTo(cx - w * 0.05, h * 0.58, cx + w * 0.08, h * 0.66);
@@ -206,7 +223,8 @@ class _WaterDropPainter extends CustomPainter {
   }
 }
 
-/// Státusz badge készítő segéd widget vízadagolóhoz
+/// Builds a pill-shaped status badge pairing a [WatererIcon] with either the
+/// compact status code ([isMini] = true) or full descriptive label.
 Widget buildWatererStatusBadge(String status, {bool isMini = false}) {
   final Color sColor = getWatererStatusColor(status);
   final String label = getWatererStatusLabel(status);

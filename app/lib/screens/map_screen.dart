@@ -1,3 +1,9 @@
+// Interactive apiary map and QR/NFC scanner home screen.
+//
+// Renders hives, syrup pump, waterer, and weather station markers on an
+// OpenStreetMap or satellite tile layer, manages GPS/compass orientation,
+// handles high-priority ntfy and emergency alerts, and launches QR/NFC scans
+// and management sub-screens.
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -31,6 +37,7 @@ import 'processing_room_screen.dart';
 import 'settings_screen.dart';
 import 'weekly_calendar_screen.dart';
 
+/// Primary map view with live hive markers, alert overlays, and QR/NFC scanning.
 class MapAndScannerScreen extends StatefulWidget {
   const MapAndScannerScreen({super.key});
 
@@ -38,8 +45,9 @@ class MapAndScannerScreen extends StatefulWidget {
   State<MapAndScannerScreen> createState() => _MapAndScannerScreenState();
 }
 
+/// Manages map state, compass rotation, scanner controllers, and alert sheets.
 class _MapAndScannerScreenState extends State<MapAndScannerScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final HiveRepository _repository = HiveRepository.instance;
   final LocationCompassService _locationCompass = LocationCompassService();
   final MapController _mapController = MapController();
@@ -59,7 +67,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
   bool _isShowingEmergencyDialog = false;
   double _currentZoom = 18.5;
 
-  // OTA / Firmware állapotok
+  // OTA / firmware configuration state passed to SettingsScreen
   bool _apEnabled = false;
   String? _serverFwPath;
   String? _monitorFwPath;
@@ -76,9 +84,11 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
   String _statusMessage = 'GPS pozíció keresése...';
   DateTime _lastGpsUiUpdate = DateTime.now();
 
+  /// Subscribes to lifecycle events, animations, sensors, repository, and alerts.
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initAnimations();
     _initSensors();
     _repository.addListener(_onRepositoryChanged);
@@ -88,6 +98,21 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     _onNtfyAlertChanged();
   }
 
+  /// Pauses compass and flashing animations when the app is backgrounded.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _locationCompass.resumeCompass();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _locationCompass.pauseCompass();
+      _syncController(_redFlashController, false);
+      _syncController(_gentlePulseController, false);
+    }
+  }
+
+  /// Initializes NFC, critical red-flash, and gentle task-pulse animations.
   void _initAnimations() {
     _nfcAnimController = AnimationController(
       vsync: this,
@@ -118,6 +143,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     );
   }
 
+  /// Starts or stops [ctrl] depending on [shouldRun] without redundant restarts.
   void _syncController(AnimationController ctrl, bool shouldRun) {
     if (shouldRun) {
       if (!ctrl.isAnimating) {
@@ -129,6 +155,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     }
   }
 
+  /// Opens the camera barcode/QR overlay scanner.
   void _startScanning() {
     _cameraController ??= MobileScannerController(
       detectionSpeed: DetectionSpeed.normal,
@@ -140,6 +167,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     }
   }
 
+  /// Closes the camera scanner overlay and disposes its controller after frame.
   void _stopScanning() {
     final MobileScannerController? ctrl = _cameraController;
     _cameraController = null;
@@ -153,6 +181,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     }
   }
 
+  /// Starts a single-shot NFC tag reading session from the map screen.
   Future<void> _startNfcScanning() async {
     if (_isNfcScanning) return;
     await _nfcSub?.cancel();
@@ -177,6 +206,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     }
   }
 
+  /// Stops the active NFC listening session and resets UI state.
   Future<void> _stopNfcScanning() async {
     await _nfcSub?.cancel();
     _nfcSub = null;
@@ -186,8 +216,9 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     }
   }
 
+  /// Resolves a scanned NFC tag to a hive, box, or frame and focuses it.
   Future<void> _handleSingleNfcRead(NfcTagReadEvent event) async {
-    // Főképernyőn pontosan egy olvasásig megy, utána azonnal leáll
+    // On the main map screen, stop immediately after reading a single tag.
     await _stopNfcScanning();
     if (!mounted) return;
     HapticFeedback.mediumImpact();
@@ -240,6 +271,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     );
   }
 
+  /// Applies a normalized map rotation angle in degrees to [_mapController].
   void _applyMapRotation(double degrees) {
     final double normalized = ((degrees % 360.0) + 360.0) % 360.0;
     final double signedDeg = normalized > 180.0 ? normalized - 360.0 : normalized;
@@ -247,10 +279,11 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     try {
       _mapController.rotate(signedDeg);
     } catch (_) {
-      // MapController még nem csatlakozott a widget fához
+      // Ignore if MapController is not yet attached to the widget tree.
     }
   }
 
+  /// Toggles between north-up orientation and live phone compass heading.
   void _toggleMapOrientation() {
     final bool nextFollow = !_followCompassHeading;
     setState(() {
@@ -266,6 +299,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     }
   }
 
+  /// Initializes compass listener and triggers an initial GPS position update.
   void _initSensors() {
     _locationCompass.initCompass((heading, accuracy) {
       if (!mounted) return;
@@ -278,7 +312,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
       if (!poorNow) {
         _compassCalibrationBannerDismissed = false;
       }
-      // Felesleges ~3 Hz teljes térkép-újraépítés elkerülése, ha nincs forgatás/haladó kijelzés
+      // Skip ~3 Hz full map rebuilds unless rotation, advanced HUD, or calibration warning changed.
       if (!_followCompassHeading && !_isAdvancedMode && poorNow == wasPoor) {
         return;
       }
@@ -291,17 +325,20 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     _updateGpsLocation();
   }
 
+  /// Refreshes map markers and checks for pending emergency/task popups.
   void _onRepositoryChanged() {
     if (!mounted) return;
     setState(() {});
     _presentPendingEmergencyOrTomorrowPopup();
   }
 
+  /// Rebuilds UI when boss geofence/presence status updates.
   void _onBossPresenceChanged() {
     if (!mounted) return;
     setState(() {});
   }
 
+  /// Processes incoming high-priority ntfy alerts and flags affected assets.
   void _onNtfyAlertChanged() {
     if (!mounted) return;
     final NtfyHighPriorityAlert? alert =
@@ -333,6 +370,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
         combinedLower.contains('mozgas') ||
         combinedLower.contains('doles');
 
+    // Classify theft/tilt/critical device alarms and mark matching map entities red.
     if (isTheftOrCriticalAlarm) {
       final RegExp macRegex = RegExp(
         r'[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}',
@@ -417,6 +455,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     );
   }
 
+  /// Shows the next unacknowledged emergency siren or tomorrow's task summary popup.
   void _presentPendingEmergencyOrTomorrowPopup() {
     if (!mounted || _isShowingEmergencyDialog) return;
 
@@ -482,6 +521,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     }
   }
 
+  /// Fetches current GPS coordinates and reports boss proximity presence.
   Future<void> _updateGpsLocation() async {
     final LatLng? loc = await _locationCompass.updatePosition();
     if (!mounted) return;
@@ -502,11 +542,13 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     }
   }
 
+  /// Centers the map on [hive] and opens its detail bottom sheet.
   void _focusOnHive(HiveData hive) {
     _mapController.move(hive.location, _currentZoom);
     _showHiveDetails(hive);
   }
 
+  /// Centers the map on the user's GPS position, or the first hive if unavailable.
   void _centerOnHivesOrGps() {
     final hives = _repository.hives;
     final target = _hasGpsFix
@@ -517,6 +559,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     _mapController.move(target, _currentZoom);
   }
 
+  /// Adjusts map zoom level by [delta], clamped to supported tile bounds.
   void _zoomBy(double delta) {
     final nextZoom = (_currentZoom + delta).clamp(5.0, 20.0);
     setState(() => _currentZoom = nextZoom);
@@ -524,6 +567,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     _mapController.move(center, nextZoom);
   }
 
+  /// Handles a tap on a hive map marker, gating locked hives behind a warning.
   void _onHiveMarkerTapped(HiveData hive) {
     final liveHive = _repository.resolveLiveHive(hive);
     if (liveHive.isLocked) {
@@ -538,9 +582,14 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     _showHiveDetails(liveHive);
   }
 
+  /// Opens the [HiveDetailSheet] modal and activates flashing if warranted.
   void _showHiveDetails(HiveData hive) {
     _isDetailSheetOpen = true;
-    _syncController(_redFlashController, true);
+    final bool hiveNeedsFlash =
+        hive.isQuarantined ||
+        hive.worstStatus == 'flashing_red' ||
+        hive.feederStatus.trim().toLowerCase() == 'blinking_red';
+    _syncController(_redFlashController, hiveNeedsFlash);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -578,6 +627,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     });
   }
 
+  /// Opens an ultrasonic sensor calibration dialog for syrup or water tanks.
   Future<void> _showTankCalibrationDialog({required bool isSyrupTank}) async {
     final emptyCtrl = TextEditingController(
       text: (isSyrupTank
@@ -830,6 +880,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     });
   }
 
+  /// Displays the syrup pump status, enable switch, and interlock reset sheet.
   void _showSyrupPumpSheet() {
     showModalBottomSheet<void>(
       context: context,
@@ -966,6 +1017,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     );
   }
 
+  /// Displays the apiary waterer level, temperature, and interlock reset sheet.
   void _showWatererSheet() {
     showModalBottomSheet<void>(
       context: context,
@@ -1073,6 +1125,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     );
   }
 
+  /// Displays current environmental telemetry from the apiary weather station.
   void _showWeatherStationSheet() {
     final ws = _repository.weatherStation;
     showModalBottomSheet<void>(
@@ -1126,6 +1179,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     );
   }
 
+  /// Validates a scanned QR/barcode asset code and focuses the matching hive.
   void _handleScannedCode(String code) {
     final check = ScanInputValidator.validateAssetCode(code);
     if (!check.isValid) {
@@ -1165,16 +1219,19 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     );
   }
 
+  /// True when the device compass reports low accuracy requiring calibration.
   bool get _isCompassRedFlashing {
     return LocationCompassService.isAccuracyPoor(_compassAccuracy);
   }
 
+  /// Status color for the GPS/compass indicator based on fix and accuracy.
   Color get _compassColor {
     if (_isCompassRedFlashing) return Colors.redAccent;
     if (!_hasGpsFix) return Colors.amber;
     return Colors.tealAccent;
   }
 
+  /// Maps a hive's worst effective status to its marker card background color.
   Color _hiveCardColor(HiveData h) {
     final String eff = h.worstStatus;
     if (h.isQuarantined || eff == 'flashing_red' || eff == 'red') {
@@ -1192,6 +1249,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     return const Color(0xFF22C55E);
   }
 
+  /// Returns the icon representing the hive's colony role or active collection mode.
   Widget _buildHiveFunctionIcon(HiveData h) {
     final String raw = h.familyFunction.trim().toLowerCase();
     final String cat = normalizeHiveFamilyFunctionCategory(h.familyFunction);
@@ -1265,8 +1323,10 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     return const HoneyPotIcon(size: 26, color: Colors.white);
   }
 
+  /// Removes listeners, cancels NFC sessions, and disposes controllers/timers.
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _repository.removeListener(_onRepositoryChanged);
     BossPresenceService.instance.removeListener(_onBossPresenceChanged);
     NtfyService.instance.removeListener(_onNtfyAlertChanged);
@@ -1283,6 +1343,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     super.dispose();
   }
 
+  /// Builds the full-screen map, marker layers, toolbars, and scanner overlays.
   @override
   Widget build(BuildContext context) {
     final List<HiveData> hives = _repository.hives;
@@ -1290,6 +1351,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
         ? hives.first.location
         : _locationCompass.currentPosition;
 
+    // Precompute marker urgency, pulse flags, and feeder status for all hives.
     final Map<String, ({String? taskUrgency, bool hasAnyPendingTask, bool shouldPulseRed, String feederStatus})>
         markerStates = {};
     bool anyHivePulses = false;
@@ -1348,16 +1410,22 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
         _repository.weatherStation.isTheftAlarm ||
         _repository.weatherStation.status == 'flashing_red';
 
+    // Synchronize repeating alert/pulse animations only while map route is active.
+    final bool isMapRouteVisible = ModalRoute.of(context)?.isCurrent ?? true;
     final bool flashNeeded =
-        _isCompassRedFlashing ||
-        anyBlinkingRedFeeder ||
-        anyFlashingRedHive ||
-        anyDeviceFlashingRed;
-    final bool pulseNeeded = anyHivePulses;
+        isMapRouteVisible &&
+        (_isCompassRedFlashing ||
+            anyBlinkingRedFeeder ||
+            anyFlashingRedHive ||
+            anyDeviceFlashingRed);
+    final bool pulseNeeded =
+        isMapRouteVisible && !_isDetailSheetOpen && anyHivePulses;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _syncController(_nfcAnimController, _isNfcScanning);
-      _syncController(_redFlashController, flashNeeded);
+      _syncController(_nfcAnimController, _isNfcScanning && isMapRouteVisible);
+      if (!_isDetailSheetOpen) {
+        _syncController(_redFlashController, flashNeeded);
+      }
       _syncController(_gentlePulseController, pulseNeeded);
     });
 
@@ -1366,7 +1434,10 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
       body: SafeArea(
         child: Stack(
           children: [
-            FlutterMap(
+            // Interactive map canvas with OpenStreetMap/ArcGIS tiles and asset markers.
+            TickerMode(
+              enabled: isMapRouteVisible && !_isDetailSheetOpen,
+              child: FlutterMap(
               mapController: _mapController,
               options: MapOptions(
                 initialCenter: initialCenter,
@@ -1542,9 +1613,10 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                   ],
                 ),
               ],
+              ),
             ),
 
-            // Bal felső sárga + gomb és felső gyorsikonok
+            // Top-left yellow '+' wizard button and quick navigation/map actions.
             Positioned(
               top: 10,
               left: 10,
@@ -1629,7 +1701,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
               ),
             ),
 
-            // Jobb oldali lebegő nagyító / kicsinyítő / beállítások gombok
+            // Right-hand floating zoom, satellite layer toggle, and settings buttons.
             Positioned(
               top: 76,
               right: 10,
@@ -1692,6 +1764,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
               ),
             ),
 
+            // Compass calibration warning banner in standard mode when accuracy is poor.
             if (!_isAdvancedMode &&
                 _isCompassRedFlashing &&
                 !_compassCalibrationBannerDismissed)
@@ -1768,6 +1841,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                 ),
               ),
 
+            // Detailed GPS/compass telemetry bar shown only in advanced mode.
             if (_isAdvancedMode)
               TopGpsBar(
                 hasGpsFix: _hasGpsFix,
@@ -1779,6 +1853,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                 onRefresh: _updateGpsLocation,
               ),
 
+            // Bottom QR camera and NFC quick-scan action controls.
             ScannerControls(
               isNfcScanning: _isNfcScanning,
               nfcColorAnim: _nfcColorAnim,
@@ -1787,6 +1862,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
               onNfcStop: _stopNfcScanning,
             ),
 
+            // Full-screen camera barcode scanner overlay when scanning is active.
             if (_isScanning && _cameraController != null)
               Positioned.fill(
                 child: ScannerOverlay(
@@ -1801,6 +1877,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     );
   }
 
+  /// Computes the effective feeder badge status from explicit state and fill level.
   String _effectiveFeederMarkerStatus(HiveData h) {
     final st = h.feederStatus.trim().toLowerCase();
     if (st == 'blinking_red' || st == 'red') return st;
@@ -1810,6 +1887,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     return 'green';
   }
 
+  /// Builds a hive map marker with status fill, badges, and entrance arrow.
   Widget _buildHiveMapMarker(
     HiveData h, {
     required String? taskUrgency,
@@ -2093,6 +2171,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     );
   }
 
+  /// Builds a dark circular-rounded icon button for the top navigation bar.
   Widget _buildTopDarkIconButton({
     required IconData icon,
     required String tooltip,
@@ -2124,6 +2203,7 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     );
   }
 
+  /// Builds a floating dark action button for the right-side map controls.
   Widget _buildSideMapButton({
     required IconData icon,
     required String tooltip,

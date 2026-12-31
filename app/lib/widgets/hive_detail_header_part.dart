@@ -1,12 +1,20 @@
+// Header and critical-alert builder part for HiveDetailSheet.
+// Renders the hive title, status badge wrap, metadata lines, unified task/status
+// summary, collapsible queen and feeder overviews, and quarantine/spanifer banners.
+
 part of 'hive_detail_sheet.dart';
 
+/// Header and alert section builder extension on [_HiveDetailSheetState].
 extension _HiveDetailHeaderPart on _HiveDetailSheetState {
+  /// Builds the top header, status badges, telemetry/metadata summary, unified
+  /// task/status card, queen card, feeder overview, and structural/quarantine alerts.
   List<Widget> _buildHeaderAndAlerts(
     BuildContext context,
     HiveRepository repository,
     BoxElement? bottomBroodBox,
   ) {
     return <Widget>[
+    // Top title row with hive name and wrap of compact status badges.
     Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -26,6 +34,7 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
                       fontWeight: FontWeight.bold,
                     ),
                   ),
+                  // Relapse vs. freshly strengthened colony badges.
                   if (widget.hive.isRelapsedAfterStrengthening)
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -94,6 +103,7 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
                         ],
                       ),
                     ),
+                  // Queen-introduction quiet lock badge.
                   if (widget.hive.isLocked)
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -128,6 +138,7 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
                         ],
                       ),
                     ),
+                  // Active queen replacement workflow badge.
                   if (widget.hive.isQueenReplacementActive)
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -162,6 +173,7 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
                         ],
                       ),
                     ),
+                  // Active bee-escapement board indicator.
                   if (repository.hasActiveEscapement(widget.hive))
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -182,6 +194,7 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
                         color: Colors.redAccent,
                       ),
                     ),
+                  // Multi-story tower badge (highlights orange when strap/spanifer is required).
                   if (widget.hive.hasExtraBoxes)
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -225,12 +238,14 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
                         ],
                       ),
                     ),
+                  // Feeder syrup status mini badge and colony function badge.
                   if (widget.hive.hasFeeder)
                     _buildSyrupStatusBadge(
                       widget.hive.feederStatus,
                       isMini: true,
                     ),
                   _buildFamilyFunctionBadge(widget.hive),
+                  // Offline sync queue indicator.
                   if (repository.isHivePendingSync(widget.hive.id))
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -267,6 +282,7 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
                     ),
                 ],
               ),
+              // Hive ID, entrance compass heading, cumulative syrup, and monitor link.
               const SizedBox(height: 4),
               Text(
                 'Család ID: ${widget.hive.id} • 🧭 Kijáró: ${widget.hive.entranceHeadingText}',
@@ -302,6 +318,7 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
     ),
     const Divider(color: Colors.white24, height: 24),
 
+    // Prominent warning banner if a previously strengthened colony relapsed.
     if (widget.hive.isRelapsedAfterStrengthening) ...[
       Container(
         margin: const EdgeInsets.only(bottom: 12),
@@ -348,7 +365,8 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
                       fontSize: 13,
                     ),
                   ),
-                  const SizedBox(height: 4),
+                  // Hive ID, entrance compass heading, cumulative syrup, and monitor link.
+              const SizedBox(height: 4),
                   Text(
                     'A család a többihez képest ismét visszaesett'
                     '${widget.hive.relapseReason != null ? " (${widget.hive.relapseReason})" : ""}. '
@@ -367,6 +385,7 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
       ),
     ],
 
+    // Unified diagnostic status & next-task card (shown in overview or when focused).
     if (!_hasAnyExpandedSection ||
         _tasksExpanded ||
         _actionsExpanded) ...[
@@ -378,6 +397,7 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
       const SizedBox(height: 12),
     ],
 
+    // Collapsible queen metadata card (vintage color star, origin, and ID).
     if (widget.hive.queen != null &&
         (!_hasAnyExpandedSection || _queenExpanded)) ...[
       InkWell(
@@ -466,12 +486,14 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
       const SizedBox(height: 10),
     ],
 
+    // Collapsible feeder overview card when a roof feeder is present.
     if (widget.hive.hasFeeder &&
         (!_hasAnyExpandedSection || _feederExpanded)) ...[
       _buildFeederOverviewCard(context, widget.hive),
       const SizedBox(height: 16),
     ],
 
+    // Structural warning if the tower lacks a bottom brood/nest box.
     if (bottomBroodBox == null &&
         (!_hasAnyExpandedSection || _towerExpanded)) ...[
       Container(
@@ -507,6 +529,7 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
       ),
     ],
 
+    // Mandatory Hans-protocol quarantine banner (AFB / American foulbrood lock).
     if (widget.hive.isQuarantined) ...[
       Container(
         margin: const EdgeInsets.only(bottom: 12),
@@ -565,6 +588,7 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
       ),
     ],
 
+    // Wind-stability warning when tower height exceeds the ratchet-strap threshold.
     if (widget.hive.requiresSpanifer &&
         !widget.hive.isQuarantined &&
         (!_hasAnyExpandedSection || _towerExpanded)) ...[

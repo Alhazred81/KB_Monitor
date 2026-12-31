@@ -1,7 +1,15 @@
+// ============================================================================
+// hive_tasks_calendar.dart
+//
+// Purpose: Aggregates, normalizes, and groups per-hive open tasks (scheduled
+// treatments, queen caging, escapements, Varroa boards, pollen traps, feeders)
+// into calendar windows, urgency summaries, and batch scheduling operations.
+// ============================================================================
+
 import '../hive_model.dart';
 import 'hive_repository.dart';
 
-/// Egyetlen kaptár adott naptári napra eső feladata a csoportosított naptárban.
+/// A single hive's task entry mapped to a calendar day in the grouped view.
 class HiveCalendarTaskEntry {
   final String taskId;
   final String hiveId;
@@ -25,10 +33,13 @@ class HiveCalendarTaskEntry {
     required this.diffDays,
   });
 
+  /// Returns `true` if this entry represents an explicit scheduled task that
+  /// can be marked completed directly from the calendar.
   bool get isCompletableScheduled => type == 'scheduled';
 }
 
-/// Azonos napra és azonos feladattípusra csoportosított teendő (pl. "Oxálsavas szublimálás — 5 család").
+/// Tasks grouped by calendar day and normalized task type (for example,
+/// "Oxalic acid sublimation — 5 colonies").
 class GroupedCalendarTask {
   final String groupKey;
   final DateTime dayDate;
@@ -52,14 +63,19 @@ class GroupedCalendarTask {
     required this.totalActiveHiveCount,
   });
 
+  /// Number of distinct hives affected by this grouped task.
   int get affectedHiveCount => entries.map((e) => e.hiveId).toSet().length;
 
+  /// Returns `true` when at least 2 active hives exist and every active hive is
+  /// included in this group.
   bool get coversAllHives =>
       totalActiveHiveCount >= 2 && affectedHiveCount >= totalActiveHiveCount;
 
+  /// Returns `true` if at least one entry in the group can be batch-completed.
   bool get hasCompletableScheduledEntries =>
       entries.any((e) => e.isCompletableScheduled);
 
+  /// Ordered list of unique hive display names included in this group.
   List<String> get uniqueHiveNames {
     final seen = <String>{};
     final out = <String>[];
@@ -72,8 +88,8 @@ class GroupedCalendarTask {
   }
 }
 
-/// Egy héten belüli (`diffDays <= 7`, beleértve a lejártakat is) feladatok száma
-/// a kaptárak / feladatok sürgősségi színkódolása szerint lebontva.
+/// Counts of tasks within a 7-day window (`diffDays <= 7`, including overdue
+/// tasks) broken down by urgency color code.
 class WeeklyTaskUrgencyCounts {
   final int red;
   final int orange;
@@ -87,13 +103,17 @@ class WeeklyTaskUrgencyCounts {
     this.green = 0,
   });
 
+  /// Total number of tasks across all urgency levels.
   int get total => red + orange + yellow + green;
 }
 
+/// Calendar aggregation, urgency counting, and batch task scheduling
+/// extensions on [HiveRepository].
 extension HiveTasksCalendarExtension on HiveRepository {
-  /// Összegyűjti az adott kaptár összes nyitott teendőjét (ütemezett kezelések/tervek,
-  /// 3 napos anyazárka nyitás, 24h méhszöktetés, 3 napos varroa tálca, kritikus szirupszint)
-  /// időrendbe rendezve, egységes sürgősségi színkóddal.
+  /// Collects all open tasks for [targetHive] (scheduled treatments/plans,
+  /// acoustic alerts, queen cage release, sunrise escapement harvest, Varroa
+  /// bottom-board checks, and low-syrup refills) sorted chronologically with
+  /// unified urgency color codes.
   List<HiveTaskOverview> getOpenTasksOverviewForHive(
     HiveData targetHive, {
     DateTime? now,
@@ -102,6 +122,8 @@ extension HiveTasksCalendarExtension on HiveRepository {
     final DateTime ref = now ?? DateTime.now();
     final List<HiveTaskOverview> result = [];
 
+    // 1. Explicit incomplete scheduled tasks (skipping legacy escapement rows,
+    // which are computed dynamically from the physical escapement box below).
     for (final t in scheduledTasks) {
       if (t.hiveId == hive.id && !t.isCompleted) {
         if (t.id.contains('ESCAPEMENT') || t.title.contains('Méhszöktetés')) {
@@ -127,6 +149,7 @@ extension HiveTasksCalendarExtension on HiveRepository {
       }
     }
 
+    // 2. Acoustic anomaly detected while hive is under chew-out lock.
     if (hive.isLocked && hive.acousticColonyStatus != 'green') {
       result.add(
         HiveTaskOverview(
@@ -141,6 +164,7 @@ extension HiveTasksCalendarExtension on HiveRepository {
       );
     }
 
+    // 3. Fallback queen cage release task if not already in scheduledTasks.
     if (hive.queenReplacementState == 'introduced_cage') {
       final DateTime cageStart = hive.queenIntroducedAt ?? ref;
       final DateTime dueDate = computeQueenCageDueDate(cageStart);
@@ -164,6 +188,7 @@ extension HiveTasksCalendarExtension on HiveRepository {
       }
     }
 
+    // 4. Escapement box harvest due 1 hour after next sunrise.
     final int escapementIndex = hive.boxes.indexWhere(
       (b) => b.type == 'escapement' || b.name.toLowerCase().contains('szöktet'),
     );
@@ -191,6 +216,7 @@ extension HiveTasksCalendarExtension on HiveRepository {
       );
     }
 
+    // 5. Active Varroa monitoring bottom board inspection task.
     for (final box in hive.boxes) {
       if (box.type == 'bottom' && box.isActive) {
         final DateTime start =
@@ -212,6 +238,7 @@ extension HiveTasksCalendarExtension on HiveRepository {
       }
     }
 
+    // 6. Low feeder syrup warning when automatic/manual feeding is active.
     if (hive.hasFeeder &&
         hive.feederLevelPercent <= 20.0 &&
         hive.feedingMode != 'off') {
@@ -233,6 +260,8 @@ extension HiveTasksCalendarExtension on HiveRepository {
     return result;
   }
 
+  /// Returns the earliest open task overview for [targetHive], or `null` if
+  /// none exist.
   HiveTaskOverview? getNextTaskOverviewForHive(
     HiveData targetHive, {
     DateTime? now,
@@ -241,6 +270,8 @@ extension HiveTasksCalendarExtension on HiveRepository {
     return tasks.isEmpty ? null : tasks.first;
   }
 
+  /// Builds a canonical grouping key for a calendar task from its [type] or
+  /// normalized [rawTitle].
   static String normalizeCalendarTaskKey(String rawTitle, String type) {
     String clean = rawTitle.trim().toLowerCase();
     clean = clean.replaceAll(RegExp(r'\s+'), ' ');
@@ -253,6 +284,7 @@ extension HiveTasksCalendarExtension on HiveRepository {
     return 'title:$clean';
   }
 
+  /// Maps an [urgencyCode] string to a numeric severity rank (6 = highest).
   static int urgencySeverityRank(String urgencyCode) {
     switch (urgencyCode) {
       case 'flashing_red':
@@ -271,8 +303,8 @@ extension HiveTasksCalendarExtension on HiveRepository {
     }
   }
 
-  /// Visszaadja a következő `daysAhead` nap (alapból 7 nap: Ma..+7 nap) ÉS az esetleges lejárt teendők
-  /// CSOPORTOSÍTOTT listáját.
+  /// Returns a grouped list of tasks for the next [daysAhead] days (default 7:
+  /// today through +7 days), optionally including overdue tasks.
   List<GroupedCalendarTask> getGroupedTasksForWindow({
     int daysAhead = 7,
     bool includeOverdue = true,
@@ -295,6 +327,7 @@ extension HiveTasksCalendarExtension on HiveRepository {
         now: ref,
       );
 
+      // Inject daily pollen-trap emptying reminder for active non-quarantined hives.
       if (hive.hasActivePollenTrap && !hive.isQuarantined) {
         final bool alreadyListed = openTasks.any(
           (t) =>
@@ -317,6 +350,7 @@ extension HiveTasksCalendarExtension on HiveRepository {
         }
       }
 
+      // Bucket tasks into OVERDUE or YYYY-MM-DD combined with normalized type/title.
       for (final task in openTasks) {
         final int dDays = task.diffDays;
         if (dDays < 0 && !includeOverdue) continue;
@@ -352,6 +386,7 @@ extension HiveTasksCalendarExtension on HiveRepository {
       }
     }
 
+    // Build GroupedCalendarTask objects and sort by day, urgency, and hive count.
     final List<GroupedCalendarTask> groups = [];
     buckets.forEach((groupKey, entries) {
       entries.sort((a, b) => a.hiveName.compareTo(b.hiveName));
@@ -389,7 +424,8 @@ extension HiveTasksCalendarExtension on HiveRepository {
     return groups;
   }
 
-  /// Holnapi (másnapi, `diffDays == 1`) csoportosított teendők lekérdezése a felugró ablakhoz.
+  /// Returns grouped tasks scheduled specifically for tomorrow (`diffDays == 1`)
+  /// for the daily reminder popup.
   List<GroupedCalendarTask> getTomorrowGroupedTasks({DateTime? now}) {
     return getGroupedTasksForWindow(
       daysAhead: 1,
@@ -398,7 +434,8 @@ extension HiveTasksCalendarExtension on HiveRepository {
     ).where((g) => g.diffDays == 1).toList();
   }
 
-  /// Mai + holnapi csoportosított feladatok száma a térképi Naptár jelvényhez.
+  /// Returns the count of grouped tasks due today, tomorrow, or overdue for
+  /// the map calendar badge.
   int getTodayAndTomorrowGroupedCount({DateTime? now}) {
     return getGroupedTasksForWindow(
       daysAhead: 1,
@@ -407,7 +444,8 @@ extension HiveTasksCalendarExtension on HiveRepository {
     ).length;
   }
 
-  /// Csoportosított feladat összes ütemezett elemének egyszerre történő készre jelentése.
+  /// Aggregates individual task entries over the next 7 days (including
+  /// overdue tasks) into urgency color buckets.
   WeeklyTaskUrgencyCounts getWeeklyTaskCountsByUrgency({DateTime? now}) {
     final groups = getGroupedTasksForWindow(
       daysAhead: 7,
@@ -449,6 +487,9 @@ extension HiveTasksCalendarExtension on HiveRepository {
     );
   }
 
+  /// Marks all completable scheduled entries in [group] as completed, syncs
+  /// changes to Supabase `treatments`, logs history events, and returns the
+  /// number of completed tasks.
   int completeGroupedTask(GroupedCalendarTask group) {
     int completedCount = 0;
     final String todayIso = DateTime.now().toIso8601String().split('T').first;
@@ -493,7 +534,10 @@ extension HiveTasksCalendarExtension on HiveRepository {
     return completedCount;
   }
 
-  /// Új teendő / kezelés ütemezése egyszerre több vagy az ÖSSZES kaptárra (pl. Oxálsavas szublimálás).
+  /// Schedules a new task or treatment simultaneously across multiple or all
+  /// non-quarantined [targetHives] (e.g., apiary-wide oxalic acid sublimation),
+  /// deduplicating existing identical tasks on the same day and batch-posting to
+  /// Supabase. Returns the number of newly scheduled tasks.
   int scheduleBatchTaskForHives({
     required List<HiveData> targetHives,
     required String title,
@@ -514,6 +558,9 @@ extension HiveTasksCalendarExtension on HiveRepository {
     final String dateIso = normDate.toIso8601String().split('T').first;
     final int batchTs = DateTime.now().millisecondsSinceEpoch;
     int added = 0;
+    final List<ScheduledTask> createdTasks = <ScheduledTask>[];
+    final List<Map<String, dynamic>> treatmentRows = <Map<String, dynamic>>[];
+    final List<Map<String, dynamic>> historyRows = <Map<String, dynamic>>[];
 
     for (final rawHive in targetHives) {
       final hive = canonicalHive(rawHive);
@@ -543,30 +590,39 @@ extension HiveTasksCalendarExtension on HiveRepository {
       );
       scheduledTasks.add(task);
       added++;
-
-      postToSupabase('treatments', {
+      createdTasks.add(task);
+      treatmentRows.add({
         'monitor_mac': task.hiveId,
         'category': task.category,
         'treatment_type': task.title,
         'scheduled_date': dateIso,
         'is_completed': false,
         'notes': task.description,
-      }).then((inserted) {
-        final int? newId = (inserted?['id'] as num?)?.toInt();
-        if (newId != null && task.dbId == null) {
-          task.dbId = newId;
-          saveHivesBoxesLocally();
-        }
       });
-
-      logHistoryEvent(
-        hive.id,
-        'feladat_utemezes',
-        'Teendő ütemezve ($dateIso): $cleanTitle',
-      );
+      historyRows.add({
+        'monitor_mac': hive.id,
+        'event_type': 'feladat_utemezes',
+        'description': 'Teendő ütemezve ($dateIso): $cleanTitle',
+      });
     }
 
     if (added > 0) {
+      postBatchToSupabase('treatments', treatmentRows).then((insertedList) {
+        if (insertedList != null) {
+          for (
+            int i = 0;
+            i < insertedList.length && i < createdTasks.length;
+            i++
+          ) {
+            final int? newId = (insertedList[i]['id'] as num?)?.toInt();
+            if (newId != null && createdTasks[i].dbId == null) {
+              createdTasks[i].dbId = newId;
+            }
+          }
+          saveHivesBoxesLocally();
+        }
+      });
+      postBatchToSupabase('history_logs', historyRows);
       saveHivesBoxesLocally();
       notifyHiveChanged();
     }

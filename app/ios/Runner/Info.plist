@@ -7,7 +7,21 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>App</string>
+	<string>KB Monitor</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>A kaptárak, telephelyek és az iránytű megjelenítéséhez szükséges a helymeghatározás.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A kamera a kaptár/fiók QR-kódok beolvasásához, a Varroa atkaszámláláshoz és a fészekkeret vizsgálathoz szükséges.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>A fotókönyvtár elérése a keret- és atkavizsgálati képek betöltéséhez és mentéséhez szükséges.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>A Bluetooth a kaptármonitorok és a SIM7000G központi egység helyszíni párosításához és jelenlét-azonosításához szükséges.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>A Bluetooth a kriptográfiai méhész-jelenlét jeladó működéséhez szükséges.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>A Face ID a gyors és kesztyűbarát méhészeti belépéshez szükséges.</string>
+	<key>NFCReaderUsageDescription</key>
+	<string>Az NFC olvasás az ICODE SLIX keret- és fiókazonosító chipek beolvasásához szükséges.</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

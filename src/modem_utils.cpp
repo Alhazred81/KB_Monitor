@@ -1,8 +1,22 @@
-//modem_utils.cpp
+/**
+ * @file modem_utils.cpp
+ * @brief Low-level AT command UART helpers, error decoders, and signal diagnostics.
+ *
+ * Provides serial RX draining, bounded final-response parsing for AT commands,
+ * 3GPP CMS error code translation, and CSQ signal quality human-readable hints.
+ */
 
 #include "modem_utils.h"
 #include "modem_mgr.h"
 
+/**
+ * @brief Drains and discards any pending bytes on the modem UART for a fixed window.
+ *
+ * Used before issuing a new AT command to prevent stale URCs or leftover responses
+ * from polluting the next command's response parsing.
+ *
+ * @param ms Duration in milliseconds to keep draining incoming bytes.
+ */
 void modemDrain(unsigned long ms) {
   unsigned long start = millis();
   while(millis() - start < ms) {
@@ -11,6 +25,17 @@ void modemDrain(unsigned long ms) {
   }
 }
 
+/**
+ * @brief Reads from the modem UART until a standard final AT result code or timeout.
+ *
+ * Caps buffered output at MAX_AT_RESP_LEN to guard heap memory against runaway
+ * responses, and stops early on OK, ERROR, CME/CMS errors, call-termination tokens,
+ * or optionally the '>' input prompt.
+ *
+ * @param timeoutMs Maximum time to wait for a final response in milliseconds.
+ * @param stopAtPrompt If true, returns immediately when '>' is detected (e.g., SMS body entry).
+ * @return Trimmed response string accumulated from the modem serial port.
+ */
 String modemReadUntilFinal(unsigned long timeoutMs, bool stopAtPrompt) {
   static constexpr size_t MAX_AT_RESP_LEN = 2048;
   String resp = "";
@@ -26,6 +51,7 @@ String modemReadUntilFinal(unsigned long timeoutMs, bool stopAtPrompt) {
       lastByte = millis();
     }
     if(stopAtPrompt && resp.indexOf('>') >= 0) break;
+    // Check for standard AT final result codes and call-state URCs.
     if(resp.indexOf("\r\nOK\r\n") >= 0 || resp.indexOf("\nOK\r\n") >= 0 ||
        resp.indexOf("\r\nERROR\r\n") >= 0 || resp.indexOf("\nERROR\r\n") >= 0 ||
        resp.indexOf("+CMS ERROR") >= 0 || resp.indexOf("+CME ERROR") >= 0 ||
@@ -37,6 +63,13 @@ String modemReadUntilFinal(unsigned long timeoutMs, bool stopAtPrompt) {
   return resp;
 }
 
+/**
+ * @brief Extracts the numeric error code following a "+CME ERROR" or "+CMS ERROR" token.
+ *
+ * @param resp Full AT response string.
+ * @param token Error prefix to locate (e.g. "+CMS ERROR").
+ * @return Parsed integer error code, or -1 if the token/colon is absent.
+ */
 int parseAtErrorCode(const String& resp, const String& token) {
   int p = resp.indexOf(token);
   if(p < 0) return -1;
@@ -45,6 +78,12 @@ int parseAtErrorCode(const String& resp, const String& token) {
   return resp.substring(c + 1).toInt();
 }
 
+/**
+ * @brief Translates a 3GPP TS 27.005 +CMS ERROR numeric code into a diagnostic message.
+ *
+ * @param code Numeric CMS error code returned by the modem.
+ * @return Human-readable Hungarian diagnostic explanation for the UI/logs.
+ */
 String cmsErrorText(int code) {
   switch(code) {
     case 8: return "Operator altal tiltott SMS kuldes.";
@@ -83,6 +122,11 @@ String cmsErrorText(int code) {
   }
 }
 
+/**
+ * @brief Queries modem CSQ signal quality, updates global state, and returns a status hint.
+ *
+ * @return Human-readable signal quality summary string.
+ */
 String signalHint() {
   int csq = modem.getSignalQuality();
   gModem.signalQuality = csq;

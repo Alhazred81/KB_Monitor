@@ -1,6 +1,13 @@
+/// Dialog, bottling, and honey-grading helpers for [ProcessingRoomScreen].
+///
+/// Extends [_ProcessingRoomScreenState] with modal dialogs to add custom honey
+/// types, register honey storage containers, deduct bottling batches, and
+/// grade container moisture, sugar (°Brix), taste, and consistency.
 part of 'processing_room_screen.dart';
 
+/// Extension grouping modal dialogs and processing-room calculation helpers.
 extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
+  /// Displays a dialog to add a new honey variety and persists it to [HiveRepository].
   Future<String?> _showAddHoneyTypeDialog() async {
     final TextEditingController nameCtrl = TextEditingController();
     String? addedName;
@@ -75,9 +82,11 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
         ),
       );
     } finally {
+      // Delay disposal briefly so dialog close animations finish cleanly.
       Future<void>.delayed(const Duration(milliseconds: 300), nameCtrl.dispose);
     }
 
+    // Persist non-empty new honey type and notify the user.
     if (addedName != null && addedName.isNotEmpty) {
       widget.repository.addHoneyType(addedName);
       if (mounted) {
@@ -92,7 +101,9 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
     return addedName;
   }
 
+  /// Displays a dialog to register a new honey storage bucket, can, or drum.
   void _showAddContainerDialog() {
+    // Pre-populate suggested sequential container ID, tare/capacity defaults, and LOT code.
     final int nextNum = _containers.length + 1;
     final TextEditingController idCtrl = TextEditingController(
       text: 'C_${nextNum.toString().padLeft(7, '0')}',
@@ -185,6 +196,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
                       ],
                       onChanged: (val) {
                         if (val != null) {
+                          // Apply preset tare weight and max capacity for the selected container size.
                           setDialogState(() {
                             containerType = val;
                             if (val.startsWith('20L')) {
@@ -341,6 +353,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
                     foregroundColor: Colors.black,
                   ),
                   onPressed: () {
+                    // Construct the new container model, select it as active target, and persist/log it.
                     final newContainer = HoneyContainer(
                       id: idCtrl.text.trim().toUpperCase(),
                       type: containerType,
@@ -393,6 +406,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
         );
       },
     ).whenComplete(() {
+      // Dispose form controllers once the dialog closes.
       idCtrl.dispose();
       tareCtrl.dispose();
       maxCapCtrl.dispose();
@@ -400,6 +414,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
     });
   }
 
+  /// Deducts bottled jar weight from the selected source container and logs a [BottlingRecord].
   void _recordBottling() {
     final int count = int.tryParse(_jarCountCtrl.text.trim()) ?? 0;
     final double jarKg = _jarSizes[_selectedJarLabel] ?? 1.0;
@@ -407,6 +422,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
 
     if (count <= 0) return;
 
+    // Locate the selected source container and ensure sufficient honey weight remains.
     final containerIdx = _containers.indexWhere(
       (c) => c.id == _bottlingSourceId,
     );
@@ -415,6 +431,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
     final source = _containers[containerIdx];
     if (source.currentNetWeightKg < totalRequiredKg) return;
 
+    // Update container remaining weight/status, persist it, and prepend to bottling history.
     _runSetState(() {
       source.currentNetWeightKg = double.parse(
         (source.currentNetWeightKg - totalRequiredKg).toStringAsFixed(2),
@@ -459,6 +476,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
   }
 
 
+  /// Classifies honey [moisture] percentage into a quality tier label and color.
   ({String label, Color color}) _moistureGrade(double moisture) {
     if (moisture <= 0) {
       return (label: 'Nincs megadva', color: Colors.white54);
@@ -475,6 +493,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
     return (label: 'Túl magas (>20%)', color: Colors.redAccent);
   }
 
+  /// Classifies honey sugar concentration ([brix]) into a quality tier label and color.
   ({String label, Color color}) _sugarGrade(double brix) {
     if (brix <= 0) {
       return (label: 'Nincs megadva', color: Colors.white54);
@@ -488,6 +507,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
     return (label: 'Alacsony (<79 °Brix)', color: Colors.amberAccent);
   }
 
+  /// Maps a 5-point sensory rating symbol (`--`, `-`, `0`, `+`, `++`) to its indicator color.
   Color _ratingColor(String rating) {
     switch (rating) {
       case '--':
@@ -504,6 +524,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
     }
   }
 
+  /// Builds a 5-button `--` to `++` sensory rating selector row with a live value badge.
   Widget _buildRatingScaleSelector({
     required String title,
     required IconData icon,
@@ -592,7 +613,9 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
     );
   }
 
+  /// Displays a quality-grading dialog for [container] (moisture %, °Brix, taste, and consistency).
   Future<void> _showContainerGradingDialog(HoneyContainer container) async {
+    // Initialize moisture, sugar, and sensory rating values from existing container data.
     final moistureCtrl = TextEditingController(
       text: container.avgMoisture.toStringAsFixed(1),
     );
@@ -776,6 +799,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
                       foregroundColor: Colors.black,
                     ),
                     onPressed: () {
+                      // Save updated grading metrics to the container, repository, and audit log.
                       _runSetState(() {
                         if (mVal > 0) {
                           container.avgMoisture = double.parse(
@@ -835,6 +859,7 @@ extension _ProcessingRoomDialogs on _ProcessingRoomScreenState {
         },
       );
     } finally {
+      // Defer controller disposal until after the dialog exit animation completes.
       Future<void>.delayed(const Duration(milliseconds: 300), () {
         moistureCtrl.dispose();
         sugarCtrl.dispose();

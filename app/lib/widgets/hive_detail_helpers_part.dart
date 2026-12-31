@@ -1,11 +1,20 @@
+// Shared UI helper methods for HiveDetailSheet.
+// Provides confirmation dialogs for bee-escapement and cleaning supers,
+// overnight countdown badges, box display-name/icon/border resolution, and
+// colony-function badge rendering.
+
 part of 'hive_detail_sheet.dart';
 
+/// UI formatting, status badge, and confirmation dialog helpers for [_HiveDetailSheetState].
 extension _HiveDetailHelpers on _HiveDetailSheetState {
+  /// Prompts the user to confirm completing bee escapement, then removes the
+  /// escapement board and all boxes stacked above it via [repository].
   void _showFinishEscapementConfirmation(
     BuildContext context,
     HiveData hive,
     HiveRepository repository,
   ) {
+    // Count non-roof boxes positioned above the escapement board.
     final int escapementIndex = hive.boxes.indexWhere(
       (b) => b.type == 'escapement' || b.name.toLowerCase().contains('szöktet'),
     );
@@ -129,6 +138,8 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
     );
   }
 
+  /// Prompts the user to confirm removing supers that were placed back on the
+  /// hive for post-extraction cleaning, returning frames to dry storage.
   void _showFinishCleaningSupersConfirmation(
     BuildContext context,
     HiveData hive,
@@ -232,6 +243,8 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
     );
   }
 
+  /// Renders a compact time badge showing whether a cleaning super has reached
+  /// its next-morning sunrise + 1 hour completion target.
   Widget _buildCleaningSuperOvernightBadge(BoxElement box) {
     final DateTime startTime = box.statusUpdatedAt ?? DateTime.now();
     final DateTime dueDate = computeNextMorningEscapementDueDate(
@@ -260,6 +273,8 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
     );
   }
 
+  /// Renders a badge indicating whether an inserted bee-escapement board has
+  /// completed its overnight period (until sunrise + 1 hour).
   Widget _buildEscapementOvernightBadge(BoxElement box) {
     final DateTime startTime = box.statusUpdatedAt ?? DateTime.now();
     final DateTime dueDate = computeNextMorningEscapementDueDate(
@@ -311,6 +326,7 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
     );
   }
 
+  /// Formats the Varroa bottom-board inspection countdown text from [box.statusUpdatedAt].
   String _getBottomBoardStatusText(BoxElement box) {
     if (!box.isActive) {
       return 'Aljdeszka kihúzva';
@@ -335,7 +351,10 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
     }
   }
 
+  /// Maps raw [BoxElement.type] and [BoxElement.name] fields (including legacy
+  /// numeric type codes) to a standardized Hungarian display name.
   String _getBoxDisplayName(BoxElement box) {
+    // Frame boxes resolve dynamically via hive box-role classification.
     if (box.isFrameBox) {
       final String role = widget.hive.resolveBoxRole(box);
       if (role == 'demaree') return 'Fészek (Demaree)';
@@ -408,12 +427,15 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
     return box.name.replaceAll(RegExp(r'\s*\(\s*\)'), '').trim();
   }
 
+  /// Strips parenthetical suffixes from [_getBoxDisplayName] for card titles,
+  /// preserving `(Demaree)` for Demaree brood boxes.
   String _getBoxFormattedTitle(BoxElement box) {
     final raw = _getBoxDisplayName(box);
     if (raw.contains('Demaree')) return 'Fészek (Demaree)';
     return raw.replaceAll(RegExp(r'\s*\([^)]*\)'), '').trim();
   }
 
+  /// Selects the Material icon representing [box] based on its role, type, or name.
   IconData _getBoxIcon(BoxElement box) {
     if (box.isFrameBox) {
       final String role = widget.hive.resolveBoxRole(box);
@@ -474,6 +496,7 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
   }
 
 
+  /// Builds a compact inline telemetry badge pairing [icon] and [value] in [color].
   Widget _buildSensorBadge(IconData icon, String value, Color color) {
     return Row(
       children: [
@@ -491,12 +514,15 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
     );
   }
 
+  /// Computes the border color for a tower box card based on quarantine status,
+  /// hardware state (bottom board due, pollen trap, feeder, escapement), and brood alerts.
   Color _getBoxBorderColor({
     required BoxElement box,
     required bool isEscapedByBoard,
     required bool isDirectlyAboveEscapement,
     required bool isEscapementOverdue,
   }) {
+    // Quarantine overrides all individual element colors.
     if (widget.hive.isQuarantined || box.isQuarantined) {
       return Colors.redAccent;
     }
@@ -586,6 +612,8 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
     return Colors.greenAccent;
   }
 
+  /// Derives a concise lowercase tag summarizing [hive.familyFunction] and
+  /// active colony conditions (e.g., Hans, queen replacement, Demaree, pollen).
   String _getShortFamilyFunctionWord(HiveData hive) {
     final String raw = hive.familyFunction.trim().toLowerCase();
     final String cat = normalizeHiveFamilyFunctionCategory(hive.familyFunction);
@@ -639,6 +667,7 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
     return firstWord.isNotEmpty ? firstWord.toLowerCase() : 'méz';
   }
 
+  /// Renders a color-coded pill badge showing the hive's short colony function label.
   Widget _buildFamilyFunctionBadge(HiveData hive) {
     final String label = _getShortFamilyFunctionWord(hive);
     final Color color = label == 'Hans' || label == 'anyacsere'

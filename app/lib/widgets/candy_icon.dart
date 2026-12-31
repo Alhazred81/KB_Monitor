@@ -1,26 +1,32 @@
+// Custom vector candy icon and 5-level syrup feeder status color/label helpers.
+// Used across hive cards, tower views, and feeder detail panels to visualize
+// syrup reservoir status (including blinking red emergency pump lockout).
+
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
-/// 5-fokozatú szirup státusz színek helper
+/// Returns the semantic color corresponding to a 5-level syrup feeder [status]
+/// (`green`, `yellow`, `orange`, `red`, `blinking_red`, or `off`).
 Color getSyrupStatusColor(String status) {
   switch (status.toLowerCase()) {
     case 'green':
-      return const Color(0xFF00E676); // Élénk zöld (OK, szint > 50%)
+      return const Color(0xFF00E676); // Bright green (OK, level > 50%)
     case 'yellow':
-      return const Color(0xFFFFD600); // Sárga (Figyelmeztetés, 20-50%)
+      return const Color(0xFFFFD600); // Yellow (Warning, 20-50%)
     case 'orange':
-      return const Color(0xFFFF9100); // Narancs (Alacsony < 20% / SZTOJ várakozó)
+      return const Color(0xFFFF9100); // Orange (Low < 20% / SZTOJ waiting)
     case 'red':
-      return const Color(0xFFFF1744); // Piros (Üres etető / Töltésre kész)
+      return const Color(0xFFFF1744); // Red (Empty feeder / Ready for refill)
     case 'blinking_red':
-      return const Color(0xFFFF0033); // Villogó piros (Vészleállítás, timeout, szivattyú tiltva)
+      return const Color(0xFFFF0033); // Blinking red (Emergency stop, timeout, pump disabled)
     case 'off':
-      return Colors.blueGrey; // Kikapcsolva
+      return Colors.blueGrey; // Disabled / off
     default:
       return const Color(0xFF00E676);
   }
 }
 
+/// Returns a human-readable Hungarian status label for the given syrup feeder [status].
 String getSyrupStatusLabel(String status) {
   switch (status.toLowerCase()) {
     case 'green':
@@ -40,11 +46,20 @@ String getSyrupStatusLabel(String status) {
   }
 }
 
-/// Cukorka (szaloncukor / wrapped candy) vektoros ikon a szirupadagolóhoz
+/// Vector wrapped-candy icon representing the syrup feeder.
+/// Automatically resolves status color from [status] (unless [color] is explicitly set)
+/// and blinks when [status] is `'blinking_red'` and [animateBlink] is true.
 class CandyIcon extends StatefulWidget {
+  /// Width and height of the square icon canvas.
   final double size;
+
+  /// Explicit override color; if null, falls back to [status] color or amberAccent.
   final Color? color;
-  final String? status; // Ha megadjuk, automatikusan a zöld/sárga/narancs/piros/villogó piros színt veszi fel
+
+  /// Optional feeder status string (`green`, `yellow`, `orange`, `red`, `blinking_red`, `off`).
+  final String? status;
+
+  /// Whether `'blinking_red'` should animate opacity continuously.
   final bool animateBlink;
 
   const CandyIcon({
@@ -73,11 +88,13 @@ class _CandyIconState extends State<CandyIcon>
   @override
   void didUpdateWidget(covariant CandyIcon oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Start or stop blinking whenever the status prop changes.
     if (oldWidget.status != widget.status) {
       _checkBlinkState();
     }
   }
 
+  /// Synchronizes the repeating opacity animation controller with the current blink state.
   void _checkBlinkState() {
     final bool isBlinkingRed = (widget.status == 'blinking_red');
     if (isBlinkingRed && widget.animateBlink) {
@@ -131,6 +148,8 @@ class _CandyIconState extends State<CandyIcon>
   }
 }
 
+/// CustomPainter that draws a tilted wrapped candy with pleated side wrappers,
+/// diagonal white stripes, highlight sheen, and twist-knot accents.
 class _CandyPainter extends CustomPainter {
   final Color color;
 
@@ -144,12 +163,12 @@ class _CandyPainter extends CustomPainter {
     final double cy = h / 2.0;
 
     canvas.save();
-    // Enyhe 15 fokos dőlés a természetes, játékos szaloncukor hatáshoz
+    // Apply a slight 15-degree counter-clockwise tilt for a playful wrapped-candy look.
     canvas.translate(cx, cy);
     canvas.rotate(-math.pi / 12.0);
     canvas.translate(-cx, -cy);
 
-    // Színek és ecsetek
+    // Configure fill, outline, fold, stripe, and knot paints scaled to icon size.
     final Paint fillPaint = Paint()
       ..color = color
       ..style = PaintingStyle.fill;
@@ -176,45 +195,45 @@ class _CandyPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = math.max(1.0, w * 0.04);
 
-    // 1. BAL OLDALI CSOMAGOLÓVÉG (Klasszikus fodros / csavart szárny)
+    // 1. Left wrapper wing (classic pleated / twisted tail).
     final double leftKnotX = cx - w * 0.22;
     final Path leftWrapper = Path();
     leftWrapper.moveTo(leftKnotX, cy - h * 0.08);
-    leftWrapper.lineTo(cx - w * 0.46, cy - h * 0.32); // felső csúcs
-    leftWrapper.lineTo(cx - w * 0.40, cy - h * 0.16); // felső hullám
-    leftWrapper.lineTo(cx - w * 0.48, cy);             // középső csúcs
-    leftWrapper.lineTo(cx - w * 0.40, cy + h * 0.16); // alsó hullám
-    leftWrapper.lineTo(cx - w * 0.46, cy + h * 0.32); // alsó csúcs
+    leftWrapper.lineTo(cx - w * 0.46, cy - h * 0.32); // top peak
+    leftWrapper.lineTo(cx - w * 0.40, cy - h * 0.16); // upper wave
+    leftWrapper.lineTo(cx - w * 0.48, cy);             // center peak
+    leftWrapper.lineTo(cx - w * 0.40, cy + h * 0.16); // lower wave
+    leftWrapper.lineTo(cx - w * 0.46, cy + h * 0.32); // bottom peak
     leftWrapper.lineTo(leftKnotX, cy + h * 0.08);
     leftWrapper.close();
 
     canvas.drawPath(leftWrapper, fillPaint);
     canvas.drawPath(leftWrapper, darkOutline);
-    // Redők
+    // Draw crease lines radiating from the left twist knot.
     canvas.drawLine(Offset(leftKnotX, cy), Offset(cx - w * 0.42, cy - h * 0.14), wrapperFoldPaint);
     canvas.drawLine(Offset(leftKnotX, cy), Offset(cx - w * 0.44, cy), wrapperFoldPaint);
     canvas.drawLine(Offset(leftKnotX, cy), Offset(cx - w * 0.42, cy + h * 0.14), wrapperFoldPaint);
 
-    // 2. JOBB OLDALI CSOMAGOLÓVÉG (Klasszikus fodros / csavart szárny)
+    // 2. Right wrapper wing (mirrored pleated tail).
     final double rightKnotX = cx + w * 0.22;
     final Path rightWrapper = Path();
     rightWrapper.moveTo(rightKnotX, cy - h * 0.08);
-    rightWrapper.lineTo(cx + w * 0.46, cy - h * 0.32); // felső csúcs
-    rightWrapper.lineTo(cx + w * 0.40, cy - h * 0.16); // felső hullám
-    rightWrapper.lineTo(cx + w * 0.48, cy);             // középső csúcs
-    rightWrapper.lineTo(cx + w * 0.40, cy + h * 0.16); // alsó hullám
-    rightWrapper.lineTo(cx + w * 0.46, cy + h * 0.32); // alsó csúcs
+    rightWrapper.lineTo(cx + w * 0.46, cy - h * 0.32); // top peak
+    rightWrapper.lineTo(cx + w * 0.40, cy - h * 0.16); // upper wave
+    rightWrapper.lineTo(cx + w * 0.48, cy);             // center peak
+    rightWrapper.lineTo(cx + w * 0.40, cy + h * 0.16); // lower wave
+    rightWrapper.lineTo(cx + w * 0.46, cy + h * 0.32); // bottom peak
     rightWrapper.lineTo(rightKnotX, cy + h * 0.08);
     rightWrapper.close();
 
     canvas.drawPath(rightWrapper, fillPaint);
     canvas.drawPath(rightWrapper, darkOutline);
-    // Redők
+    // Draw crease lines radiating from the right twist knot.
     canvas.drawLine(Offset(rightKnotX, cy), Offset(cx + w * 0.42, cy - h * 0.14), wrapperFoldPaint);
     canvas.drawLine(Offset(rightKnotX, cy), Offset(cx + w * 0.44, cy), wrapperFoldPaint);
     canvas.drawLine(Offset(rightKnotX, cy), Offset(cx + w * 0.42, cy + h * 0.14), wrapperFoldPaint);
 
-    // 3. KÖZÉPSŐ CUKORKA TEST (Kerekded, telt bonbon forma)
+    // 3. Center candy body (rounded pill-shaped bonbon).
     final Rect bodyRect = Rect.fromCenter(
       center: Offset(cx, cy),
       width: w * 0.50,
@@ -225,14 +244,13 @@ class _CandyPainter extends CustomPainter {
       Radius.circular(h * 0.24),
     );
 
-    // Árnyékolt / telített cukorka test
     canvas.drawRRect(bodyRRect, fillPaint);
 
-    // 4. BOLD FEHÉR CSÍKOZÁS (Klasszikus cukorka spirál)
+    // 4. Bold diagonal white stripes clipped to the candy body.
     canvas.save();
     canvas.clipRRect(bodyRRect);
 
-    // 3 ferde csík a testen
+    // Three diagonal stripes across the candy body.
     canvas.drawLine(
       Offset(cx - w * 0.16, cy + h * 0.30),
       Offset(cx - w * 0.02, cy - h * 0.30),
@@ -249,7 +267,7 @@ class _CandyPainter extends CustomPainter {
       whiteStripePaint,
     );
 
-    // Felső fényív
+    // Top specular highlight line.
     final Paint shinePaint = Paint()
       ..color = Colors.white.withAlpha(140)
       ..style = PaintingStyle.stroke
@@ -263,10 +281,10 @@ class _CandyPainter extends CustomPainter {
 
     canvas.restore();
 
-    // Test kontúr
+    // Candy body outline.
     canvas.drawRRect(bodyRRect, darkOutline);
 
-    // 5. CSOMÓK A CSAVARÁSNÁL
+    // 5. Twist-knot accents at both ends of the body.
     canvas.drawLine(
       Offset(leftKnotX, cy - h * 0.12),
       Offset(leftKnotX, cy + h * 0.12),

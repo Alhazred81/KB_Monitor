@@ -1,12 +1,28 @@
+// ============================================================================
+// hive_repository_health.dart
+//
+// Purpose: Provides Supabase connectivity diagnostics, health checks,
+// biological/hardware status evaluation (escapements, Varroa trap frames,
+// pollen traps), physical device placement normalization, NFC/QR lookup, and
+// Supabase REST payload serialization helpers for HiveRepository.
+// ============================================================================
+
 part of 'hive_repository.dart';
 
+/// Connectivity checks, biological/hardware state evaluation, NFC lookup, and
+/// Supabase payload builders for [HiveRepository].
 extension HiveRepositoryHealth on HiveRepository {
+  /// Updates and persists the Supabase project URL and anonymous key, resets
+  /// cached schema incompatibilities, refreshes notification subscriptions, and
+  /// logs the configuration change.
   Future<void> setSupabaseConfig(String url, String anonKey) async {
     _supabaseUrl = HiveRepository.normalizeSupabaseUrl(url);
     _supabaseAnonKey = anonKey.trim();
     resetUnsupportedColumnsCache();
     final prefs = await getPrefs();
     await prefs.setString('supabase_url', _supabaseUrl);
+    // Persist the anon key in secure storage (or remove it when cleared),
+    // cleaning up any legacy SharedPreferences entry at the same time.
     if (_supabaseAnonKey.isNotEmpty) {
       await SecureKvStore.instance.write(
         'supabase_anon_key',
@@ -28,6 +44,9 @@ extension HiveRepositoryHealth on HiveRepository {
     _notifyListeners();
   }
 
+  /// Performs an active read probe against the Supabase `monitors` table to
+  /// verify URL, API key, and network reachability. Triggers offline queue
+  /// synchronization when the probe succeeds and pending items exist.
   Future<Map<String, dynamic>> testSupabaseConnection() async {
     resetUnsupportedColumnsCache();
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
@@ -75,6 +94,9 @@ extension HiveRepositoryHealth on HiveRepository {
     }
   }
 
+  /// Lightweight periodic health check executed while the app is in the
+  /// foreground and not already syncing. Transitions online/offline state and
+  /// flushes pending sync work upon recovery.
   Future<void> checkConnectionHealth() async {
     if (_isSyncing || !_isAppInForeground) return;
     if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
@@ -122,6 +144,8 @@ extension HiveRepositoryHealth on HiveRepository {
   }
 
 
+  /// Returns `true` if [targetHive] currently has an active bee escapement
+  /// board installed (matched by type or Hungarian name variants).
   bool hasActiveEscapement(HiveData targetHive) {
     final HiveData hive = _canonicalHive(targetHive);
     return hive.boxes.any(
@@ -132,8 +156,8 @@ extension HiveRepositoryHealth on HiveRepository {
     );
   }
 
-  /// A kaptárban jelenleg bent lévő aktív atkacsapda (here) keretek listája.
-  /// Csak akkor ad vissza elemeket, ha a keretmenedzsment aktív.
+  /// List of active Varroa trap (drone comb) frames currently placed inside
+  /// [targetHive]. Returns an empty list when frame management is disabled.
   List<BeeFrame> getActiveVarroaTrapFramesForHive(HiveData targetHive) {
     if (!frameManagementEnabled) return const <BeeFrame>[];
     final HiveData hive = _canonicalHive(targetHive);
@@ -147,10 +171,10 @@ extension HiveRepositoryHealth on HiveRepository {
         .toList();
   }
 
-  /// Az időjárás-állomás adatai alapján kiszámítja az üresen betett atkacsapda
-  /// kiépítési korrekcióját napokban (`-1` .. `+3` nap).
-  /// Csak a behelyezést követő első 5 nap (lépépítés + petézés) időjárását veszi figyelembe;
-  /// a lezárt fiasítás fejlődése már a fészek hőmérsékletén zajlik.
+  /// Computes the comb-building weather correction in days (`-1` to `+3` days)
+  /// for an empty Varroa trap frame using weather station logs.
+  /// Only evaluates the first 5 days after placement (comb construction + egg
+  /// laying); sealed brood develops at regulated brood-nest temperature.
   int computeVarroaTrapWeatherOffsetDays(BeeFrame frame) {
     if (frame.functionType != 'atkacsapda' || frame.status != 'kaptarban') {
       return 0;
@@ -162,6 +186,7 @@ extension HiveRepositoryHealth on HiveRepository {
     final DateTime rawEnd = placedAt.add(const Duration(days: 5));
     final DateTime windowEnd = rawEnd.isBefore(now) ? rawEnd : now;
 
+    // Filter weather samples to the first 5 days and daytime/foraging hours.
     final List<WeatherLogPoint> daytimeSamples = weatherLogs.where((p) {
       final DateTime ts = p.timestamp.toLocal();
       if (ts.isBefore(placedAt) || ts.isAfter(windowEnd)) return false;
@@ -184,7 +209,7 @@ extension HiveRepositoryHealth on HiveRepository {
       return 0;
     }
 
-    // Ha még nincs naplózott ablak, az aktuális időjárás-állomás adatai alapján becsülünk
+    // If no logged weather window exists yet, estimate from live station readings.
     final StationData ws = _weatherStation;
     if (ws.rainAmount >= 0.5 || ws.temp < 12.0 || ws.windSpeed >= 9.0) {
       return 3;
@@ -198,6 +223,7 @@ extension HiveRepositoryHealth on HiveRepository {
     return 0;
   }
 
+  /// Returns the weather-adjusted traffic-light severity level for [frame].
   String getFrameTrafficLightLevel(BeeFrame frame) {
     final int offset = computeVarroaTrapWeatherOffsetDays(frame);
     return frame.trafficLightLevelWithOffset(
@@ -207,6 +233,7 @@ extension HiveRepositoryHealth on HiveRepository {
     );
   }
 
+  /// Returns a human-readable weather-adjusted traffic-light summary for [frame].
   String getFrameTrafficLightSummary(BeeFrame frame) {
     final int offset = computeVarroaTrapWeatherOffsetDays(frame);
     return frame.trafficLightSummaryWithOffset(
@@ -216,9 +243,9 @@ extension HiveRepositoryHealth on HiveRepository {
     );
   }
 
-  /// Kaptár-szintű atkacsapda riasztási szint ('red' | 'yellow' | null).
-  /// A többi kerettípus (fészek, méztér stb.) szándékosan NEM hat a kaptár állapotára,
-  /// csak az időkritikus atkacsapda (herefiasítás kelése előtt).
+  /// Hive-level Varroa trap alert level (`'red'`, `'yellow'`, or `null`).
+  /// Other frame types (brood, honey super, etc.) intentionally do NOT affect
+  /// hive status—only time-critical Varroa traps before drone emergence.
   String? getHiveVarroaTrapAlertLevel(HiveData targetHive) {
     final List<BeeFrame> traps = getActiveVarroaTrapFramesForHive(targetHive);
     if (traps.isEmpty) return null;
@@ -231,6 +258,7 @@ extension HiveRepositoryHealth on HiveRepository {
     return hasYellow ? 'yellow' : null;
   }
 
+  /// Returns `true` if [targetHive] has an active pollen trap component.
   bool hasActivePollenTrapForHive(HiveData targetHive) {
     final HiveData hive = _canonicalHive(targetHive);
     return hive.boxes.any(
@@ -243,6 +271,9 @@ extension HiveRepositoryHealth on HiveRepository {
     );
   }
 
+  // Reverts a hive's `familyFunction` back to `'méz'` if it is still labeled
+  // as a pollen producer despite no active pollen trap being present, unless
+  // protected by quarantine, queen replacement, or Demaree state.
   bool _reconcileInactivePollenFunction(
     HiveData hive, {
     bool markDirty = false,
@@ -273,6 +304,8 @@ extension HiveRepositoryHealth on HiveRepository {
     return false;
   }
 
+  /// Returns `true` if an escapement board in [targetHive] has reached or
+  /// passed its sunrise-based harvest due time at [now].
   bool isEscapementFlashingRed(HiveData targetHive, {DateTime? now}) {
     final HiveData hive = _canonicalHive(targetHive);
     final DateTime ref = now ?? DateTime.now();
@@ -294,6 +327,9 @@ extension HiveRepositoryHealth on HiveRepository {
     return false;
   }
 
+  // Positions the central syrup pump, waterer, and weather station adjacent to
+  // the easternmost valid hives when uninitialized, still at legacy default
+  // coordinates, or located too far from the apiary. Avoids overlapping hives.
   bool _ensureSyrupPumpNearHives({bool syncDb = false}) {
     if (_hives.isEmpty) return false;
     final validHives = _hives
@@ -327,6 +363,8 @@ extension HiveRepositoryHealth on HiveRepository {
       return false;
     }
 
+    // Compute the average latitude of the easternmost hive column and place
+    // auxiliary equipment slightly to the east without colliding with any hive.
     double maxLng = validHives.first.location.longitude;
     for (final h in validHives) {
       if (h.location.longitude > maxLng) {
@@ -385,6 +423,8 @@ extension HiveRepositoryHealth on HiveRepository {
     return true;
   }
 
+  // Builds Supabase REST request headers, preferring the authenticated user's
+  // JWT access token when user management is active and falling back to anonKey.
   Map<String, String> get _headers {
     final auth = AuthService.instance;
     final String bearer =
@@ -401,6 +441,8 @@ extension HiveRepositoryHealth on HiveRepository {
     };
   }
 
+  // Normalizes a scanned NFC UID hex token and flips little-endian 8-byte
+  // ISO 15693 UIDs (ending in `E0`) into standard big-endian `E0...` order.
   static String _normalizeNfcLookupToken(String raw) {
     final String clean = raw
         .trim()
@@ -418,6 +460,9 @@ extension HiveRepositoryHealth on HiveRepository {
     return clean;
   }
 
+  /// Searches all hives and their stacked box elements (primary and secondary
+  /// codes) for a match with [scannedCode]. Returns a [HiveData], a map of
+  /// `{'hive': HiveData, 'box': BoxElement}`, or `null`.
   dynamic findElementByCode(String scannedCode) {
     final cleanCode = scannedCode.trim();
     if (cleanCode.isEmpty) return null;
@@ -445,7 +490,8 @@ extension HiveRepositoryHealth on HiveRepository {
     return null;
   }
 
-  /// Kaptár, kaptárelem vagy regisztrált SLIX keret keresése egyetlen NFC olvasásból.
+  /// Resolves a hive, box element, or registered SLIX frame from a single
+  /// NFC scan ([rawUid]). Falls back to frame lookup if no hive/box matches.
   dynamic findElementOrFrameByNfc(String rawUid) {
     final direct = findElementByCode(rawUid);
     if (direct != null) return direct;
@@ -464,6 +510,8 @@ extension HiveRepositoryHealth on HiveRepository {
     return null;
   }
 
+  // Serializes a HiveData instance into the column map expected by the
+  // Supabase `monitors` table (timestamps converted to UTC ISO-8601).
   Map<String, dynamic> _buildMonitorPayload(HiveData hive) => {
     'hive_number': sanitizeHiveDisplayName(hive.name),
     'status': hive.status,
@@ -513,6 +561,8 @@ extension HiveRepositoryHealth on HiveRepository {
     'updated_at': hive.updatedAt.toUtc().toIso8601String(),
   };
 
+  // Serializes a BoxElement instance and its vertical tower stack index into
+  // the column map expected by the Supabase `bodies` table.
   Map<String, dynamic> _buildBodyPayload(
     String monitorMac,
     BoxElement box,

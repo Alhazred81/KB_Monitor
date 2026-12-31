@@ -1,3 +1,7 @@
+// Server and Weather Station Configuration Screen:
+// Hosts a 7-tab management interface covering system overview/weather telemetry,
+// Wi-Fi/AP, sensors, GSM/SIM, IoT/cloud sync, notifications, and diagnostics.
+
 import 'package:flutter/material.dart';
 
 import '../services/hive_repository.dart';
@@ -5,7 +9,10 @@ import '../widgets/serverconfigform.dart';
 import 'ble_pairing_screen.dart';
 import 'weather_history_screen.dart';
 
+/// Multi-tab configuration screen for the ESP32/SIM7000G server, connected
+/// weather station telemetry, and BLE pairing workflow.
 class ServerAndWeatherConfigScreen extends StatefulWidget {
+  /// Optional tab index selected when opening this screen.
   final int initialTabIndex;
 
   const ServerAndWeatherConfigScreen({super.key, this.initialTabIndex = 0});
@@ -15,6 +22,7 @@ class ServerAndWeatherConfigScreen extends StatefulWidget {
       _ServerAndWeatherConfigScreenState();
 }
 
+/// State managing the 7-section [TabController] and the expandable weather card.
 class _ServerAndWeatherConfigScreenState
     extends State<ServerAndWeatherConfigScreen>
     with SingleTickerProviderStateMixin {
@@ -24,8 +32,9 @@ class _ServerAndWeatherConfigScreenState
   @override
   void initState() {
     super.initState();
+    // Initialize the 7 configuration tabs matching the embedded web portal layout.
     _tabController = TabController(
-      length: 7, // 7 különböző fül a témák szerint (mint a weboldalon)
+      length: 7,
       vsync: this,
       initialIndex: widget.initialTabIndex,
     );
@@ -41,6 +50,7 @@ class _ServerAndWeatherConfigScreenState
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFF111827),
+      // AppBar with BLE pairing shortcut and scrollable 7-tab navigation bar.
       appBar: AppBar(
         title: const Text('Szerver & Rendszer Konfig'),
         backgroundColor: const Color(0xFF1a1a2e),
@@ -62,7 +72,7 @@ class _ServerAndWeatherConfigScreenState
         bottom: TabBar(
           controller: _tabController,
           isScrollable:
-              true, // Mivel sok tab van, oldalt iranyban lathatóan görgethető
+              true, // Allow horizontal scrolling so all 7 tab labels remain readable.
           indicatorColor: const Color(0xFF10b981),
           labelColor: Colors.white,
           unselectedLabelColor: Colors.white60,
@@ -80,10 +90,11 @@ class _ServerAndWeatherConfigScreenState
       body: TabBarView(
         controller: _tabController,
         children: [
-          // ─── 1. ÁTTEKINTÉS & IDŐJÁRÁS-ÁLLOMÁS FÜL ───
+          // ─── Tab 1: System Overview & Weather Station Telemetry ───
           ListView(
             padding: const EdgeInsets.all(16.0),
             children: [
+              // Server connectivity & live Supabase sync status card.
               Card(
                 color: const Color(0xFF1f2937),
                 shape: RoundedRectangleBorder(
@@ -160,6 +171,7 @@ class _ServerAndWeatherConfigScreenState
               ),
               const SizedBox(height: 16),
 
+              // Collapsible weather station telemetry card with history & settings shortcuts.
               GestureDetector(
                 onTap: () {
                   setState(() {
@@ -275,7 +287,7 @@ class _ServerAndWeatherConfigScreenState
                               ),
                               onPressed: () => _tabController.animateTo(
                                 2,
-                              ), // Átugrás a Szenzorok fülre
+                              ), // Jump directly to the Sensors configuration tab.
                               icon: const Icon(
                                 Icons.settings_applications,
                                 color: Colors.white,
@@ -295,28 +307,29 @@ class _ServerAndWeatherConfigScreenState
             ],
           ),
 
-          // ─── 2. FÜL: WI-FI & AP BEÁLLÍTÁSOK ───
+          // ─── Tab 2: Wi-Fi & Access Point Settings ───
           const ServerConfigForm(section: 'wifi'),
 
-          // ─── 3. FÜL: SZENZOROK & RS485 ───
+          // ─── Tab 3: Sensors & RS485 Bus ───
           const ServerConfigForm(section: 'sensors'),
 
-          // ─── 4. FÜL: GSM & SIM ───
+          // ─── Tab 4: GSM & SIM Modem Settings ───
           const ServerConfigForm(section: 'gsm'),
 
-          // ─── 5. FÜL: IOT & SUPABASE ───
+          // ─── Tab 5: IoT & Supabase Cloud Sync ───
           const ServerConfigForm(section: 'iot'),
 
-          // ─── 6. FÜL: JELENTÉSEK & NTFY ───
+          // ─── Tab 6: Reports & ntfy Notifications ───
           const ServerConfigForm(section: 'reports'),
 
-          // ─── 7. FÜL: DIAGNOSZTIKA & LOGOK ───
+          // ─── Tab 7: Diagnostics & System Logs ───
           const ServerConfigForm(section: 'diag'),
         ],
       ),
     );
   }
 
+  /// Builds a single key-value telemetry row with a colored leading icon.
   Widget _buildSensorRow(
     IconData icon,
     String label,

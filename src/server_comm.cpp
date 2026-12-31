@@ -1,3 +1,13 @@
+/**
+ * @file server_comm.cpp
+ * @brief Monitor-side ESP-NOW server discovery, encrypted telemetry, deep sleep, and anti-theft state machine.
+ *
+ * Runs exclusively on `ROLE_MONITOR` nodes. Coordinates KBR2-encrypted ESP-NOW server
+ * discovery and `comm_ack` synchronization (time, sleep interval, BLE keyring chunks),
+ * multi-sample MPU6050 tilt/wind-gust filtering, local Hall/BLE disarm verification,
+ * deep-sleep scheduling, and persistent RTC/NVS stolen AirTag/Find-Hub/SOS beacon mode.
+ */
+
 #include "config.h"
 
 #if CURRENT_DEVICE_ROLE == ROLE_MONITOR
@@ -15,6 +25,7 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <Wire.h>
+#include <driver/gpio.h>
 #include <esp_now.h>
 #include <esp_sleep.h>
 #include <esp_wifi.h>
@@ -33,7 +44,7 @@ Preferences serverPrefs;
 volatile bool gPairingSuccess = false;
 uint8_t gMonitorId = 1;
 
-// ─── ESP-NOW comm_ack Vételi Szinkron Állapot ──────────────────────────────
+// ─── ESP-NOW comm_ack Receive Synchronization State ───────────────────────
 static volatile bool     sAckReceived = false;
 static volatile bool     sAckBossPresent = false;
 RTC_DATA_ATTR static uint32_t sAckSleepSec = 300;
@@ -42,7 +53,7 @@ RTC_DATA_ATTR static uint16_t sRtcAcousticMin = 60;
 static volatile uint8_t  sDiscoveredServerMac[6] = {0};
 static volatile bool     sDiscoveredMacValid = false;
 
-// ─── Deep-Sleep Ciklusokon Átívelő Lopás / AirTag Állapotgép (RTC + NVS) ────
+// ─── Theft / AirTag State Machine Persisted Across Deep Sleep (RTC + NVS) ────
 RTC_DATA_ATTR static bool     sRtcStolenAirtagActive   = false;
 RTC_DATA_ATTR static bool     sRtcPendingTiltWatchdog  = false;
 RTC_DATA_ATTR static uint8_t  sRtcWatchdogChecksCount  = 0;
@@ -58,6 +69,9 @@ RTC_DATA_ATTR static float    sRtcBaseAx = 0.0f;
 RTC_DATA_ATTR static float    sRtcBaseAy = 0.0f;
 RTC_DATA_ATTR static float    sRtcBaseAz = 1.0f;
 
+/**
+ * @brief Legacy packed pairing payload layout.
+ */
 #pragma pack(push, 1)
 struct PairingData {
     uint32_t magic;
@@ -69,6 +83,9 @@ struct PairingData {
 };
 #pragma pack(pop)
 
+/**
+ * @brief Persists the stolen-mode latch to NVS so power-cycling the battery cannot clear it.
+ */
 static void saveStolenLatchToNvs(bool active) {
     Preferences p;
     if (p.begin("theft_cfg", false)) {
@@ -80,6 +97,9 @@ static void saveStolenLatchToNvs(bool active) {
     }
 }
 
+/**
+ * @brief Reads the persisted stolen-mode latch from NVS.
+ */
 static bool loadStolenLatchFromNvs() {
     Preferences p;
     bool active = false;
@@ -90,17 +110,27 @@ static bool loadStolenLatchFromNvs() {
     return active;
 }
 
+/**
+ * @brief Returns true if the monitor is currently in stolen-beacon mode.
+ */
 bool isStolenAirtagModeActive() {
     return sRtcStolenAirtagActive;
 }
 
+/**
+ * @brief Samples the monitor battery voltage in millivolts using a trimmed-mean filter.
+ *
+ * Performs 4 warm-up reads for the high-impedance divider S&H capacitor, collects 32
+ * eFuse-calibrated mV samples, discards the 6 lowest and 6 highest outliers, scales the
+ * 1:2 voltage divider by 2, and falls back to `sRtcLastBattMv` on out-of-range readings.
+ */
 static uint16_t readMonitorBatteryMv() {
 #ifdef PIN_BAT_ADC
-    // Terepre optimalizált, tüskeszűrt (trimmed mean) akkufeszültség-mérés:
-    // • Bemelegítő (eldobott) olvasások a nagyimpedanciás osztó S&H kondijának beállásához
-    // • 32 gyári eFuse kalibrált mV mérés ~64 ms alatt (bőven belefér a 10–15 mp hallgatózásba)
-    // • Sorba rendezés + alsó/felső 6 szélsőérték eldobása (RF tüske / kontakthiba szűrés)
-    // • Középső 20 minta átlaga × 2 (1:2 osztó) + plauzibilitás-védelem RTC visszaeséssel
+    // Field-hardened trimmed-mean battery measurement:
+    // - 4 warm-up reads to settle the high-impedance voltage divider S&H capacitor
+    // - 32 eFuse-calibrated mV samples (~64 ms)
+    // - In-place sort and discard top/bottom 6 outliers to reject RF spikes
+    // - Average middle 20 samples x2 (1:2 divider) with plausibility check & RTC fallback
     pinMode(PIN_BAT_ADC, INPUT);
     analogSetPinAttenuation(PIN_BAT_ADC, ADC_11db);
 
@@ -117,7 +147,7 @@ static uint16_t readMonitorBatteryMv() {
         delay(2);
     }
 
-    // Egyszerű helyben rendezés (32 elem -> elhanyagolható CPU idő)
+    // Simple in-place selection sort (32 elements -> negligible CPU overhead).
     for (int i = 0; i < kSamples - 1; i++) {
         for (int j = i + 1; j < kSamples; j++) {
             if (samples[j] < samples[i]) {
@@ -135,11 +165,11 @@ static uint16_t readMonitorBatteryMv() {
     const uint32_t count = static_cast<uint32_t>(kSamples - 2 * kTrim);
     const uint32_t mv = ((sumMv + (count / 2)) / count) * 2UL;
 
-    // Csak érvényes Li-ion / LiFePO4 tartományt fogadunk el
+    // Accept only plausible Li-ion / LiFePO4 pack voltages.
     if (mv >= 2500UL && mv <= 4500UL) {
         return static_cast<uint16_t>(mv);
     }
-    // Ha hibás/lebegő mérést kapunk, ne okozzon fals riasztást: maradjunk az utolsó jó RTC értéknél
+    // Reject floating/glitch readings by keeping the last valid RTC measurement.
     if (sRtcLastBattMv >= 2500U && sRtcLastBattMv <= 4500U) {
         return sRtcLastBattMv;
     }
@@ -147,63 +177,63 @@ static uint16_t readMonitorBatteryMv() {
     return (sRtcLastBattMv >= 2500U && sRtcLastBattMv <= 4500U) ? sRtcLastBattMv : 4100;
 }
 
+// STAB-FW-01: The Wi-Fi ESP-NOW callback performs ONLY raw byte copying.
+// AES-GCM decryption, JSON parsing, settimeofday(), and NVS writes execute on loopTask
+// so esp_deep_sleep_start() can never interrupt an in-flight NVS flash write.
+static uint8_t sPendingRxMac[6] = {0};
+static uint8_t sPendingRxBuf[250] = {0};
+static volatile uint16_t sPendingRxLen = 0;
+static volatile bool sPendingRxReady = false;
+
+/**
+ * @brief ESP-NOW receive ISR/Wi-Fi callback that stages one raw packet for `processPendingMonitorRx()`.
+ */
 void onReceive(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
-    if (!mac_addr || !data || data_len <= 0) return;
+    if (!mac_addr || !data || data_len <= 0 || data_len > 250) return;
+    if (sPendingRxReady) return;
+    memcpy(sPendingRxMac, mac_addr, 6);
+    memcpy(sPendingRxBuf, data, static_cast<size_t>(data_len));
+    sPendingRxLen = static_cast<uint16_t>(data_len);
+    sPendingRxReady = true;
+}
+
+/**
+ * @brief Decrypts, authenticates, and applies a staged ESP-NOW server ACK on `loopTask`.
+ *
+ * Rejects unencrypted or replayed frames, extracts server MAC, boss presence flag,
+ * sleep interval, hive lock state, acoustic interval, Unix timestamp, and BLE keyring chunks.
+ */
+static void processPendingMonitorRx() {
+    if (!sPendingRxReady) return;
+
+    uint8_t mac_addr[6];
+    uint8_t data[250];
+    int data_len = static_cast<int>(sPendingRxLen);
+    memcpy(mac_addr, sPendingRxMac, 6);
+    memcpy(data, sPendingRxBuf, static_cast<size_t>(data_len));
+    sPendingRxReady = false;
+
+    if (!radioCryptoIsEnvelope(data, static_cast<size_t>(data_len))) {
+        Serial.println("[RCRYPT] Titkosítatlan (nem-KBR2) szerver válasz elutasítva!");
+        return;
+    }
 
     uint8_t openedBuf[250];
-    const uint8_t* activeData = data;
-    int activeLen = data_len;
-    if (radioCryptoIsEnvelope(data, static_cast<size_t>(data_len))) {
-        size_t decLen = radioCryptoOpen(
-            mac_addr,
-            data,
-            static_cast<size_t>(data_len),
-            openedBuf,
-            sizeof(openedBuf)
-        );
-        if (decLen == 0) {
-            Serial.println("[RCRYPT] Elutasított/hamisított vagy replay szerver válasz!");
-            return;
-        }
-        activeData = openedBuf;
-        activeLen = static_cast<int>(decLen);
-    } else if (radioCryptoIsCustomKey()) {
-        Serial.println("[RCRYPT] Titkosítatlan szerver válasz elutasítva (egyedi kulcs aktív)!");
+    size_t decLen = radioCryptoOpen(
+        mac_addr,
+        data,
+        static_cast<size_t>(data_len),
+        openedBuf,
+        sizeof(openedBuf)
+    );
+    if (decLen == 0) {
+        Serial.println("[RCRYPT] Elutasított/hamisított vagy replay szerver válasz!");
         return;
     }
+    const uint8_t* activeData = openedBuf;
+    int activeLen = static_cast<int>(decLen);
 
-    // 1. Hagyományos bináris PairingData csomag kezelése (csak egyedi rádiókulcs nélkül!)
-    if (!radioCryptoIsCustomKey() &&
-        activeLen == static_cast<int>(sizeof(PairingData)) && activeData[0] != '{') {
-        const PairingData* packet = reinterpret_cast<const PairingData*>(activeData);
-        if (packet->magic == 0x42454553 && packet->msgType == 0x01) {
-            uint8_t primaryChan;
-            wifi_second_chan_t secondChan;
-            esp_wifi_get_channel(&primaryChan, &secondChan);
-
-            serverPrefs.begin("kaptar", false);
-            serverPrefs.putBytes("srvMac", packet->serverMac, 6);
-            serverPrefs.putUInt("channel", primaryChan);
-            serverPrefs.putString("ssid", packet->ssid);
-            serverPrefs.putString("pass", packet->password);
-            serverPrefs.end();
-
-            memcpy(serverMac, packet->serverMac, 6);
-            serverChannel = primaryChan;
-            gPairingSuccess = true;
-            sAckReceived = true;
-
-            if (packet->unixTime > 1704067200UL) {
-                struct timeval tv = { .tv_sec = static_cast<time_t>(packet->unixTime), .tv_usec = 0 };
-                settimeofday(&tv, NULL);
-                lastSyncTimeMillis = millis();
-                timeSynchronized = true;
-            }
-        }
-        return;
-    }
-
-    // 2. JSON comm_ack / knock_ack feldolgozása a Szervertől
+    // Parse JSON comm_ack / knock_ack from the server safely on the loopTask stack.
     if (activeData[0] == '{') {
         String ackStr(reinterpret_cast<const char*>(activeData), static_cast<unsigned int>(activeLen));
         JsonDocument ackDoc;
@@ -214,7 +244,6 @@ void onReceive(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
                     sDiscoveredServerMac[i] = mac_addr[i];
                 }
                 sDiscoveredMacValid = true;
-                sAckReceived = true;
                 gPairingSuccess = true;
 
                 if (ackDoc["boss_present"] == true) {
@@ -232,7 +261,6 @@ void onReceive(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
                     sRtcAcousticMin = acMin;
                 }
 
-                // Valós UTC óra szinkronizálása a 0xBEE5 30 mp-es TOTP ellenőrzéshez
                 uint32_t srvTs = ackDoc["timestamp"] | 0;
                 if (srvTs > 1704067200UL) {
                     struct timeval tv = { .tv_sec = static_cast<time_t>(srvTs), .tv_usec = 0 };
@@ -241,25 +269,20 @@ void onReceive(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
                     timeSynchronized = true;
                 }
 
-                // Ha a nyugta tartalmaz kézzel frissíthető fix BLE kulcsot, elmentjük NVS-be
-                if (ackDoc["static_ble_key"].is<const char*>()) {
-                    String newStaticKey = ackDoc["static_ble_key"].as<String>();
-                    newStaticKey.trim();
-                    if (newStaticKey.length() >= 6 && newStaticKey != getBossSecret()) {
-                        saveBossSecret(newStaticKey);
-                        Serial.println("[SYNC] Fix BLE kulcs frissítve a szervertől.");
-                    }
-                }
-
-                // Ha a nyugta tartalmaz új Főni/Segítő BLE-kulcsszeletet (kv/kp/kt/k), befogadjuk NVS-be
                 if (ackDoc["k"].is<JsonArray>()) {
                     ingestMonitorBleKeyChunkJson(ackStr);
                 }
+
+                // Signal completion last, after all fields and NVS updates are committed.
+                sAckReceived = true;
             }
         }
     }
 }
 
+/**
+ * @brief Loads persisted server MAC/channel, monitor ID, theft latch, and BLE keys on wakeup.
+ */
 void initServerComm() {
     sWakeStartTimeMs = millis();
     serverPrefs.begin("kaptar", true);
@@ -275,7 +298,7 @@ void initServerComm() {
     }
     serverPrefs.end();
 
-    // Ha a tolvaj kivette és visszadugta az akkut (hidegindítás), az NVS-ből visszaállítjuk a lopott módot
+    // Restore stolen-beacon mode from NVS if a thief power-cycled the battery (cold boot).
     if (!sRtcStolenAirtagActive && loadStolenLatchFromNvs()) {
         sRtcStolenAirtagActive = true;
     }
@@ -283,7 +306,13 @@ void initServerComm() {
     ensureBossSecretLoaded();
 }
 
-// Gyors 13 csatornás élő-szerver keresés
+/**
+ * @brief Scans Wi-Fi channels 1..13 using KBR2-encrypted `server_ping` frames to locate the server.
+ *
+ * Updates `serverMac`, `serverChannel`, and NVS only when the server address or channel changes.
+ *
+ * @return true if a valid `comm_ack` was received from the server on any channel.
+ */
 static bool probeServerAcrossAllChannels() {
     static const uint8_t kBroadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
@@ -334,6 +363,7 @@ static bool probeServerAcrossAllChannels() {
 
         unsigned long t0 = millis();
         while ((millis() - t0) < 55UL) {
+            processPendingMonitorRx();
             if (sAckReceived) break;
             delay(4);
         }
@@ -341,6 +371,9 @@ static bool probeServerAcrossAllChannels() {
         esp_now_del_peer(targetPeer);
 
         if (sAckReceived) {
+            uint8_t prevMac[6];
+            memcpy(prevMac, serverMac, 6);
+            uint32_t prevChan = serverChannel;
             if (sDiscoveredMacValid) {
                 for (int i = 0; i < 6; i++) {
                     serverMac[i] = sDiscoveredServerMac[i];
@@ -349,10 +382,13 @@ static bool probeServerAcrossAllChannels() {
             serverChannel = ch;
             serverFound = true;
 
-            serverPrefs.begin("kaptar", false);
-            serverPrefs.putBytes("srvMac", serverMac, 6);
-            serverPrefs.putUInt("channel", serverChannel);
-            serverPrefs.end();
+            // RES-FW-04: Persist to NVS only when server MAC or channel actually changed.
+            if (memcmp(prevMac, serverMac, 6) != 0 || prevChan != serverChannel) {
+                serverPrefs.begin("kaptar", false);
+                serverPrefs.putBytes("srvMac", serverMac, 6);
+                serverPrefs.putUInt("channel", serverChannel);
+                serverPrefs.end();
+            }
 
             esp_now_deinit();
             Serial.printf("[SYNC] Szerver megtalálva a(z) %u. csatornán!\n", static_cast<unsigned>(ch));
@@ -364,6 +400,9 @@ static bool probeServerAcrossAllChannels() {
     return false;
 }
 
+/**
+ * @brief Public wrapper to scan all 13 channels for the server and update pairing status.
+ */
 void scanAndSyncServer() {
     if (probeServerAcrossAllChannels()) {
         return;
@@ -371,7 +410,11 @@ void scanAndSyncServer() {
     gPairingSuccess = false;
 }
 
-// 1 csatornás (45 ms-os) gyors szerver-életjel ellenőrzés lopott módban
+/**
+ * @brief Performs a fast (~48 ms) single-channel server heartbeat check during stolen mode.
+ *
+ * @return true if the known server replied with a valid KBR2 `comm_ack`.
+ */
 static bool quickSingleChannelServerCheck() {
     if (!serverFound) return false;
 
@@ -409,6 +452,7 @@ static bool quickSingleChannelServerCheck() {
         if (sealedPingLen > 0 && esp_now_send(serverMac, sealedPing, sealedPingLen) == ESP_OK) {
             unsigned long t0 = millis();
             while ((millis() - t0) < 48UL) {
+                processPendingMonitorRx();
                 if (sAckReceived) break;
                 delay(3);
             }
@@ -420,7 +464,15 @@ static bool quickSingleChannelServerCheck() {
     return sAckReceived;
 }
 
-// Telemetria és riasztás küldése comm_ack visszaigazolás megvárásával
+/**
+ * @brief Seals and transmits monitor telemetry or a tilt alarm via ESP-NOW, awaiting `comm_ack`.
+ *
+ * Discovers the server channel first if unknown, optionally reads the ultrasonic feeder,
+ * packages sensor readings into JSON, encrypts with KBR2 AES-256-GCM, and retries up to
+ * twice waiting 180 ms per attempt for an authenticated server ACK.
+ *
+ * @return true if an authenticated `comm_ack` was received from the server.
+ */
 bool sendTelemetry(
     WakeupReason reason,
     float temp,
@@ -521,9 +573,11 @@ bool sendTelemetry(
         }
         for (int attempt = 0; attempt < 2 && !gotAck; attempt++) {
             sAckReceived = false;
+            sPendingRxReady = false;
             if (esp_now_send(serverMac, sealedTel, sealedTelLen) == ESP_OK) {
                 unsigned long waitStart = millis();
                 while ((millis() - waitStart) < 180UL) {
+                    processPendingMonitorRx();
                     if (sAckReceived) {
                         gotAck = true;
                         break;
@@ -538,7 +592,19 @@ bool sendTelemetry(
     return gotAck;
 }
 
-// 1. LÉPÉS: MPU6050 interrupt -> ~500 ms táp/kondi stabilizáció -> I2C drift- és széllökésszűrés
+/**
+ * @brief Step 1 movement verification: validates an MPU6050 wake interrupt via multi-sample I2C filtering.
+ *
+ * On hardware motion wakes, waits 500 ms for rail stabilization, takes 8 samples 100 ms apart,
+ * and requires at least 4 samples exceeding delta-G (0.14 g), tilt angle (15 deg), or magnitude
+ * thresholds. Sub-threshold disturbances are folded into the resting gravity baseline via EMA
+ * drift smoothing without triggering BLE or theft alarms.
+ *
+ * @param outTiltDeg Optional output receiving peak measured tilt angle in degrees.
+ * @param skipI2cIfTimerWake If true, skips I2C polling on timer wakes when baseline already exists.
+ * @param outWasHwWake Optional output set to true if awakened by EXT0/EXT1/GPIO motion pin.
+ * @return true if sustained movement or tilt was confirmed.
+ */
 static bool checkAccelerometerMovementOrTilt(float* outTiltDeg, bool skipI2cIfTimerWake = false, bool* outWasHwWake = nullptr) {
     if (outTiltDeg) *outTiltDeg = 0.0f;
 
@@ -552,15 +618,15 @@ static bool checkAccelerometerMovementOrTilt(float* outTiltDeg, bool skipI2cIfTi
         return false;
     }
 
-    // Fokozatos ébredés: ~0,5 mp várakozás rádió/BLE nélkül, hogy a táp és a kondik beálljanak
+    // Staged wake: wait ~0.5 s before radio/BLE so power rails and decoupling caps settle.
     if (hwMotionWake) {
         delay(500);
     }
 
     gMpu.enabled = true;
-    (void)isKnockDetected(); // INT státusz regiszter kiolvasása / nyugtázása
+    (void)isKnockDetected(); // Read and clear the latched INT status register.
 
-    // Ha még nincs elmentett nyugalmi baseline, most felvesszük
+    // Capture an initial resting gravity baseline if none is stored in RTC RAM yet.
     if (!sRtcHasBaselineAccel) {
         mpu6050Poll();
         if (gMpu.lastReadOk) {
@@ -577,10 +643,10 @@ static bool checkAccelerometerMovementOrTilt(float* outTiltDeg, bool skipI2cIfTi
         return false;
     }
 
-    // Többmintás I2C ellenőrzés: egyszeri széllökés vagy lassú hőmérsékleti drift kiszűrése
-    constexpr int kSampleCount = 8;        // ~800 ms ablak (8 x 100 ms)
+    // Multi-sample I2C filter to reject transient wind gusts and slow thermal drift.
+    constexpr int kSampleCount = 8;        // ~800 ms window (8 x 100 ms)
     constexpr int kSampleDelayMs = 100;
-    constexpr int kMinHits = 4;            // Legalább 4/8 minta legyen küszöb felett
+    constexpr int kMinHits = 4;            // Require >= 4/8 samples above threshold.
     constexpr float kDeltaGThreshold = 0.14f;
     constexpr float kTiltDegThreshold = 15.0f;
     constexpr float kDriftAlpha = 0.08f;
@@ -640,7 +706,7 @@ static bool checkAccelerometerMovementOrTilt(float* outTiltDeg, bool skipI2cIfTi
 
     bool confirmedMotion = hwMotionWake ? (hits >= kMinHits) : (hits >= 1);
     if (!confirmedMotion) {
-        // Lassú szenzordrift simítása a nyugalmi alapvonalba; BLE nem indul!
+        // Fold slow sensor drift into the resting baseline via EMA; skip BLE scan.
         float avgMag = sqrtf(avgAx * avgAx + avgAy * avgAy + avgAz * avgAz);
         if (avgMag > 0.5f && avgMag < 1.5f) {
             sRtcBaseAx = sRtcBaseAx * (1.0f - kDriftAlpha) + avgAx * kDriftAlpha;
@@ -653,7 +719,16 @@ static bool checkAccelerometerMovementOrTilt(float* outTiltDeg, bool skipI2cIfTi
     return true;
 }
 
-// 2. LÉPÉS: Riasztás kiütésének ellenőrzése (Hall mágnes VAGY 0xBEE5 Főni/Segítő BLE telefon)
+/**
+ * @brief Step 2 alarm verification: checks for local authorization via Hall magnet or BLE phone.
+ *
+ * Accepts a >= 1.0 s Hall-sensor magnet hold (if `PIN_HALL` is defined) or an authenticated
+ * 0xBEE5 boss/helper BLE beacon within RSSI >= -78 dBm.
+ *
+ * @param bleScanMs BLE scan window duration in milliseconds.
+ * @param outDisarmWho Optional output populated with `"hall_magnet"` or matched BLE identity.
+ * @return true if an authorized local disarm source was verified.
+ */
 static bool checkLocalAlarmDisarm(uint32_t bleScanMs, String* outDisarmWho) {
     if (outDisarmWho) *outDisarmWho = "";
 
@@ -679,6 +754,9 @@ static bool checkLocalAlarmDisarm(uint32_t bleScanMs, String* outDisarmWho) {
     return false;
 }
 
+/**
+ * @brief Updates the RTC resting gravity baseline from the latest valid MPU6050 reading.
+ */
 static void reanchorAccelerometerBaseline() {
     if (gMpu.lastReadOk) {
         float mag = sqrtf(gMpu.accelX * gMpu.accelX +
@@ -693,6 +771,15 @@ static void reanchorAccelerometerBaseline() {
     }
 }
 
+/**
+ * @brief Shuts down radios/peripherals, arms wakeup sources, and enters ESP32 deep sleep.
+ *
+ * Cuts `PIN_SENSOR_EN` with GPIO hold, configures timer wakeup, and in normal mode arms
+ * the MPU6050 in 5 Hz low-power motion watch plus EXT0/EXT1/GPIO wakeup pins. In stolen
+ * mode, external sensors and motion interrupts stay disabled to conserve power.
+ *
+ * @param sleepTimeSeconds Sleep duration in seconds (minimum 1).
+ */
 void goToDeepSleepSeconds(uint64_t sleepTimeSeconds) {
     if (sleepTimeSeconds < 1ULL) sleepTimeSeconds = 1ULL;
     unsigned long activeTime = millis() - sWakeStartTimeMs;
@@ -700,13 +787,16 @@ void goToDeepSleepSeconds(uint64_t sleepTimeSeconds) {
                   sleepTimeSeconds, activeTime, sRtcStolenAirtagActive ? "IGEN" : "NEM");
 
     WiFi.mode(WIFI_OFF);
+    Wire1.end();
 #ifdef PIN_SENSOR_EN
+    gpio_hold_dis(static_cast<gpio_num_t>(PIN_SENSOR_EN));
     pinMode(PIN_SENSOR_EN, OUTPUT);
     digitalWrite(PIN_SENSOR_EN, LOW);
+    gpio_hold_en(static_cast<gpio_num_t>(PIN_SENSOR_EN));
 #endif
     esp_sleep_enable_timer_wakeup(sleepTimeSeconds * 1000000ULL);
 
-    // Lopásüzemben sem az I2C buszt, sem az MPU6050-et, sem külső perifériát nem kapcsolunk be.
+    // In stolen mode, keep I2C, MPU6050, and external peripherals completely powered down.
     if (!sRtcStolenAirtagActive) {
         mpu6050EnterLowPowerMotionWatch();
 #if CURRENT_MONITOR_TARGET == TARGET_ESP32_S3
@@ -734,20 +824,38 @@ void goToDeepSleepSeconds(uint64_t sleepTimeSeconds) {
     esp_deep_sleep_start();
 }
 
+/**
+ * @brief Convenience wrapper entering deep sleep for `sleepTimeMinutes` minutes.
+ */
 void goToDeepSleep(uint64_t sleepTimeMinutes) {
     goToDeepSleepSeconds(sleepTimeMinutes * 60ULL);
 }
 
 // ============================================================================
-// KAPTÁRMONITOR FŐ ÉBREDÉSI ÉS LOPÁSVÉDELMI CIKLUS
+// HIVE MONITOR MAIN WAKEUP AND ANTI-THEFT STATE MACHINE
 // ============================================================================
+
+/**
+ * @brief Executes one complete wakeup-to-sleep cycle for a `ROLE_MONITOR` node.
+ *
+ * State A (Stolen Beacon Mode): keeps external sensors off, broadcasts Apple Find My /
+ * Google Find Hub / 0xBEE6 SOS BLE micro-bursts on a 2 s / 5 s schedule, and exits stolen
+ * mode only if the known base server responds to a periodic 30-minute ping.
+ *
+ * State B (Normal / Motion Wake): filters wind gusts/drift via MPU6050, scans for local
+ * Hall/BLE disarm on confirmed motion, polls environmental sensors, appends to the local
+ * ring buffer, and sends encrypted telemetry to the server.
+ *
+ * State C (Decision Gate): transitions into Stolen Beacon Mode when confirmed movement
+ * occurs without local disarm and without server reachability; otherwise arms the tilt
+ * watchdog (if server reachable) or returns to normal deep sleep.
+ */
 void runMonitorWakeCycle() {
     initServerComm();
 
-    // ─── A) MÁR AKTÍV LOPOTT BEACON MÓD ───────────────────────────────────────
-    // Perifériák (I2C, mérleg, 5V tápkapcsoló) szigorúan kikapcsolva maradnak!
-    // Telefon közelsége NEM oldja fel a lopásüzemet – kizárólag az ismert
-    // szerver / időjárás-állomás elérése állítja vissza normál üzembe.
+    // ─── A) ACTIVE STOLEN BEACON MODE ────────────────────────────────────────
+    // External peripherals (I2C, load cell, 5 V switch) remain strictly off.
+    // Nearby phones cannot disarm stolen mode; only reaching the known server restores normal mode.
     if (sRtcStolenAirtagActive) {
 #ifdef PIN_SENSOR_EN
         pinMode(PIN_SENSOR_EN, OUTPUT);
@@ -759,7 +867,7 @@ void runMonitorWakeCycle() {
         }
         uint16_t battMv = sRtcLastBattMv;
 
-        // 1. 30 percenként 1 db egycsatornás ellenőrzés az ismert szerver / időjárás-állomás felé
+        // 1. Every 30 minutes (if battery >= 3.5 V), send a single-channel ping to check if returned to base.
         if (battMv >= 3500 && (sRtcStolenElapsedSec - sRtcLastServerPingSec) >= 1800UL) {
             sRtcLastServerPingSec = sRtcStolenElapsedSec;
             if (quickSingleChannelServerCheck()) {
@@ -774,7 +882,7 @@ void runMonitorWakeCycle() {
                 sRtcLastBleDisarmScanSec = 0;
                 saveStolenLatchToNvs(false);
 
-                // Normál üzem visszaállt -> I2C újra indítható
+                // Normal operation restored: re-initialize I2C, re-anchor baseline, and notify server.
                 Wire.begin(SENS_I2C1_SDA_DEFAULT, SENS_I2C1_SCL_DEFAULT);
                 mpu6050Poll();
                 reanchorAccelerometerBaseline();
@@ -786,7 +894,7 @@ void runMonitorWakeCycle() {
             }
         }
 
-        // 2. 80 MHz-es BLE mikro-impulzus (Apple Find My + Google Find Hub + 0xBEE6 SOS)
+        // 2. Transmit 80 MHz BLE micro-burst (Apple Find My + Google Find Hub + 0xBEE6 SOS).
         uint32_t elapsedMin = sRtcStolenElapsedSec / 60UL;
         bool isMovingNow = (sRtcStillSeconds < 120UL);
         bool includeHubAndSos = isMovingNow || ((sRtcStolenCycleCount % 2UL) == 0UL);
@@ -795,12 +903,12 @@ void runMonitorWakeCycle() {
             battMv,
             elapsedMin,
             isMovingNow,
-            260,
-            includeHubAndSos ? 180 : 0,
-            includeHubAndSos ? 100 : 0
+            25,
+            includeHubAndSos ? 20 : 0,
+            includeHubAndSos ? 15 : 0
         );
 
-        // 3. Kétfokozatú (2 mp / 5 mp) ütemezés
+        // 3. Two-tier beacon interval (2 s moving / 5 s stationary or low battery).
         uint64_t nextSleepSec = static_cast<uint64_t>(
             getStolenBeaconIntervalSec(sRtcStolenElapsedSec, isMovingNow)
         );
@@ -814,14 +922,14 @@ void runMonitorWakeCycle() {
         return;
     }
 
-    // Normál üzem: most inicializáljuk az I2C buszt
+    // Normal operation: initialize primary I2C bus for MPU6050 evaluation.
     Wire.begin(SENS_I2C1_SDA_DEFAULT, SENS_I2C1_SCL_DEFAULT);
 
     float tiltDeg = 0.0f;
     bool wasHwMotionWake = false;
     bool accelTriggered = checkAccelerometerMovementOrTilt(&tiltDeg, false, &wasHwMotionWake);
 
-    // Ha MPU interrupt ébresztett, de az I2C-s szűrés széllökésnek/driftnek minősítette, vissza alvásba rádió nélkül!
+    // If awakened by MPU interrupt but I2C filtering classified it as a wind gust/drift, sleep immediately without radio.
     if (wasHwMotionWake && !accelTriggered && !sRtcPendingTiltWatchdog) {
         Serial.println("[MPU-SZŰRŐ] Széllökés vagy drift kiszűrve -> BLE nem indult, vissza mélyalvásba.");
         goToDeepSleepSeconds(sAckSleepSec);
@@ -830,7 +938,7 @@ void runMonitorWakeCycle() {
     sRtcLastBattMv = readMonitorBatteryMv();
     uint16_t battMv = sRtcLastBattMv;
 
-    // ─── B) NORMÁL VAGY FRISS MOZGÁSRIASZTÁSI ÉBREDÉS ────────────────────────
+    // ─── B) NORMAL OR CONFIRMED MOTION-ALARM WAKEUP ───────────────────────────
     bool movementPending = accelTriggered || sRtcPendingTiltWatchdog;
     bool alarmDisarmed = false;
     String disarmWho;
@@ -849,6 +957,13 @@ void runMonitorWakeCycle() {
     double bands[8] = {0};
     float zcr = 0.0f;
     if (!movementPending) {
+#ifdef PIN_SENSOR_EN
+        gpio_hold_dis(static_cast<gpio_num_t>(PIN_SENSOR_EN));
+        pinMode(PIN_SENSOR_EN, OUTPUT);
+        digitalWrite(PIN_SENSOR_EN, HIGH);
+        delay(12);
+#endif
+        ultrasonicFeederInit();
         i2c2Init();
         gAht20.enabled = true;
         gBmp280.enabled = true;
@@ -859,7 +974,7 @@ void runMonitorWakeCycle() {
     float humPct = gAht20.lastReadOk ? gAht20.humidityPct : 58.0f;
     float presHpa = gBmp280.lastReadOk ? gBmp280.pressureHpa : 1013.0f;
 
-    // Helyi körpuffer (RTC RAM -> 24 mérésenként LittleFS, ~7000 mérés / ~98 KB)
+    // Append sample to local two-tier ring buffer (RTC RAM -> LittleFS every 24 records).
     sensorRingPush(
         tempC,
         humPct,
@@ -894,6 +1009,7 @@ void runMonitorWakeCycle() {
             reanchorAccelerometerBaseline();
         }
     } else if (movementPending && !alarmDisarmed) {
+        // Fallback: sweep all 13 channels in case the server switched Wi-Fi channels.
         Serial.println("[ELLENŐRZÉS] Nincs comm_ack a mentett csatornán -> 1..13 csatorna ellenőrzése...");
         serverReachable = probeServerAcrossAllChannels();
         if (serverReachable && sAckBossPresent) {
@@ -901,7 +1017,7 @@ void runMonitorWakeCycle() {
         }
     }
 
-    // ─── C) A 3 FELTÉTEL KIÉRTÉKELÉSE ────────────────────────────────────────
+    // ─── C) EVALUATE THE 3 THEFT CONDITIONS ──────────────────────────────────
     if (movementPending && !alarmDisarmed && !serverReachable) {
         Serial.println("[LOPÁSRIASZTÁS -> BEACON BE] Mozgás + nincs kiütés + nincs szerver -> Find My / Find Hub / 0xBEE6 sugárzás indul!");
         sRtcStolenAirtagActive = true;
@@ -921,6 +1037,7 @@ void runMonitorWakeCycle() {
         return;
     }
 
+    // If movement occurred while still in range of the server, recheck every 15 s up to 8 cycles before re-anchoring.
     if (movementPending && !alarmDisarmed && serverReachable) {
         sRtcPendingTiltWatchdog = true;
         sRtcWatchdogChecksCount++;

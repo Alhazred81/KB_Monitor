@@ -1,3 +1,7 @@
+// Central authentication, role-based access control, biometric + glove-friendly
+// PIN unlocking, "Field Shift" (3-hour unlock + continuous beacon), and
+// rolling cryptographic BLE Boss/Helper identity broadcasting service.
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -14,15 +18,31 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'hive_repository.dart';
 import 'secure_kv_store.dart';
 
+/// User profile model fetched from Supabase `user_profiles` for admin
+/// approval, role assignment, and account activation management.
 class ManagedUserProfile {
+  /// Supabase Auth user UUID.
   final String id;
+
+  /// Stored email or synthetic `<username>@kaptar.local` identifier.
   final String email;
+
+  /// Human-readable display name shown in the UI.
   final String displayName;
+
+  /// Assigned role (`'admin'`, `'helper'`, or `'viewer'`).
   final String role; // 'admin' | 'helper' | 'viewer'
+
+  /// Whether an admin has approved this account for apiary access.
   final bool isApproved;
+
+  /// Whether the account is currently active (not suspended).
   final bool isActive;
+
+  /// Account creation timestamp in local time, if available.
   final DateTime? createdAt;
 
+  /// Creates a [ManagedUserProfile] record.
   const ManagedUserProfile({
     required this.id,
     required this.email,
@@ -33,11 +53,13 @@ class ManagedUserProfile {
     this.createdAt,
   });
 
+  /// Extracts the plain username portion from the stored synthetic or real email.
   String get username => AuthService.extractUsernameFromStoredEmail(
     email,
     fallback: displayName,
   );
 
+  /// Parses a Supabase `user_profiles` row JSON map into a [ManagedUserProfile].
   factory ManagedUserProfile.fromJson(Map<String, dynamic> json) {
     final String parsedRole = (json['role'] ?? 'viewer').toString();
     return ManagedUserProfile(
@@ -54,6 +76,7 @@ class ManagedUserProfile {
     );
   }
 
+  /// Localized Hungarian role label displayed in the user management UI.
   String get roleLabel {
     switch (role) {
       case 'admin':
@@ -66,14 +89,28 @@ class ManagedUserProfile {
   }
 }
 
+/// Registered mobile device entry from Supabase `authorized_ble_devices`
+/// representing a phone authorized to broadcast rolling BLE disarm beacons.
 class ManagedBleDevice {
+  /// Unique device identifier (e.g., `DEV_A1B2C3D4`).
   final String deviceId;
+
+  /// Owning Supabase user UUID.
   final String userId;
+
+  /// Human-readable device label (e.g., `'Android Telefon'`).
   final String deviceLabel;
+
+  /// 8-character uppercase hex tag ID (4 bytes) embedded in BLE advertisements.
   final String tagId;
+
+  /// Whether this device is currently authorized to disarm hive alarms.
   final bool isEnabled;
+
+  /// Last update timestamp in local time, if available.
   final DateTime? updatedAt;
 
+  /// Creates a [ManagedBleDevice] record.
   const ManagedBleDevice({
     required this.deviceId,
     required this.userId,
@@ -83,6 +120,7 @@ class ManagedBleDevice {
     this.updatedAt,
   });
 
+  /// Parses a Supabase `authorized_ble_devices` row JSON map into a [ManagedBleDevice].
   factory ManagedBleDevice.fromJson(Map<String, dynamic> json) {
     return ManagedBleDevice(
       deviceId: (json['device_id'] ?? '').toString(),
@@ -97,24 +135,33 @@ class ManagedBleDevice {
   }
 }
 
-/// Központi hitelesítési, jogosultságkezelési, biometriai + kesztyűbarát PIN,
-/// „Terepi műszak” (3 óra) és BLE „Főni/Segítő” azonosító-sugárzó szolgáltatás.
+/// Central authentication, role-based permissions, biometric + glove-friendly
+/// PIN locking, "Field Shift" (3-hour unlock), and BLE Boss/Helper identity
+/// beacon broadcasting service.
 class AuthService extends ChangeNotifier {
+  /// Shared singleton instance of [AuthService].
   static final AuthService instance = AuthService._internal();
   AuthService._internal();
 
+  /// BLE Manufacturer Specific Data ID (`0xBEE5`) used for rolling auth beacons.
   static const int kBleManufacturerId = 0xBEE5;
+
+  /// Synthetic email domain appended to usernames so users never enter an email address.
   static const String kSyntheticEmailDomain = 'kaptar.local';
+
+  /// Default duration of a hands-free "Field Shift" session (3 hours).
   static const Duration kDefaultFieldShiftDuration = Duration(hours: 3);
+
+  /// Grace period in the background before requiring local PIN/biometric re-unlock.
   static const Duration kBackgroundRelockGrace = Duration(minutes: 2);
 
   static const MethodChannel _bleBeaconChannel = MethodChannel(
     'hive_monitor/ble_beacon',
   );
 
-  /// Sima felhasználónév normalizálása (ékezetek/szóközök kezelésével) és belső
-  /// Supabase Auth szintetikus azonosítóvá alakítása (`<username>@kaptar.local`),
-  /// hogy a felhasználónak soha ne kelljen e-mail címet megadnia!
+  /// Normalizes a plain username (transliterating Hungarian accents and replacing
+  /// whitespace with underscores) so it can be mapped to a synthetic Supabase Auth
+  /// identifier (`<username>@kaptar.local`) without requiring an email address.
   static String normalizeUsernameSlug(String raw) {
     String s = raw.trim().toLowerCase();
     const Map<String, String> accents = {
@@ -134,10 +181,12 @@ class AuthService extends ChangeNotifier {
     return s;
   }
 
+  /// Converts a raw username (or legacy real email) into the Supabase Auth
+  /// email identifier used for login and signup.
   static String usernameToSupabaseEmail(String rawUsernameOrEmail) {
     final trimmed = rawUsernameOrEmail.trim();
     if (trimmed.isEmpty) return '';
-    // Visszafelé kompatibilitás: ha valaki korábbi valós e-mailt írna be, azt is elfogadja
+    // Backward compatibility: accept legacy accounts registered with a real email address.
     if (trimmed.contains('@') && trimmed.contains('.')) {
       return trimmed.toLowerCase();
     }
@@ -146,6 +195,8 @@ class AuthService extends ChangeNotifier {
     return '$slug@$kSyntheticEmailDomain';
   }
 
+  /// Extracts the displayable username from a stored synthetic or standard email,
+  /// returning [fallback] if [storedEmail] is empty.
   static String extractUsernameFromStoredEmail(
     String? storedEmail, {
     String fallback = '',
@@ -163,6 +214,7 @@ class AuthService extends ChangeNotifier {
 
   final LocalAuthentication _localAuth = LocalAuthentication();
   http.Client? _httpClientInstance;
+  // Lazily creates a bounded HTTP client with short idle timeout to avoid leaking sockets.
   http.Client get _http {
     if (_httpClientInstance != null) return _httpClientInstance!;
     final raw = HttpClient()
@@ -172,7 +224,7 @@ class AuthService extends ChangeNotifier {
     return _httpClientInstance!;
   }
 
-  /// Azonnali TCP/TLS socket bontás az app bezárásakor vagy háttérbe küldésekor.
+  /// Immediately closes open TCP/TLS sockets when the app is closed or backgrounded.
   void closeNetworkConnections() {
     final client = _httpClientInstance;
     _httpClientInstance = null;
@@ -182,12 +234,12 @@ class AuthService extends ChangeNotifier {
   }
 
   bool _initialized = false;
-  bool _userManagementEnabled = false; // Alapértelmezetten KIKAPCSOLVA!
+  bool _userManagementEnabled = false; // Disabled by default!
   bool _busy = false;
   String? _lastError;
   bool _migrationMissingWarning = false;
 
-  // Natív Supabase Auth munkamenet
+  // Native Supabase Auth session state.
   String? _userId;
   String? _userEmail;
   String _displayName = 'Méhész';
@@ -198,7 +250,7 @@ class AuthService extends ChangeNotifier {
   String? _refreshToken;
   DateTime? _tokenExpiresAt;
 
-  // Helyi biztonsági feloldás (Arc / Ujjlenyomat + Kesztyűbarát 4-jegyű PIN + Terepi műszak)
+  // Local security lock state (Face/Fingerprint + glove-friendly 4-digit PIN + Field Shift).
   bool _isSessionLocked = false;
   String? _pinHash;
   int _failedPinAttempts = 0;
@@ -208,19 +260,24 @@ class AuthService extends ChangeNotifier {
   DateTime? _fieldShiftUntil;
   DateTime? _backgroundedAt;
 
+  /// Number of consecutive failed PIN attempts since the last successful unlock.
   int get failedPinAttempts => _failedPinAttempts;
+
+  /// Remaining exponential PIN lockout duration in seconds (`0` if not locked out).
   int get pinLockoutRemainingSeconds {
     if (_pinLockoutUntil == null) return 0;
     final rem = _pinLockoutUntil!.difference(DateTime.now()).inSeconds;
     return rem > 0 ? rem : 0;
   }
+
+  /// Whether local PIN/biometric unlocking is temporarily locked out due to repeated failures.
   bool get isPinLockedOut => pinLockoutRemainingSeconds > 0;
 
-  // Telefon egyedi BLE kriptográfiai azonosítója (Supabase -> Szerver -> Monitorok)
+  // Device-unique BLE cryptographic identity (synced: Supabase -> BeeServer -> Hive Monitors).
   String _deviceId = '';
   String _deviceLabel = 'Android Telefon';
-  String _bleTagId = ''; // 8 hex karakter (4 bájt)
-  String _bleSecretHex = ''; // 32 hex karakter (16 bájt)
+  String _bleTagId = ''; // 8 hex characters (4 bytes)
+  String _bleSecretHex = ''; // 32 hex characters (16 bytes)
   bool _deviceBleEnabled = true;
   bool _isBleAdvertising = false;
   bool _bluetoothEnabledOnPhone = true;
@@ -229,54 +286,90 @@ class AuthService extends ChangeNotifier {
   Timer? _bleRotateTimer;
   Timer? _shiftTicker;
 
-  // Adminisztrációs listák (Főni számára)
+  // Admin-only management lists (visible to Boss / Admin accounts).
   List<ManagedUserProfile> _allProfiles = [];
   List<ManagedBleDevice> _allDevices = [];
 
+  /// Whether [init] has finished loading local auth state.
   bool get isInitialized => _initialized;
+
+  /// Whether multi-user authentication and role enforcement are enabled.
   bool get isUserManagementEnabled => _userManagementEnabled;
+
+  /// Whether an async sign-in or sign-up operation is currently running.
   bool get isBusy => _busy;
+
+  /// Most recent user-facing authentication error message, if any.
   String? get lastError => _lastError;
+
+  /// Whether Supabase returned 404 on `user_profiles`, indicating SQL migrations have not run.
   bool get migrationMissingWarning => _migrationMissingWarning;
 
+  /// Whether a Supabase user session is currently stored.
   bool get isAuthenticated => _userId != null && _userId!.isNotEmpty;
+
+  /// Authenticated Supabase user UUID, or `null` when signed out.
   String? get userId => _userId;
+
+  /// Stored user email (or synthetic `@kaptar.local` address).
   String get userEmail => _userEmail ?? '';
+
+  /// Username extracted from [userEmail], falling back to [_displayName].
   String get username => extractUsernameFromStoredEmail(
     _userEmail,
     fallback: _displayName,
   );
+
+  /// Display name shown in the UI (defaults to admin bypass label when user management is off).
   String get displayName =>
       !_userManagementEnabled ? 'Főni (Belépés nélkül)' : _displayName;
+
+  /// Effective role (`'admin'` when user management is disabled).
   String get role => !_userManagementEnabled ? 'admin' : _role;
+
+  /// Whether the current user is approved (always `true` when user management is disabled).
   bool get isApproved => !_userManagementEnabled || _isApproved;
+
+  /// Whether the current user account is active (always `true` when user management is disabled).
   bool get isAccountActive => !_userManagementEnabled || _isAccountActive;
+
+  /// Current Supabase JWT access token, if signed in.
   String? get accessToken => _accessToken;
 
+  /// Whether the current user has full Boss (`admin`) privileges.
   bool get isAdmin =>
       !_userManagementEnabled ||
       (isAuthenticated && _isAccountActive && _isApproved && _role == 'admin');
+
+  /// Whether the current user can create/modify hives and apiary configuration.
   bool get canEditHives =>
       !_userManagementEnabled ||
       (isAuthenticated &&
           _isAccountActive &&
           _isApproved &&
           (_role == 'admin' || _role == 'helper'));
+
+  /// Whether this user/device is permitted to broadcast BLE alarm-disarm beacons.
   bool get canDisarmHiveAlarms =>
       !_userManagementEnabled ||
       (isAuthenticated &&
           _isAccountActive &&
           _isApproved &&
           (_role == 'admin' || _role == 'helper'));
+
+  /// Whether the user is restricted to read-only viewer access.
   bool get isViewerOnly =>
       _userManagementEnabled &&
       (!isAuthenticated ||
           !_isAccountActive ||
           !_isApproved ||
           _role == 'viewer');
+
+  /// Count of active user accounts still awaiting admin approval.
   int get pendingApprovalCount =>
       _allProfiles.where((u) => !u.isApproved && u.isActive).length;
 
+  /// Localized Hungarian label for the raw stored [_role].
   String get roleDisplayLabel {
     switch (_role) {
       case 'admin':
@@ -288,19 +381,32 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  /// Whether a local 4-digit PIN hash is configured on this device.
   bool get hasPinConfigured => _pinHash != null && _pinHash!.isNotEmpty;
+
+  /// Whether an authenticated user still needs to complete initial local PIN setup.
   bool get needsInitialPinSetup =>
       _userManagementEnabled && isAuthenticated && !hasPinConfigured;
+
+  /// Whether biometric unlock is enabled by the user.
   bool get biometricEnabled => _biometricEnabled;
+
+  /// Whether the underlying hardware supports biometric authentication.
   bool get deviceSupportsBiometrics => _deviceSupportsBiometrics;
 
+  /// Whether a Field Shift window is currently active (suppresses relocking and keeps BLE active).
   bool get isFieldShiftActive =>
       _fieldShiftUntil != null && _fieldShiftUntil!.isAfter(DateTime.now());
+
+  /// End time of the active Field Shift, or `null` if inactive.
   DateTime? get fieldShiftUntil => isFieldShiftActive ? _fieldShiftUntil : null;
+
+  /// Remaining time in the active Field Shift, or [Duration.zero].
   Duration get fieldShiftRemaining => isFieldShiftActive
       ? _fieldShiftUntil!.difference(DateTime.now())
       : Duration.zero;
 
+  /// Whether the UI should currently present the local PIN/biometric lock screen.
   bool get isSessionLocked =>
       _userManagementEnabled &&
       isAuthenticated &&
@@ -308,23 +414,46 @@ class AuthService extends ChangeNotifier {
       _isSessionLocked &&
       !isFieldShiftActive;
 
+  /// Persistent unique ID of this phone for `authorized_ble_devices`.
   String get deviceId => _deviceId;
+
+  /// Editable human-readable label for this phone.
   String get deviceLabel => _deviceLabel;
+
+  /// 4-byte uppercase hex BLE tag identifier broadcast in manufacturer payloads.
   String get bleTagId => _bleTagId;
+
+  /// Whether BLE beacon broadcasting is enabled on this phone.
   bool get deviceBleEnabled => _deviceBleEnabled;
+
+  /// Whether native Android BLE advertising is currently active.
   bool get isBleAdvertising => _isBleAdvertising;
+
+  /// Whether the phone's Bluetooth radio was reported enabled on the last advertise call.
   bool get bluetoothEnabledOnPhone => _bluetoothEnabledOnPhone;
+
+  /// Last error string returned by the native BLE advertiser, if any.
   String? get bleAdvError => _bleAdvError;
 
+  /// Unmodifiable list of all user profiles loaded for the admin console.
   List<ManagedUserProfile> get allProfiles =>
       List.unmodifiable(_allProfiles);
+
+  /// Unmodifiable list of all authorized BLE devices loaded for the admin console.
   List<ManagedBleDevice> get allDevices => List.unmodifiable(_allDevices);
 
+  // Normalizes the configured Supabase base URL (forcing HTTPS for non-local hosts).
   String _cleanSupabaseBaseUrl() {
     String u = HiveRepository.instance.supabaseUrl.trim();
     if (u.isEmpty) return '';
     if (!u.startsWith('http://') && !u.startsWith('https://')) {
       u = 'https://$u';
+    } else if (u.startsWith('http://')) {
+      final lower = u.toLowerCase();
+      if (!lower.startsWith('http://localhost') &&
+          !lower.startsWith('http://127.0.0.1')) {
+        u = 'https://${u.substring('http://'.length)}';
+      }
     }
     while (u.endsWith('/')) {
       u = u.substring(0, u.length - 1);
@@ -334,18 +463,22 @@ class AuthService extends ChangeNotifier {
 
   String _anonKey() => HiveRepository.instance.supabaseAnonKey.trim();
 
+  /// Whether both Supabase URL and Anon key are configured.
   bool get isSupabaseConfigured =>
       _cleanSupabaseBaseUrl().isNotEmpty && _anonKey().isNotEmpty;
 
+  /// Initializes [AuthService] once: loads device BLE keys, restores cached
+  /// session/PIN/Field Shift state for offline startup, checks biometric capability,
+  /// and triggers silent token refresh and BLE advertising if authenticated.
   Future<void> init() async {
     if (_initialized) return;
     final prefs = await SharedPreferences.getInstance();
 
-    // 0. Felhasználókezelés főkapcsoló (alapértelmezetten: false = KIKAPCSOLVA!)
+    // 0. User-management master switch (disabled by default: false).
     _userManagementEnabled =
         prefs.getBool('user_management_enabled') ?? false;
 
-    // 1. Eszköz kriptográfiai BLE-azonosítójának betöltése vagy egyszeri generálása
+    // 1. Load or generate once the device's cryptographic BLE identity.
     _deviceId = prefs.getString('auth_ble_device_id') ?? '';
     _bleTagId = prefs.getString('auth_ble_tag_id') ?? '';
     _bleSecretHex =
@@ -365,8 +498,8 @@ class AuthService extends ChangeNotifier {
         count,
         (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0'),
       ).join().toUpperCase();
-      _bleTagId = hexBytes(4); // 8 hex karakter
-      _bleSecretHex = hexBytes(16); // 32 hex karakter (128-bit HMAC kulcs)
+      _bleTagId = hexBytes(4); // 8 hex chars (4-byte tag ID)
+      _bleSecretHex = hexBytes(16); // 32 hex chars (128-bit HMAC key)
       _deviceId = 'DEV_$_bleTagId';
       await prefs.setString('auth_ble_device_id', _deviceId);
       await prefs.setString('auth_ble_tag_id', _bleTagId);
@@ -377,7 +510,7 @@ class AuthService extends ChangeNotifier {
       );
     }
 
-    // 2. Mentett munkamenet és PIN / Terepi műszak visszatöltése (offline pusztai induláshoz is!)
+    // 2. Restore persisted auth session, PIN hash, and Field Shift (supports offline field startup).
     _userId = prefs.getString('auth_user_id');
     _userEmail = prefs.getString('auth_user_email');
     _displayName = prefs.getString('auth_display_name') ?? 'Méhész';
@@ -406,11 +539,10 @@ class AuthService extends ChangeNotifier {
       if (parsedLockout != null && parsedLockout.isAfter(DateTime.now())) {
         _pinLockoutUntil = parsedLockout;
       } else {
-        // Lejárt zárolás esetén nullázzuk a számlálót, hogy ne azonnal zárjon vissza
+        // Lockout duration expired, but preserve _failedPinAttempts until a valid
+        // PIN or biometric unlock so app restarts cannot bypass exponential lockout.
         _pinLockoutUntil = null;
-        _failedPinAttempts = 0;
         await prefs.remove('auth_pin_lockout_until');
-        await prefs.remove('auth_pin_failed_attempts');
       }
     }
     _biometricEnabled = prefs.getBool('auth_biometric_enabled') ?? true;
@@ -430,7 +562,7 @@ class AuthService extends ChangeNotifier {
       _deviceSupportsBiometrics = false;
     }
 
-    // Ha be van kapcsolva a felhasználókezelés, be van jelentkezve és nincs aktív 3 órás Terepi műszak, hidegindításkor kérjük a biometriát/PIN-t!
+    // Require biometric/PIN unlock on cold start when user management is active and no 3h Field Shift is running.
     if (_userManagementEnabled &&
         isAuthenticated &&
         hasPinConfigured &&
@@ -448,8 +580,19 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  /// Toggles multi-user management on or off.
+  ///
+  /// SEC-APP-01: When user management is active, only an Admin (`isAdmin`) is
+  /// allowed to disable it. Syncs `strict_auth_only` to Supabase `app_security_config`.
   Future<void> setUserManagementEnabled(bool enabled) async {
     if (_userManagementEnabled == enabled) return;
+    // SEC-APP-01: If user management is active, ONLY Admin (Főni) may turn it off.
+    if (_userManagementEnabled && !enabled && !isAdmin) {
+      _lastError =
+          'Csak Főni (Admin) jogosultsággal kapcsolható ki a felhasználókezelés!';
+      notifyListeners();
+      return;
+    }
     _userManagementEnabled = enabled;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('user_management_enabled', enabled);
@@ -457,18 +600,23 @@ class AuthService extends ChangeNotifier {
     if (!enabled) {
       _isSessionLocked = false;
       _lastError = null;
+      _stopPeriodicTimers();
       await _stopBleAdvertisingNative();
       unawaited(_syncStrictRlsModeToSupabase(false));
-    } else if (isAuthenticated) {
-      unawaited(_refreshSessionAndProfileSilently());
-      unawaited(_syncBleBeaconAdvertising());
-      if (isAdmin) {
-        unawaited(_syncStrictRlsModeToSupabase(true));
+    } else {
+      _startPeriodicTimers();
+      if (isAuthenticated) {
+        unawaited(_refreshSessionAndProfileSilently());
+        unawaited(_syncBleBeaconAdvertising());
+        if (isAdmin) {
+          unawaited(_syncStrictRlsModeToSupabase(true));
+        }
       }
     }
     notifyListeners();
   }
 
+  // Updates `app_security_config.strict_auth_only` in Supabase to match local auth mode.
   Future<void> _syncStrictRlsModeToSupabase(bool strictEnabled) async {
     if (!isSupabaseConfigured) return;
     final base = _cleanSupabaseBaseUrl();
@@ -486,7 +634,19 @@ class AuthService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void _stopPeriodicTimers() {
+    _bleRotateTimer?.cancel();
+    _bleRotateTimer = null;
+    _shiftTicker?.cancel();
+    _shiftTicker = null;
+  }
+
+  // Starts the 25 s rolling-HMAC BLE refresh timer and 30 s Field Shift expiration watcher.
   void _startPeriodicTimers() {
+    if (!_userManagementEnabled) {
+      _stopPeriodicTimers();
+      return;
+    }
     _bleRotateTimer?.cancel();
     _bleRotateTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       _syncBleBeaconAdvertising();
@@ -505,21 +665,27 @@ class AuthService extends ChangeNotifier {
     });
   }
 
-  /// App életciklus kezelése: háttérbe küldéskor / bezáráskor azonnal bontjuk a nyitott
-  /// HTTP/TLS kapcsolatokat, és ha 2 percnél tovább volt háttérben (Terepi műszak nélkül), visszazár!
+  /// Handles app foreground/background lifecycle transitions:
+  /// - Immediately closes open HTTP/TLS sockets on backgrounding.
+  /// - Stops BLE timers/advertising when backgrounded without an active Field Shift.
+  /// - Relocks the session on resume if backgrounded for at least [kBackgroundRelockGrace]
+  ///   without an active Field Shift.
   void onAppLifecycleChanged(bool inForeground) {
     if (!inForeground) {
       closeNetworkConnections();
       if (!_userManagementEnabled) return;
-      _backgroundedAt = DateTime.now();
-      // Ha aktív a Terepi műszak, a BLE sugárzás a háttérben is tovább fut!
+      // SEC-APP-01: ??= prevents paused -> hidden -> resumed transitions from
+      // overwriting the original background timestamp.
+      _backgroundedAt ??= DateTime.now();
       if (!isFieldShiftActive) {
+        _stopPeriodicTimers();
         unawaited(_stopBleAdvertisingNative());
       }
       return;
     }
 
     if (!_userManagementEnabled) return;
+    _startPeriodicTimers();
 
     if (isAuthenticated && hasPinConfigured && !isFieldShiftActive) {
       if (_backgroundedAt != null &&
@@ -534,9 +700,11 @@ class AuthService extends ChangeNotifier {
   }
 
   // ==========================================================================
-  // 1. NATÍV SUPABASE AUTH (SIGN IN / SIGN UP / REFRESH / SIGN OUT)
+  // 1. NATIVE SUPABASE AUTH (SIGN IN / SIGN UP / REFRESH / SIGN OUT)
   // ==========================================================================
 
+  /// Signs in using [username] (mapped to synthetic `@kaptar.local` email) and
+  /// [password], then loads the user's profile and starts BLE advertising.
   Future<bool> signInWithPassword({
     required String username,
     required String password,
@@ -605,6 +773,11 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  /// Registers a new account using [username], [password], and an optional
+  /// [displayName], returning `null` on success or an error string on failure.
+  ///
+  /// Requires Supabase's "Confirm email" toggle to be disabled so synthetic
+  /// `@kaptar.local` usernames receive an immediate `access_token`.
   Future<String?> signUpWithPassword({
     required String username,
     required String password,
@@ -670,7 +843,7 @@ class AuthService extends ChangeNotifier {
         return _lastError;
       }
 
-      // Ha a Supabase-ben ki van kapcsolva a Confirm Email, azonnal kapunk access_token-t!
+      // If Confirm Email is disabled in Supabase, an access_token is returned immediately.
       if (body['access_token'] != null) {
         await _applyAuthSessionPayload(
           body,
@@ -684,7 +857,7 @@ class AuthService extends ChangeNotifier {
         return null;
       }
 
-      // Ha be van kapcsolva a Confirm Email a Supabase Auth beállításokban:
+      // If Confirm Email is still enabled in Supabase Auth settings, inform the user.
       _busy = false;
       _lastError =
           'A Supabase projektben még be van kapcsolva az e-mail visszaigazolás! '
@@ -699,6 +872,7 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  // Translates Supabase Auth error messages into user-friendly Hungarian explanations.
   String _translateAuthError(String raw, int status) {
     final lower = raw.toLowerCase();
     if (lower.contains('invalid login credentials')) {
@@ -716,6 +890,7 @@ class AuthService extends ChangeNotifier {
     return raw.isNotEmpty ? raw : 'Hitelesítési hiba (HTTP $status)';
   }
 
+  // Extracts tokens, expiration, user ID, and display name from a Supabase Auth payload and persists them.
   Future<void> _applyAuthSessionPayload(
     Map<String, dynamic> body, {
     String? fallbackDisplayName,
@@ -745,6 +920,7 @@ class AuthService extends ChangeNotifier {
     await _persistAuthState();
   }
 
+  // Persists non-sensitive profile metadata in SharedPreferences and tokens in SecureKvStore.
   Future<void> _persistAuthState() async {
     final prefs = await SharedPreferences.getInstance();
     if (_userId != null) {
@@ -795,6 +971,8 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  // Silently refreshes an expiring JWT access token (within 5 min of expiry)
+  // and reloads the user's profile; preserves offline cached credentials on failure.
   Future<void> _refreshSessionAndProfileSilently() async {
     if (!isAuthenticated || !isSupabaseConfigured) return;
     final base = _cleanSupabaseBaseUrl();
@@ -825,7 +1003,7 @@ class AuthService extends ChangeNotifier {
           await _applyAuthSessionPayload(body);
         }
       } catch (_) {
-        // Offline a pusztában -> megtartjuk a helyi profilt és BLE kulcsot!
+        // Offline in the field -> keep the locally cached profile and BLE key!
         return;
       }
     }
@@ -845,8 +1023,9 @@ class AuthService extends ChangeNotifier {
     };
   }
 
-  /// Lekéri a bejelentkezett felhasználó szerepkörét (`admin` / `helper` / `viewer`)
-  /// és szinkronizálja a telefon BLE-azonosítóját az `authorized_ble_devices` táblába!
+  /// Fetches the authenticated user's role (`admin` / `helper` / `viewer`) from
+  /// `user_profiles`, synchronizes this phone's BLE identity to `authorized_ble_devices`,
+  /// loads admin lists if applicable, and updates BLE advertising state.
   Future<void> fetchOwnProfileAndSyncDevice() async {
     if (!isAuthenticated || !isSupabaseConfigured) return;
     final base = _cleanSupabaseBaseUrl();
@@ -862,8 +1041,8 @@ class AuthService extends ChangeNotifier {
           .timeout(const Duration(seconds: 6));
 
       if (res.statusCode == 404) {
-        // Biztonságos (fail-closed) viselkedés: ha a migráció még nem futott le,
-        // nem adunk automatikusan admin jogot, csak figyelmeztetjük a felhasználót.
+        // Fail-closed behavior: if the SQL migration has not been applied yet,
+        // do not grant admin privileges automatically; warn the user instead.
         _migrationMissingWarning = true;
         _role = 'viewer';
         _isApproved = false;
@@ -905,11 +1084,12 @@ class AuthService extends ChangeNotifier {
       await _syncBleBeaconAdvertising();
       notifyListeners();
     } catch (_) {
-      // Hálózati hiba esetén a gyorsítótárazott szerepkör él tovább
+      // On network errors, the locally cached role remains active.
     }
   }
 
-  /// Felküldi (vagy letiltja) ennek a telefonnak a BLE-kulcsát a Supabase-be.
+  /// Upserts (or disables) this phone's BLE cryptographic key and metadata in
+  /// Supabase `authorized_ble_devices`.
   Future<void> syncThisPhoneBleDeviceToSupabase() async {
     if (!isAuthenticated || !isSupabaseConfigured || _migrationMissingWarning) {
       return;
@@ -944,6 +1124,8 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  /// Updates this phone's [newLabel] and/or [bleEnabled] flag locally, syncs to
+  /// Supabase, and refreshes BLE advertising.
   Future<void> updateThisDeviceSettings({
     String? newLabel,
     bool? bleEnabled,
@@ -962,9 +1144,12 @@ class AuthService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Signs out the current user: disables this phone's BLE disarm status in
+  /// Supabase, revokes the session token, stops BLE advertising, and clears
+  /// all local auth, PIN, and Field Shift state.
   Future<void> signOut() async {
     final base = _cleanSupabaseBaseUrl();
-    // Kijelentkezés előtt kikapcsoljuk ennek a telefonnak a BLE riasztás-feloldó státuszát az adatbázisban
+    // Disable this phone's BLE alarm-disarm authorization in Supabase before signing out.
     if (isAuthenticated && isSupabaseConfigured && !_migrationMissingWarning) {
       try {
         await _http
@@ -1020,9 +1205,10 @@ class AuthService extends ChangeNotifier {
   }
 
   // ==========================================================================
-  // 2. BIOMETRIA (ARC / UJJLENYOMAT) + KESZTYŰBARÁT PIN + TEREPI MŰSZAK (3 ÓRA)
+  // 2. BIOMETRICS (FACE / FINGERPRINT) + GLOVE-FRIENDLY PIN + FIELD SHIFT (3H)
   // ==========================================================================
 
+  // Constant-time string comparison to prevent timing side-channels when verifying PIN hashes.
   bool _constantTimeEquals(String a, String b) {
     if (a.length != b.length) return false;
     int diff = 0;
@@ -1037,6 +1223,7 @@ class AuthService extends ChangeNotifier {
     return sha256.convert(bytes).toString();
   }
 
+  // Iterative HMAC-SHA256 key derivation (10,000 rounds) with a per-PIN random 128-bit salt.
   String _derivePinHashV2(String pin, String saltHex) {
     final hmac = Hmac(sha256, utf8.encode(saltHex));
     List<int> digest = hmac.convert(utf8.encode(pin)).bytes;
@@ -1066,6 +1253,8 @@ class AuthService extends ChangeNotifier {
     return _constantTimeEquals(_legacyHashPin(candidatePin), storedHash);
   }
 
+  /// Stores a new salted v2 PIN hash (minimum 4 digits) in [SecureKvStore],
+  /// resets lockout counters, unlocks the session, and enables/disables biometrics.
   Future<void> setFieldPin(String pin, {bool enableBiometrics = true}) async {
     final clean = pin.trim();
     if (clean.length < 4) return;
@@ -1087,6 +1276,7 @@ class AuthService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Enables or disables biometric authentication and persists the preference.
   Future<void> setBiometricEnabled(bool enabled) async {
     _biometricEnabled = enabled;
     final prefs = await SharedPreferences.getInstance();
@@ -1094,13 +1284,19 @@ class AuthService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Attempts to unlock the local session using [candidatePin].
+  ///
+  /// On success, clears lockout counters, transparently upgrades legacy v1 PIN
+  /// hashes to salted v2, and optionally starts a Field Shift.
+  /// On failure, increments [_failedPinAttempts] and applies exponential backoff
+  /// lockouts (30 s up to 300 s) starting at the 5th failed attempt.
   bool unlockWithPin(String candidatePin, {bool activateFieldShift = false}) {
     if (_pinHash == null || isPinLockedOut) return false;
     final clean = candidatePin.trim();
     if (_verifyPinHash(clean, _pinHash!)) {
       _failedPinAttempts = 0;
       _pinLockoutUntil = null;
-      // Régi SHA-256 hash automatikus frissítése v2-re sikeres belépéskor
+      // Transparently upgrade legacy SHA-256 PIN hashes to salted v2 upon valid unlock.
       final bool needsUpgrade = !_pinHash!.startsWith('v2:');
       if (needsUpgrade) {
         _pinHash = _hashPin(clean);
@@ -1126,6 +1322,7 @@ class AuthService extends ChangeNotifier {
       return true;
     }
 
+    // Apply exponential lockout (30 s -> 60 s -> 120 s -> 240 s -> 300 s) from 5 failed attempts onward.
     _failedPinAttempts++;
     if (_failedPinAttempts >= 5) {
       final int shift = (_failedPinAttempts - 5).clamp(0, 4);
@@ -1144,9 +1341,12 @@ class AuthService extends ChangeNotifier {
     return false;
   }
 
+  /// Prompts the user for platform biometric authentication (face/fingerprint),
+  /// unlocking the session and clearing PIN failure counters on success.
   Future<bool> authenticateWithBiometrics({
     bool activateFieldShift = false,
   }) async {
+    if (isPinLockedOut) return false;
     if (!_deviceSupportsBiometrics || !_biometricEnabled) return false;
     try {
       final bool ok = await _localAuth.authenticate(
@@ -1180,6 +1380,8 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  /// Immediately locks the current session, ends any active Field Shift, and
+  /// stops BLE beacon broadcasting.
   void lockSessionNow() {
     _fieldShiftUntil = null;
     _isSessionLocked = true;
@@ -1190,10 +1392,11 @@ class AuthService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Terepi műszak indítása (alapból 3 óra):
-  /// - Beöltözés / méhészsapka / propoliszos kesztyű felvétele előtt elindítva
-  ///   3 órán át nem kér újra ujjlenyomatot a telefon feloldásakor,
-  /// - ÉS folyamatosan sugározza a titkosított BLE azonosítót a monitoroknak!
+  /// Starts a Field Shift (defaults to 3 hours):
+  /// - When activated before putting on a bee suit, veil, or propolis gloves,
+  ///   prevents biometric/PIN relock prompts for [duration].
+  /// - Keeps the rolling cryptographic BLE identity beacon advertising continuously
+  ///   to nearby hive monitors.
   Future<void> startFieldShift({
     Duration duration = kDefaultFieldShiftDuration,
   }) async {
@@ -1208,6 +1411,7 @@ class AuthService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Ends the active Field Shift early and re-evaluates BLE advertising state.
   Future<void> stopFieldShift() async {
     _fieldShiftUntil = null;
     final prefs = await SharedPreferences.getInstance();
@@ -1217,7 +1421,7 @@ class AuthService extends ChangeNotifier {
   }
 
   // ==========================================================================
-  // 3. KRIPTOGRÁFIAI GÖRDÜLŐ BLE HIRDETÉS (0xBEE5: TAG_4B + STEP_4B + HMAC_4B)
+  // 3. CRYPTOGRAPHIC ROLLING BLE ADVERTISING (0xBEE5: TAG_4B + STEP_4B + HMAC_4B)
   // ==========================================================================
 
   Uint8List _hexToBytes(String hex) {
@@ -1229,9 +1433,11 @@ class AuthService extends ChangeNotifier {
     return out;
   }
 
+  /// Builds the 12-byte rolling cryptographic BLE payload for the current 30-second
+  /// TOTP-style time step: `[4B tagId | 4B big-endian step30s | 4B truncated HMAC-SHA256]`.
   Uint8List buildCurrentBleAuthPayload() {
-    final Uint8List tagBytes = _hexToBytes(_bleTagId); // 4 bájt
-    final Uint8List secretBytes = _hexToBytes(_bleSecretHex); // 16 bájt
+    final Uint8List tagBytes = _hexToBytes(_bleTagId); // 4 bytes
+    final Uint8List secretBytes = _hexToBytes(_bleSecretHex); // 16 bytes
     final int step30s = DateTime.now().millisecondsSinceEpoch ~/ 30000;
 
     final Uint8List msg = Uint8List(8);
@@ -1252,6 +1458,7 @@ class AuthService extends ChangeNotifier {
     return packet;
   }
 
+  // Starts/refreshes or stops native Android BLE advertising based on current auth & lock state.
   Future<void> _syncBleBeaconAdvertising() async {
     if (!Platform.isAndroid) return;
 
@@ -1307,9 +1514,11 @@ class AuthService extends ChangeNotifier {
   }
 
   // ==========================================================================
-  // 4. USER MANAGEMENT (FŐNI / ADMIN MŰVELETEK)
+  // 4. USER MANAGEMENT (ADMIN / BOSS OPERATIONS)
   // ==========================================================================
 
+  /// Fetches all user profiles and authorized BLE devices from Supabase for
+  /// display in the Admin management screen.
   Future<void> loadAllUsersAndDevicesForAdmin() async {
     if (!isAdmin || !isSupabaseConfigured || _migrationMissingWarning) return;
     final base = _cleanSupabaseBaseUrl();
@@ -1354,6 +1563,8 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  /// Admin operation to update another (or own) user's [newRole], approval
+  /// state ([newIsApproved]), or active flag ([newIsActive]) in Supabase.
   Future<bool> adminUpdateUserRoleOrStatus({
     required String targetUserId,
     String? newRole,
@@ -1394,6 +1605,8 @@ class AuthService extends ChangeNotifier {
     return false;
   }
 
+  /// Admin operation to enable or revoke BLE alarm-disarm permission for
+  /// [targetDeviceId] in Supabase `authorized_ble_devices`.
   Future<bool> adminToggleDeviceEnabled({
     required String targetDeviceId,
     required bool enabled,

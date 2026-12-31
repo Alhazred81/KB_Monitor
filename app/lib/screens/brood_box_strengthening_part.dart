@@ -1,5 +1,10 @@
+/// Colony strengthening screen part for `brood_box_control_screen.dart`.
+/// Allows beekeepers to reinforce a weak target hive with capped brood frames,
+/// nurse bees, or both, and optionally select and validate a donor colony.
 part of 'brood_box_control_screen.dart';
 
+/// Full-screen workflow for strengthening a target colony with brood frames
+/// and/or nurse bees, optionally tracking a donor hive.
 class _ColonyStrengtheningScreen extends StatefulWidget {
   final HiveData hive;
   final HiveRepository repository;
@@ -14,9 +19,10 @@ class _ColonyStrengtheningScreen extends StatefulWidget {
       _ColonyStrengtheningScreenState();
 }
 
+/// Manages strengthening mode selection, frame counts, donor selection, and persistence.
 class _ColonyStrengtheningScreenState
     extends State<_ColonyStrengtheningScreen> {
-  // 'brood' = Csak fias kerettel, 'nurse' = Csak dajkaméhekkel, 'both' = Fias keret + Dajkaméhek
+  // 'brood' = Brood frames only, 'nurse' = Nurse bees only, 'both' = Brood frames + Nurse bees
   String _mode = 'brood';
   int _broodFrameCount = 1;
   int? _nurseBeeFrameCount;
@@ -28,6 +34,7 @@ class _ColonyStrengtheningScreenState
   bool get _usesBroodFrames => _mode == 'brood' || _mode == 'both';
   bool get _usesNurseBees => _mode == 'nurse' || _mode == 'both';
 
+  /// Switches the strengthening mode and syncs default nurse frame count when choosing 'both'.
   void _selectMode(String id) {
     setState(() {
       _mode = id;
@@ -38,6 +45,7 @@ class _ColonyStrengtheningScreenState
     });
   }
 
+  /// Updates the brood frame count and mirrors it to nurse frames unless manually overridden.
   void _setBroodFrameCount(int next) {
     setState(() {
       _broodFrameCount = next;
@@ -47,6 +55,7 @@ class _ColonyStrengtheningScreenState
     });
   }
 
+  /// Adjusts the nurse bee frame count within [1, 8] and tracks manual divergence in 'both' mode.
   void _adjustNurseFrames(int delta) {
     final int next = (_nurseFrames + delta).clamp(1, 8);
     setState(() {
@@ -57,7 +66,9 @@ class _ColonyStrengtheningScreenState
     });
   }
 
+  /// Validates donor colony health (warning if weak/poor-performing) and commits strengthening.
   void _commitStrengthening() {
+    // Inner helper that persists the strengthening action and displays post-save status feedback.
     void executeSave() {
       final bool applied = widget.repository.strengthenColony(
         targetHive: widget.hive,
@@ -82,6 +93,7 @@ class _ColonyStrengtheningScreenState
         return;
       }
 
+      // Resolve updated hive state to report whether the colony returned to green status.
       final HiveData liveHive = widget.repository.hives.firstWhere(
         (h) => h.id == widget.hive.id,
         orElse: () => widget.hive,
@@ -114,6 +126,7 @@ class _ColonyStrengtheningScreenState
       );
     }
 
+    // Warn the user before taking frames or bees from a weak or poorly performing donor hive.
     if (_selectedDonorHive != null &&
         (_selectedDonorHive!.isWeakOrSick ||
             _selectedDonorHive!.isPoorPerformer)) {
@@ -136,6 +149,7 @@ class _ColonyStrengtheningScreenState
 
   @override
   Widget build(BuildContext context) {
+    // Exclude the target hive itself and any quarantined hives from donor selection.
     final List<HiveData> eligibleDonors = widget.repository.hives
         .where((h) => h.id != widget.hive.id && !h.isQuarantined)
         .toList();
@@ -156,6 +170,7 @@ class _ColonyStrengtheningScreenState
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Step 1: Strengthening method selection buttons.
               const Text(
                 '1. Mivel erősíted a családot?',
                 style: TextStyle(
@@ -186,6 +201,7 @@ class _ColonyStrengtheningScreenState
                 color: Colors.tealAccent,
               ),
 
+              // Capped brood frame stepper (1–6 frames) when brood frames are used.
               if (_usesBroodFrames) ...[
                 const SizedBox(height: 20),
                 Container(
@@ -274,6 +290,7 @@ class _ColonyStrengtheningScreenState
                 ),
               ],
 
+              // Nurse bee frame stepper (1–8 frames) when nurse bees are used.
               if (_usesNurseBees) ...[
                 const SizedBox(height: 16),
                 Container(
@@ -379,6 +396,7 @@ class _ColonyStrengtheningScreenState
                 ),
               ],
 
+              // Step 2: Optional donor hive picker card.
               const SizedBox(height: 20),
               Text(
                 '2. Donor család (opcionális • ${eligibleDonors.length} választható):',
@@ -468,6 +486,7 @@ class _ColonyStrengtheningScreenState
                 ),
               ),
 
+              // Primary confirmation CTA to record the strengthening operation.
               const SizedBox(height: 28),
               SizedBox(
                 height: 62,
@@ -503,6 +522,7 @@ class _ColonyStrengtheningScreenState
     );
   }
 
+  /// Builds a glove-friendly toggle button for selecting the strengthening mode.
   Widget _buildModeButton({
     required String id,
     required String label,
@@ -543,10 +563,12 @@ class _ColonyStrengtheningScreenState
     );
   }
 
+  /// Opens a searchable, filterable modal bottom sheet to pick an optional donor hive.
   Future<void> _openDonorPickerSheet(List<HiveData> eligibleDonors) async {
     final searchCtrl = TextEditingController();
     String filter = 'recommended'; // recommended | all | donor | honey | reserve
 
+    // Rank candidates: designated donors and top performers first; weak/relapsed hives last.
     int donorRank(HiveData d) {
       final cat = normalizeHiveFamilyFunctionCategory(d.familyFunction);
       if (d.isRelapsedAfterStrengthening) return 5;
@@ -575,6 +597,7 @@ class _ColonyStrengtheningScreenState
       ),
       builder: (sheetCtx) => StatefulBuilder(
         builder: (sheetCtx, setSheetState) {
+          // Apply active category filter and text query across name, ID, and role label.
           final q = searchCtrl.text.trim().toLowerCase();
           final filtered = sorted.where((d) {
             final cat = normalizeHiveFamilyFunctionCategory(d.familyFunction);
@@ -597,6 +620,7 @@ class _ColonyStrengtheningScreenState
                 ).toLowerCase().contains(q);
           }).toList();
 
+          // Builds a filter chip for donor categories.
           Widget fChip(String id, String label) {
             final bool sel = filter == id;
             return Padding(
@@ -689,6 +713,7 @@ class _ColonyStrengtheningScreenState
                       ),
                     ),
                   ),
+                  // Filter chips and scrollable donor list.
                   const SizedBox(height: 8),
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
@@ -782,6 +807,7 @@ class _ColonyStrengtheningScreenState
         },
       ),
     );
+    // Delay disposal until the modal bottom sheet closing animation completes.
     Future<void>.delayed(const Duration(milliseconds: 350), searchCtrl.dispose);
     if (mounted) {
       setState(() => _selectedDonorHive = picked);
@@ -790,5 +816,5 @@ class _ColonyStrengtheningScreenState
 }
 
 // ============================================================================
-// TELJES KÉPERNYŐS CSALÁD FUNKCIÓ & MESTERTERV NÉZET (Kesztyűbarát rácsok)
+// FULL-SCREEN COLONY FUNCTION & MASTER PLAN VIEW (Glove-friendly grids)
 // ============================================================================

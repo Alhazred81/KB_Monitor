@@ -1,9 +1,15 @@
+// Office history and hive log screen.
+//
+// Displays a searchable, filterable, day-grouped chronological timeline of all
+// recorded hive, accessory, treatment, classification, telemetry, and
+// processing-room events from [HiveRepository], with detail bottom sheets.
 import 'package:flutter/material.dart';
 
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
 import '../widgets/honey_pot_icon.dart';
 
+/// Screen presenting the full hive and office activity history timeline.
 class OfficeHistoryScreen extends StatefulWidget {
   final HiveRepository repository;
   final String? initialHiveFilter;
@@ -20,15 +26,18 @@ class OfficeHistoryScreen extends StatefulWidget {
   State<OfficeHistoryScreen> createState() => _OfficeHistoryScreenState();
 }
 
+/// State for [OfficeHistoryScreen], managing filter criteria, search queries,
+/// Supabase refresh state, and repository change subscriptions.
 class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
   late String _selectedHiveFilter;
   late String _selectedCategory;
   String _directionFilter = 'all'; // 'all' | 'added' | 'removed'
   bool _showAutoTelemetryInAll =
-      true; // A "Mind" nézetben alapból az automata mérések is látszanak időrendben
+      true; // Include automatic ESP32 sensor readings in the "All" timeline by default.
   final TextEditingController _searchCtrl = TextEditingController();
   bool _isRefreshing = false;
 
+  // Ordered filter tabs shown in the horizontal category selector.
   static const List<Map<String, dynamic>> _categoryTabs = [
     {'id': 'all', 'label': 'Mind', 'icon': Icons.history_rounded},
     {'id': 'boxes', 'label': 'Fiókok (+/−)', 'icon': Icons.inventory_2_rounded},
@@ -75,10 +84,12 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
     super.dispose();
   }
 
+  /// Rebuilds the timeline when the repository notifies listeners of new or synced logs.
   void _onRepoChanged() {
     if (mounted) setState(() {});
   }
 
+  /// Fetches the latest history entries from Supabase on screen open if online.
   Future<void> _triggerInitialRefresh() async {
     if (!widget.repository.isOnline) return;
     setState(() => _isRefreshing = true);
@@ -86,6 +97,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
     if (mounted) setState(() => _isRefreshing = false);
   }
 
+  /// Returns whether [entry] matches the active hive/unit dropdown selection.
   bool _matchesHiveFilter(HistoryLogEntry entry) {
     if (_selectedHiveFilter == 'ALL') return true;
     if (_selectedHiveFilter == 'NON_HIVE') {
@@ -94,6 +106,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
     return entry.monitorMac == _selectedHiveFilter;
   }
 
+  /// Returns whether [entry] matches the lowercase free-text search [query].
   bool _matchesSearch(HistoryLogEntry entry, String query) {
     if (query.isEmpty) return true;
     final targetName = widget.repository
@@ -106,43 +119,45 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
         entry.monitorMac.toLowerCase().contains(query);
   }
 
+  /// Maps an entry's `actionKind` to its semantic accent color for cards and badges.
   Color _getEntryColor(HistoryLogEntry entry) {
     switch (entry.actionKind) {
       case 'added':
-        return const Color(0xFF10B981); // Smaragdzöld (+ felrakva)
+        return const Color(0xFF10B981); // Emerald green (+ added)
       case 'removed':
-        return const Color(0xFFF97316); // Narancs (- levéve)
+        return const Color(0xFFF97316); // Orange (- removed)
       case 'reordered':
-        return const Color(0xFF38BDF8); // Világoskék
+        return const Color(0xFF38BDF8); // Light blue (reordered)
       case 'active_on':
-        return const Color(0xFF14B8A6); // Türkiz
+        return const Color(0xFF14B8A6); // Teal (enabled)
       case 'active_off':
-        return const Color(0xFF94A3B8); // Szürkéskék
+        return const Color(0xFF94A3B8); // Slate blue-grey (disabled)
       case 'warning':
-        return const Color(0xFFEF4444); // Piros figyelmeztetés
+        return const Color(0xFFEF4444); // Red (warning/alert)
       case 'strengthening':
-        return const Color(0xFF22C55E); // Zöld erősítés
+        return const Color(0xFF22C55E); // Green (colony strengthening)
       case 'feeding':
-        return const Color(0xFF06B6D4); // Cián szirup
+        return const Color(0xFF06B6D4); // Cyan (syrup/feeding)
       case 'treatment':
-        return const Color(0xFFEC4899); // Rózsaszín kezelés
+        return const Color(0xFFEC4899); // Pink (treatment)
       case 'evaluation':
-        return const Color(0xFFFBBF24); // Arany tenyészbírálat
+        return const Color(0xFFFBBF24); // Gold (breeding evaluation)
       case 'status':
-        return const Color(0xFFA855F7); // Lila státusz
+        return const Color(0xFFA855F7); // Purple (status change)
       case 'function':
-        return const Color(0xFFF59E0B); // Borostyán családfunkció
+        return const Color(0xFFF59E0B); // Amber (colony function)
       case 'queen':
-        return const Color(0xFFE879F9); // Királynő magenta
+        return const Color(0xFFE879F9); // Magenta (queen event)
       case 'telemetry':
-        return const Color(0xFF38BDF8); // Szenzor telemetria égszínkék
+        return const Color(0xFF38BDF8); // Sky blue (sensor telemetry)
       case 'harvest':
-        return const Color(0xFFFACC15); // Méz sárga
+        return const Color(0xFFFACC15); // Yellow (honey harvest)
       default:
         return Colors.blueGrey.shade300;
     }
   }
 
+  /// Selects an appropriate icon for [entry] based on its `actionKind` and category.
   IconData _getEntryIcon(HistoryLogEntry entry) {
     switch (entry.actionKind) {
       case 'added':
@@ -184,6 +199,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
     }
   }
 
+  /// Formats [dt] into a localized day-section header ("Today", "Yesterday", or date).
   String _formatDayHeader(DateTime dt) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -196,15 +212,18 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
     return dateStr;
   }
 
+  /// Formats the hour and minute of [dt] as `HH:mm`.
   String _formatTime(DateTime dt) {
     return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
   }
 
+  /// Builds styled metadata badge widgets extracted from [entry.metadata].
   List<Widget> _buildMetadataChips(HistoryLogEntry entry) {
     final meta = entry.metadata;
     if (meta == null || meta.isEmpty) return const [];
 
     final List<Widget> chips = [];
+    // Local helper to append a consistently styled pill chip.
     void addChip(String label, IconData icon, Color color) {
       chips.add(
         Container(
@@ -284,6 +303,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
       );
     }
 
+    // Include automatic ESP32 sensor readings when the entry is telemetry.
     if (entry.isAutoTelemetry) {
       if (meta['inner_temp'] is num) {
         addChip(
@@ -338,6 +358,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
     return chips;
   }
 
+  /// Opens a modal bottom sheet showing full timestamp, sync status, and raw metadata for [entry].
   void _showEntryDetailsSheet(HistoryLogEntry entry) {
     final color = _getEntryColor(entry);
     final targetName = widget.repository.resolveTargetDisplayName(
@@ -513,6 +534,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Filter repository logs by hive scope and search text, then compute per-category counts.
     final String query = _searchCtrl.text.trim().toLowerCase();
     final List<HistoryLogEntry> hiveScoped = widget.repository.historyLogs
         .where((e) => _matchesHiveFilter(e) && _matchesSearch(e, query))
@@ -563,6 +585,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
       'other': otherCount,
     };
 
+    // Apply category, telemetry toggle, and box/accessory direction filters.
     final List<HistoryLogEntry> filtered = hiveScoped.where((e) {
       if (_selectedCategory == 'all' &&
           !_showAutoTelemetryInAll &&
@@ -580,7 +603,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
       return true;
     }).toList();
 
-    // Napi csoportosítás a szép, átlátható idővonalhoz
+    // Group consecutive filtered entries by calendar day for timeline headers.
     final List<MapEntry<String, List<HistoryLogEntry>>> groupedByDay = [];
     for (final entry in filtered) {
       final header = _formatDayHeader(entry.createdAt);
@@ -636,7 +659,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            // ─── 1. FELSŐ SZŰRŐ PANEL (KAPTÁR + KERESÉS + 4 ÁTTEKINTŐ KÁRTYA + KATEGÓRIA FÜLEK) ───
+            // ─── 1. TOP FILTER PANEL (HIVE DROPDOWN + SEARCH + 4 SUMMARY TILES + CATEGORY CHIPS) ───
             Container(
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
               decoration: const BoxDecoration(
@@ -765,7 +788,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
                   ),
                   const SizedBox(height: 10),
 
-                  // 4 GYORS ÖSSZEFOGLALÓ KÁRTYA (FIÓKOK, ZUBEHÖR, KEZELÉSEK, OSZTÁLYOZÁS)
+                  // 4 QUICK SUMMARY METRIC TILES (BOXES, ACCESSORIES, TREATMENTS, CLASSIFICATION)
                   Row(
                     children: [
                       _buildSummaryMetricTile(
@@ -803,7 +826,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
                   ),
                   const SizedBox(height: 10),
 
-                  // KATEGÓRIA SZŰRŐ FÜLEK
+                  // CATEGORY FILTER CHIPS
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
@@ -863,7 +886,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
                     ),
                   ),
 
-                  // EXTRA IRÁNY-SZŰRŐ FIÓKOKHOZ ÉS ZUBEHÖRHÖZ (+ Felrakott vs − Levett)
+                  // EXTRA DIRECTION FILTER FOR BOXES & ACCESSORIES (+ Added vs - Removed), OR TELEMETRY TOGGLE IN "ALL"
                   if (_selectedCategory == 'boxes' ||
                       _selectedCategory == 'zubehor') ...[
                     const SizedBox(height: 8),
@@ -951,7 +974,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
               ),
             ),
 
-            // ─── 2. IDŐRENDI NAPLÓ LISTA (NAPI CSOPORTOSÍTÁSSAL) ───
+            // ─── 2. CHRONOLOGICAL LOG LIST (GROUPED BY DAY WITH PULL-TO-REFRESH) ───
             Expanded(
               child: RefreshIndicator(
                 color: Colors.amberAccent,
@@ -1065,6 +1088,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
     );
   }
 
+  /// Builds a clickable summary metric tile that toggles filtering by [categoryKey].
   Widget _buildSummaryMetricTile({
     required String categoryKey,
     required String title,
@@ -1133,6 +1157,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
     );
   }
 
+  /// Builds a pill button for selecting the box/accessory direction filter (`all`, `added`, `removed`).
   Widget _buildDirectionPill(String key, String label, Color color) {
     final bool selected = _directionFilter == key;
     return Expanded(
@@ -1167,6 +1192,7 @@ class _OfficeHistoryScreenState extends State<OfficeHistoryScreen> {
     );
   }
 
+  /// Builds an individual timeline card displaying the entry badge, target name, timestamp, description, and metadata chips.
   Widget _buildHistoryCard(HistoryLogEntry entry) {
     final Color color = _getEntryColor(entry);
     final IconData icon = _getEntryIcon(entry);

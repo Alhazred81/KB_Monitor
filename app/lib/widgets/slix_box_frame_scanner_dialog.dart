@@ -1,3 +1,6 @@
+// Box-level continuous ISO 15693 (SLIX) frame scanner dialog with a live
+// top-down slot strip, placement-rule validation, and HID/simulated input.
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -7,29 +10,48 @@ import '../hive_model.dart';
 import '../services/hive_repository.dart';
 import '../services/nfc_frame_service.dart';
 
+/// Result returned when the user confirms [SlixBoxFrameScannerDialog].
 class SlixBoxScanResult {
+  /// Ordered list of scanned or retained SLIX frame UIDs (`#1..#N`).
   final List<String> uids;
+
+  /// Whether existing frames in the target box should be replaced by [uids].
   final bool replaceExisting;
 
+  /// Creates a [SlixBoxScanResult] with [uids] and replacement mode flag.
   const SlixBoxScanResult({
     required this.uids,
     required this.replaceExisting,
   });
 }
 
-/// Fiók-szintű folyamatos SLIX (ISO 15693) végighúzásos keretolvasó ablak.
-/// - Megnyitástól kezdve folyamatosan olvassa a kereteket, amíg az OK vagy a Mégse gombra nem nyomsz.
-/// - Élő felülnézeti sávon minden sikeres beolvasásnál az adott keret azonnal ZÖLDRE vált.
-/// - Megőrzi a végighúzás sorrendjét (#1..#N) a fiók felsőnézetéhez.
-/// - Figyelmeztet, ha fészekkeret vagy atkacsapda kerülne méztérbe, illetve méreteltérés esetén.
+/// Box-level continuous SLIX (ISO 15693) sweep frame-scanner dialog.
+///
+/// - Continuously reads frames from dialog open until OK or Cancel is pressed.
+/// - Live top-down rack strip immediately highlights each scanned frame in green.
+/// - Preserves sweep order (`#1..#N`) for the box top-down layout view.
+/// - Warns if a brood frame or varroa trap would be placed in a honey super,
+///   or when frame dimensions mismatch the target box.
 class SlixBoxFrameScannerDialog extends StatefulWidget {
+  /// Repository used to look up known frames and available unassigned frames.
   final HiveRepository repository;
+
+  /// Human-readable title of the target box shown in the dialog header.
   final String boxTitle;
+
+  /// Target box type (e.g., `'brood'` or `'honey'`) used for placement rules.
   final String boxType;
+
+  /// Target box frame size standard used to detect dimension mismatches.
   final String boxSize;
+
+  /// Optional pre-existing frame UIDs already assigned to this box.
   final List<String> initialUids;
+
+  /// Whether to show the "replace existing frames in box" toggle switch.
   final bool showReplaceToggle;
 
+  /// Creates a [SlixBoxFrameScannerDialog] for scanning a single hive box.
   const SlixBoxFrameScannerDialog({
     super.key,
     required this.repository,
@@ -40,6 +62,8 @@ class SlixBoxFrameScannerDialog extends StatefulWidget {
     this.showReplaceToggle = true,
   });
 
+  /// Displays [SlixBoxFrameScannerDialog] modally and returns the confirmed result,
+  /// or `null` if cancelled.
   static Future<SlixBoxScanResult?> show(
     BuildContext context, {
     required HiveRepository repository,
@@ -68,11 +92,14 @@ class SlixBoxFrameScannerDialog extends StatefulWidget {
       _SlixBoxFrameScannerDialogState();
 }
 
+// Manages the active NFC batch session, ordered UID list, and live status UI.
 class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
   final NfcFrameService _nfcService = NfcFrameService.instance;
   final TextEditingController _hidCtrl = TextEditingController();
   StreamSubscription<NfcTagReadEvent>? _tagSub;
 
+  // Ordered frame UIDs currently in the box; _freshlyScannedUids tracks those
+  // verified during this scanning session (rendered green).
   late final List<String> _scannedUids;
   final Set<String> _freshlyScannedUids = <String>{};
   String? _lastScannedUid;
@@ -86,6 +113,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
   @override
   void initState() {
     super.initState();
+    // Deduplicate and normalize any pre-populated UIDs while preserving order.
     _scannedUids = <String>[];
     for (final raw in widget.initialUids) {
       final u = raw.trim().toUpperCase();
@@ -97,6 +125,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
     _startContinuousReader();
   }
 
+  // Starts the native continuous NFC batch session and updates UI availability.
   Future<void> _startContinuousReader() async {
     final bool nativeOk = await _nfcService.startBatchSession();
     if (!mounted) return;
@@ -110,6 +139,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
     });
   }
 
+  // Evaluates placement compatibility of [uid] against the target box.
   FramePlacementCheck _checkUid(String uid) {
     final BeeFrame? known = widget.repository.getFrameByUid(uid);
     return BeeFrame.evaluatePlacement(
@@ -120,6 +150,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
     );
   }
 
+  // Stops the NFC batch session, cancels the tag subscription, and pops [result].
   Future<void> _closeWithResult(SlixBoxScanResult? result) async {
     await _tagSub?.cancel();
     _tagSub = null;
@@ -130,6 +161,8 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
     }
   }
 
+  // Validates all scanned UIDs on OK press; if any placement warnings exist,
+  // prompts the user to go back, skip warned frames, or force-save all.
   Future<void> _handleConfirmPressed() async {
     final List<FramePlacementCheck> warned = _scannedUids
         .map(_checkUid)
@@ -146,6 +179,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
       return;
     }
 
+    // Warned frames found: trigger heavy haptic feedback and show resolution dialog.
     HapticFeedback.heavyImpact();
     final String? action = await showDialog<String>(
       context: context,
@@ -254,6 +288,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
     if (!mounted || action == null || action == 'back') return;
 
     if (action == 'skip_warned') {
+      // Filter out only the frames that triggered placement warnings.
       final Set<String> skipSet = warned.map((w) => w.nfcUid).toSet();
       final List<String> safeUids = _scannedUids
           .where((u) => !skipSet.contains(u))
@@ -277,6 +312,8 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
     }
   }
 
+  // Marks [uid] as freshly scanned (appending if not already listed) and updates
+  // the status banner + haptic feedback according to placement rules.
   void _appendUidAndReport(String uid) {
     int slotIndex = _scannedUids.indexOf(uid);
     final bool wasAlreadyListed = slotIndex >= 0;
@@ -308,6 +345,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
     }
   }
 
+  // Stream listener invoked whenever the NFC service reads a SLIX tag.
   void _onTagRead(NfcTagReadEvent event) {
     if (!mounted) return;
     setState(() {
@@ -315,6 +353,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
     });
   }
 
+  // Parses one or more whitespace/comma/semicolon-separated UIDs from the HID text field.
   void _addManualOrHid() {
     final String raw = _hidCtrl.text.trim();
     if (raw.isEmpty) return;
@@ -333,6 +372,9 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
     });
   }
 
+  // Simulates scanning [count] frames when native NFC hardware is unavailable:
+  // first confirms unverified existing frames, then pulls free frames from the
+  // repository, and finally generates synthetic SLIX UIDs if needed.
   void _addSimulated(int count) {
     setState(() {
       int left = count;
@@ -366,6 +408,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
     });
   }
 
+  // Reorders a scanned frame by [delta] positions (-1 up, +1 down).
   void _moveItem(int index, int delta) {
     final int target = index + delta;
     if (target < 0 || target >= _scannedUids.length) return;
@@ -375,6 +418,8 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
     });
   }
 
+  // Builds the live top-down rack preview strip showing at least 10 slots;
+  // freshly scanned slots animate green, latest gets a white border, warnings red.
   Widget _buildLiveSweepMiniRack() {
     final int slotCount = _scannedUids.length > 10 ? _scannedUids.length : 10;
 
@@ -492,6 +537,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
 
   @override
   void dispose() {
+    // Ensure NFC session and stream subscriptions are released if popped externally.
     _tagSub?.cancel();
     if (_isReaderActive) {
       unawaited(_nfcService.stopBatchSession());
@@ -510,6 +556,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
         .where((c) => c.hasWarning)
         .length;
 
+    // Prevent accidental back-button dismissal while NFC batch scanning is active.
     return PopScope(
       canPop: false,
       child: AlertDialog(
@@ -576,8 +623,10 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // Top-down live slot indicator strip.
                 _buildLiveSweepMiniRack(),
                 const SizedBox(height: 8),
+                // Live reader status / latest warning banner.
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
@@ -619,6 +668,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
                   ),
                 ),
                 const SizedBox(height: 10),
+                // HID / manual SLIX UID entry row.
                 Row(
                   children: [
                     Expanded(
@@ -656,6 +706,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
                     ),
                   ],
                 ),
+                // Simulated scan buttons shown only when native NFC hardware is absent.
                 if (!_nfcAvailable) ...[
                   const SizedBox(height: 8),
                   Wrap(
@@ -701,6 +752,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
                     ],
                   ),
                 ],
+                // Optional switch controlling full box replacement vs merge.
                 if (widget.showReplaceToggle) ...[
                   const SizedBox(height: 6),
                   Material(
@@ -719,6 +771,7 @@ class _SlixBoxFrameScannerDialogState extends State<SlixBoxFrameScannerDialog> {
                   ),
                 ],
                 const SizedBox(height: 8),
+                // Ordered list of scanned frames with up/down reordering and removal.
                 if (_scannedUids.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 14),

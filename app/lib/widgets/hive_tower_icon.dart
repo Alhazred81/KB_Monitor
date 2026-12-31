@@ -1,11 +1,20 @@
+// Vector icon widget representing a multi-story bee hive tower.
+// Used in hive detail headers, map markers, and tower summary cards to visually
+// indicate stacked brood, super, and bottom-board components.
+
 import 'package:flutter/material.dart';
 
-/// Kaptártorony (Hive Tower) vektoros ikon
-/// Ábrázolja a klasszikus kaptártetőt, a mézteret fogantyúval, a fészekfiókot és az aljdeszkát röpdeszkával.
+/// Custom-painted vector icon depicting a classic stacked hive tower:
+/// overhanging roof, honey super with recessed handle, deeper brood box with
+/// recessed handle, and bottom board with landing/entrance slit.
 class HiveTowerIcon extends StatelessWidget {
+  /// Icon width and height in logical pixels.
   final double size;
+
+  /// Optional foreground color; falls back to the ambient [IconTheme] or amber.
   final Color? color;
 
+  /// Creates a [HiveTowerIcon] with the given [size] and optional [color].
   const HiveTowerIcon({
     super.key,
     this.size = 24.0,
@@ -14,6 +23,7 @@ class HiveTowerIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Resolve the effective paint color from explicit prop, theme, or default.
     final effectiveColor =
         color ?? IconTheme.of(context).color ?? Colors.amberAccent;
 
@@ -28,6 +38,7 @@ class HiveTowerIcon extends StatelessWidget {
   }
 }
 
+/// [CustomPainter] that renders the hive tower silhouette on a 48x48 logical grid.
 class _HiveTowerPainter extends CustomPainter {
   final Color color;
 
@@ -35,6 +46,7 @@ class _HiveTowerPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Scale the 48x48 design coordinate space uniformly to match widget width.
     final double scale = size.width / 48.0;
     canvas.save();
     canvas.scale(scale, scale);
@@ -46,7 +58,7 @@ class _HiveTowerPainter extends CustomPainter {
 
     final path = Path();
 
-    // 1. Tető (Kaptártető - túlnyúló fedél)
+    // 1. Overhanging hive roof lid at the top of the stack.
     path.addRRect(
       RRect.fromRectAndRadius(
         const Rect.fromLTWH(5, 4, 38, 6.5),
@@ -54,7 +66,7 @@ class _HiveTowerPainter extends CustomPainter {
       ),
     );
 
-    // 2. Méztér (Felső fiók) fogantyú-kivágással
+    // 2. Upper honey super box with a subtracted recessed handhold cutout.
     var superPath = Path()
       ..addRRect(
         RRect.fromRectAndRadius(
@@ -72,7 +84,7 @@ class _HiveTowerPainter extends CustomPainter {
     superPath = Path.combine(PathOperation.difference, superPath, superHandle);
     path.addPath(superPath, Offset.zero);
 
-    // 3. Fészekfiók (Alsó, mélyebb fiók) fogantyú-kivágással
+    // 3. Lower, deeper brood box with a subtracted recessed handhold cutout.
     var broodPath = Path()
       ..addRRect(
         RRect.fromRectAndRadius(
@@ -90,7 +102,7 @@ class _HiveTowerPainter extends CustomPainter {
     broodPath = Path.combine(PathOperation.difference, broodPath, broodHandle);
     path.addPath(broodPath, Offset.zero);
 
-    // 4. Aljdeszka & Röpdeszka kijárónyílással
+    // 4. Bottom board and landing board with a subtracted entrance slit.
     var bottomPath = Path()
       ..addRRect(
         RRect.fromRectAndRadius(

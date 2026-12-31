@@ -1,14 +1,32 @@
+// Bottom scanner action bar displaying large, beekeeping-glove-friendly buttons
+// for launching the QR camera scanner and toggling continuous NFC tag reading.
+
 import 'package:flutter/material.dart';
 
+/// Bottom-docked overlay row providing Camera QR and NFC scan trigger buttons.
 class ScannerControls extends StatelessWidget {
+  /// Optional text controller associated with manual asset ID input.
   final TextEditingController? idController;
+
+  /// Whether an NFC scanning session is currently active.
   final bool isNfcScanning;
+
+  /// Color animation driving the pulsing border/label while NFC scanning is active.
   final Animation<Color?> nfcColorAnim;
+
+  /// Optional callback invoked when an ID is submitted manually.
   final ValueChanged<String>? onSubmitted;
+
+  /// Callback invoked when the user taps the Camera QR scan button.
   final VoidCallback onCameraPressed;
+
+  /// Callback invoked to start an NFC scan when idle.
   final VoidCallback onNfcPressed;
+
+  /// Callback invoked to stop the active NFC scan when [isNfcScanning] is true.
   final VoidCallback onNfcStop;
 
+  /// Creates a [ScannerControls] bar with required scan state and callbacks.
   const ScannerControls({
     super.key,
     this.idController,
@@ -20,6 +38,7 @@ class ScannerControls extends StatelessWidget {
     required this.onNfcStop,
   });
 
+  /// Builds the positioned bottom row with equally sized Camera and NFC buttons.
   @override
   Widget build(BuildContext context) {
     return Positioned(
@@ -28,6 +47,7 @@ class ScannerControls extends StatelessWidget {
       right: 12,
       child: Row(
         children: [
+          // Left half: large Camera QR scanner trigger button.
           Expanded(
             child: SizedBox(
               height: 120,
@@ -60,12 +80,14 @@ class ScannerControls extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 14),
+          // Right half: animated NFC button toggling between start and stop actions.
           Expanded(
             child: SizedBox(
               height: 120,
               child: AnimatedBuilder(
                 animation: nfcColorAnim,
                 builder: (context, child) {
+                  // Fallback to white if the color tween has not emitted a value yet.
                   Color activeColor = nfcColorAnim.value ?? Colors.white;
                   return ElevatedButton(
                     onPressed: isNfcScanning ? onNfcStop : onNfcPressed,

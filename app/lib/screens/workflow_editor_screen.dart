@@ -1,8 +1,14 @@
+// Workflow template and step timing editor screen.
+//
+// Allows users to switch between beekeeping workflow templates (e.g., queen
+// introduction, treatments), inspect total workflow duration, add/edit/delete
+// individual steps and lock/acoustic intervals, or reset templates to defaults.
 import 'package:flutter/material.dart';
 
 import '../services/hive_repository.dart';
 import '../services/workflow_engine.dart';
 
+/// Screen for viewing and customizing beekeeping workflow templates and step timings.
 class WorkflowEditorScreen extends StatefulWidget {
   final HiveRepository repository;
   final String? initialWorkflowCode;
@@ -17,9 +23,11 @@ class WorkflowEditorScreen extends StatefulWidget {
   State<WorkflowEditorScreen> createState() => _WorkflowEditorScreenState();
 }
 
+/// Manages the active workflow template selection and step editing dialogs.
 class _WorkflowEditorScreenState extends State<WorkflowEditorScreen> {
   late String _selectedCode;
 
+  /// Subscribes to repository updates and selects the initial workflow template code.
   @override
   void initState() {
     super.initState();
@@ -35,16 +43,19 @@ class _WorkflowEditorScreenState extends State<WorkflowEditorScreen> {
     }
   }
 
+  /// Unsubscribes from [HiveRepository] updates.
   @override
   void dispose() {
     widget.repository.removeListener(_onChanged);
     super.dispose();
   }
 
+  /// Rebuilds the screen when workflow templates or steps change.
   void _onChanged() {
     if (mounted) setState(() {});
   }
 
+  /// Opens a modal dialog to edit the title, description, delay, lock, and acoustic interval of [step].
   Future<void> _editStepDialog(WorkflowStepDef step) async {
     final titleCtrl = TextEditingController(text: step.title);
     final descCtrl = TextEditingController(text: step.description);
@@ -145,6 +156,7 @@ class _WorkflowEditorScreenState extends State<WorkflowEditorScreen> {
       ),
     );
 
+    // Persist validated step edits back to the repository.
     if (saved == true) {
       final int parsedDelay =
           int.tryParse(delayHoursCtrl.text.trim()) ?? step.delayHours.toInt();
@@ -166,13 +178,16 @@ class _WorkflowEditorScreenState extends State<WorkflowEditorScreen> {
       widget.repository.updateWorkflowStep(step);
     }
 
-    titleCtrl.dispose();
-    descCtrl.dispose();
-    delayHoursCtrl.dispose();
-    lockHoursCtrl.dispose();
-    intervalMinCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      titleCtrl.dispose();
+      descCtrl.dispose();
+      delayHoursCtrl.dispose();
+      lockHoursCtrl.dispose();
+      intervalMinCtrl.dispose();
+    });
   }
 
+  /// Opens a dialog to append a new [WorkflowStepDef] to the currently selected workflow.
   Future<void> _addNewStepDialog() async {
     final existing = widget.repository.getStepsForWorkflow(_selectedCode);
     final int nextOrder = existing.isEmpty
@@ -263,6 +278,7 @@ class _WorkflowEditorScreenState extends State<WorkflowEditorScreen> {
       ),
     );
 
+    // Append the newly created step when confirmed with a non-empty title.
     if (created == true && titleCtrl.text.trim().isNotEmpty) {
       final int hours = int.tryParse(delayHoursCtrl.text.trim()) ?? 24;
       final newStep = WorkflowStepDef(
@@ -278,12 +294,15 @@ class _WorkflowEditorScreenState extends State<WorkflowEditorScreen> {
       widget.repository.addWorkflowStep(newStep);
     }
 
-    keyCtrl.dispose();
-    titleCtrl.dispose();
-    descCtrl.dispose();
-    delayHoursCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      keyCtrl.dispose();
+      titleCtrl.dispose();
+      descCtrl.dispose();
+      delayHoursCtrl.dispose();
+    });
   }
 
+  /// Builds the template selector chips, workflow summary card, and ordered step list.
   @override
   Widget build(BuildContext context) {
     final templates = widget.repository.workflowTemplates;
@@ -315,6 +334,7 @@ class _WorkflowEditorScreenState extends State<WorkflowEditorScreen> {
       body: SafeArea(
         child: Column(
           children: [
+            // Horizontal workflow template selector chips.
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
@@ -344,6 +364,7 @@ class _WorkflowEditorScreenState extends State<WorkflowEditorScreen> {
                 ],
               ),
             ),
+            // Active workflow template summary card showing total duration in days.
             if (activeTemplate != null)
               Container(
                 margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -391,6 +412,7 @@ class _WorkflowEditorScreenState extends State<WorkflowEditorScreen> {
                   ],
                 ),
               ),
+            // Ordered list of workflow steps with edit and delete actions.
             Expanded(
               child: steps.isEmpty
                   ? const Center(

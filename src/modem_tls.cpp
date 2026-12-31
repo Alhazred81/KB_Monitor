@@ -1,3 +1,12 @@
+/**
+ * @file modem_tls.cpp
+ * @brief TLS/SSL Root CA provisioning and HTTPS session setup for the SIM7000G modem.
+ *
+ * Manages uploading the embedded PEM Root CA bundle (DigiCert Global Root G2 and
+ * ISRG Root X1) into the modem's internal filesystem and configuring SSL context
+ * parameters for authenticated HTTPS requests on the server role.
+ */
+
 #include "modem_tls.h"
 #include "config.h"
 
@@ -8,11 +17,12 @@
 
 namespace {
 
+/// Filename used to store the Root CA bundle inside the modem's CFS filesystem.
 static const char* kCaFileName = "kb_root_ca.pem";
+/// Tracks whether the CA certificate has been converted and activated in the current session.
 static bool sCaReady = false;
-static bool sCaUploadFailedOnce = false;
 
-// Hivatalos Root CA csomag: DigiCert Global Root G2 + ISRG Root X1
+// Embedded Root CA bundle: DigiCert Global Root G2 + ISRG Root X1 (Let's Encrypt)
 static const char kModemRootCaPem[] PROGMEM =
 "-----BEGIN CERTIFICATE-----\n"
 "MIIDjjCCAnagAwIBAgIQAzrx5qcRqaC7KGSxHQn65TANBgkqhkiG9w0BAQsFADBhMQswCQYDVQQG\n"
@@ -61,6 +71,12 @@ static const char kModemRootCaPem[] PROGMEM =
 "m+kXQ99b21/+jh5Xos1AnX5iItreGCc=\n"
 "-----END CERTIFICATE-----\n";
 
+/**
+ * @brief Reads from the modem UART until a terminal AT token or timeout occurs.
+ *
+ * @param timeoutMs Maximum wait time in milliseconds.
+ * @return Accumulated raw modem response containing OK, ERROR, '>', or partial data on timeout.
+ */
 static String readModemLineWait(uint32_t timeoutMs) {
     String resp;
     uint32_t start = millis();
@@ -78,22 +94,32 @@ static String readModemLineWait(uint32_t timeoutMs) {
 
 } // namespace
 
+/**
+ * @brief Ensures the embedded Root CA bundle is uploaded to the modem and converted for TLS.
+ *
+ * Checks the existing file size via AT+CFSGFIS to avoid redundant flash writes on the modem,
+ * streams the PEM data from PROGMEM if missing or mismatched, and converts the certificate
+ * into the modem's SSL store.
+ *
+ * @return true if the CA certificate is ready for server verification, false on modem error.
+ */
 bool modemTlsEnsureCaCert() {
     if (sCaReady) return true;
-    if (sCaUploadFailedOnce) return false;
+    // SEC-FW-05: No permanent failure latch so transient modem errors can be retried later.
 
     const size_t pemLen = strlen_P(kModemRootCaPem);
     modemDrain(20);
     modemSerial.println("AT+CFSINIT");
     readModemLineWait(1500);
 
-    // Ellenőrizzük, létezik-e már pontos méretben (flash-kímélő)
+    // Check whether the CA file already exists with the exact byte length to minimize modem flash wear.
     modemSerial.print("AT+CFSGFIS=3,\"");
     modemSerial.print(kCaFileName);
     modemSerial.println("\"");
     String sizeResp = readModemLineWait(1500);
     String expected = "+CFSGFIS: " + String(static_cast<unsigned long>(pemLen));
 
+    // Upload the PEM certificate from PROGMEM if not already present on the modem filesystem.
     bool uploaded = (sizeResp.indexOf(expected) >= 0);
     if (!uploaded) {
         modemSerial.printf("AT+CFSWFILE=3,\"%s\",0,%u,10000\r\n",
@@ -109,15 +135,16 @@ bool modemTlsEnsureCaCert() {
         }
     }
 
+    // Close the modem CFS session before converting the certificate.
     modemSerial.println("AT+CFSTERM");
     readModemLineWait(1000);
 
     if (!uploaded) {
-        sCaUploadFailedOnce = true;
         diagAdd("[TLS] Figyelem: Root CA feltöltés sikertelen a modemre.");
         return false;
     }
 
+    // Convert the PEM file (type 2 = CA list) into the modem's SSL certificate store.
     modemSerial.print("AT+CSSLCFG=\"convert\",2,\"");
     modemSerial.print(kCaFileName);
     modemSerial.println("\"");
@@ -128,24 +155,39 @@ bool modemTlsEnsureCaCert() {
         return true;
     }
 
-    sCaUploadFailedOnce = true;
     diagAdd("[TLS] Root CA convert hiba: " + convResp);
     return false;
 }
 
-void modemTlsConfigureHttps(int sslCtx) {
-    modemTlsEnsureCaCert();
+/**
+ * @brief Configures an SSL context and binds the Root CA for verified HTTPS connections.
+ *
+ * Ensures the Root CA is active, selects TLS 1.2 (sslversion 4), enables server certificate
+ * verification (authmode 1), and associates the CA certificate with both CSSLCFG and SHSSL.
+ *
+ * @param sslCtx Modem SSL context index (typically 0 or 1).
+ * @return true if TLS version and authmode configuration commands succeeded.
+ */
+bool modemTlsConfigureHttps(int sslCtx) {
+    if (!modemTlsEnsureCaCert()) {
+        return false;
+    }
     modemSerial.printf("AT+CSSLCFG=\"sslversion\",%d,4\r\n", sslCtx);
-    modemReadUntilFinal(1000);
+    String r1 = modemReadUntilFinal(1000);
     modemSerial.printf("AT+CSSLCFG=\"authmode\",%d,1\r\n", sslCtx);
+    String r2 = modemReadUntilFinal(1000);
+    modemSerial.printf("AT+CSSLCFG=\"cacert\",%d,\"%s\"\r\n", sslCtx, kCaFileName);
     modemReadUntilFinal(1000);
     modemSerial.printf("AT+SHSSL=%d,\"%s\"\r\n", sslCtx, kCaFileName);
     modemReadUntilFinal(1000);
+    return (r1.indexOf("OK") >= 0 && r2.indexOf("OK") >= 0);
 }
 
 #else
 
+/// Stub for non-server device roles where cellular modem TLS is unused.
 bool modemTlsEnsureCaCert() { return false; }
-void modemTlsConfigureHttps(int) {}
+/// Stub for non-server device roles where cellular modem TLS is unused.
+bool modemTlsConfigureHttps(int) { return false; }
 
 #endif

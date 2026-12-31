@@ -1,8 +1,14 @@
+// Weekly task calendar screen covering a 7-day lookahead plus overdue items.
+//
+// Aggregates scheduled tasks and inspection reminders across hives, supports
+// filtering by urgency color or hive, lets users mark grouped tasks complete,
+// jump to a hive on the map, and batch-schedule new tasks across selected hives.
 import 'package:flutter/material.dart';
 
 import '../hive_model.dart';
 import '../services/hive_repository.dart';
 
+/// Displays grouped 7-day and overdue apiary tasks with urgency filters and batch scheduling.
 class WeeklyCalendarScreen extends StatefulWidget {
   final HiveRepository repository;
   final void Function(HiveData hive)? onOpenHiveOnMap;
@@ -17,26 +23,31 @@ class WeeklyCalendarScreen extends StatefulWidget {
   State<WeeklyCalendarScreen> createState() => _WeeklyCalendarScreenState();
 }
 
+/// Manages active urgency/hive filters and listens to [HiveRepository] task updates.
 class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
   String _urgencyFilter = 'all'; // 'all', 'red', 'orange', 'yellow', 'green'
   String? _hiveIdFilter;
 
+  /// Subscribes to repository updates so completed or newly scheduled tasks refresh immediately.
   @override
   void initState() {
     super.initState();
     widget.repository.addListener(_onRepoChanged);
   }
 
+  /// Removes the repository listener on dispose.
   @override
   void dispose() {
     widget.repository.removeListener(_onRepoChanged);
     super.dispose();
   }
 
+  /// Triggers a rebuild when task state changes in [HiveRepository].
   void _onRepoChanged() {
     if (mounted) setState(() {});
   }
 
+  /// Formats [day] into a human-readable relative label (overdue, today, tomorrow, or +N days).
   String _formatDateLabel(DateTime day, int diffDays) {
     final String ymd =
         '${day.year.toString().padLeft(4, '0')}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
@@ -46,6 +57,7 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
     return '+$diffDays nap ($ymd)';
   }
 
+  /// Maps an urgency code string to its corresponding highlight color.
   Color _urgencyColor(String code) {
     switch (code) {
       case 'flashing_red':
@@ -62,6 +74,7 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
     }
   }
 
+  /// Checks whether a task urgency [code] satisfies the currently selected [_urgencyFilter].
   bool _matchesUrgencyFilter(String code) {
     switch (_urgencyFilter) {
       case 'red':
@@ -78,6 +91,7 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
     }
   }
 
+  /// Opens a dialog to schedule a batch task across one or more active (non-quarantined) hives.
   Future<void> _showBatchScheduleDialog() async {
     final activeHives = widget.repository.hives
         .where((h) => !h.isQuarantined)
@@ -263,8 +277,10 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
       ),
     );
 
-    titleCtrl.dispose();
-    descCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      titleCtrl.dispose();
+      descCtrl.dispose();
+    });
 
     if (mounted && addedCount != null && addedCount > 0) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -276,12 +292,14 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
     }
   }
 
+  /// Builds the urgency filter chip bar, optional hive filter banner, and grouped task list.
   @override
   Widget build(BuildContext context) {
     final counts = widget.repository.getWeeklyTaskCountsByUrgency();
     final List<GroupedCalendarTask> allGroups = widget.repository
         .getGroupedTasksForWindow(daysAhead: 7, includeOverdue: true);
 
+    // Apply both urgency category filter and optional single-hive filter.
     final List<GroupedCalendarTask> filteredGroups = allGroups.where((g) {
       if (!_matchesUrgencyFilter(g.worstUrgencyCode)) return false;
       if (_hiveIdFilter != null) {
@@ -310,6 +328,7 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
       body: SafeArea(
         child: Column(
           children: [
+            // Horizontal urgency filter chips with live task counts.
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
@@ -347,6 +366,7 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
                 ],
               ),
             ),
+            // Active single-hive filter banner with clear action.
             if (_hiveIdFilter != null)
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -378,6 +398,7 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
                   ],
                 ),
               ),
+            // Grouped task list or empty-state message.
             Expanded(
               child: filteredGroups.isEmpty
                   ? const Center(
@@ -539,6 +560,7 @@ class _WeeklyCalendarScreenState extends State<WeeklyCalendarScreen> {
     );
   }
 
+  /// Builds a selectable urgency filter chip for [code] displaying [label].
   Widget _buildFilterChip(String code, String label, Color color) {
     final bool selected = _urgencyFilter == code;
     return ChoiceChip(

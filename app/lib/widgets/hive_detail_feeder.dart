@@ -1,6 +1,13 @@
+// Part of hive_detail_sheet.dart managing the roof feeder overview card,
+// syrup feeding mode configuration dialog, automated pump activation prompts,
+// and ultrasonic level sensor calibration dialog.
+
 part of 'hive_detail_sheet.dart';
 
+/// Syrup feeder UI and calibration extension for [_HiveDetailSheetState].
 extension _HiveDetailFeederExt on _HiveDetailSheetState {
+  /// Builds a compact status pill combining [CandyIcon] and the localized label
+  /// for the given 5-level syrup [status].
   Widget _buildSyrupStatusBadge(String status, {bool isMini = false}) {
     final Color color = getSyrupStatusColor(status);
     final String label = getSyrupStatusLabel(status);
@@ -36,11 +43,15 @@ extension _HiveDetailFeederExt on _HiveDetailSheetState {
     );
   }
 
+  /// Builds the collapsible roof-feeder overview card displaying syrup fill level,
+  /// tank pairing status, emergency pump lockout alerts, SZTOJ collision-wait
+  /// countdowns, active feeding mode summary, and settings/calibration actions.
   Widget _buildFeederOverviewCard(BuildContext context, HiveData hive) {
     String modeLabel;
     Color modeColor;
     IconData modeIcon;
 
+    // Resolve summary text, badge color, and icon from the hive's current feeding mode.
     if (hive.feedingMode == 'smart_sensor') {
       final bool isOpen = hive.isSmartFeedingAllowedNow();
       modeLabel =
@@ -162,6 +173,7 @@ extension _HiveDetailFeederExt on _HiveDetailSheetState {
           ),
           const SizedBox(height: 8),
 
+          // Emergency pump interlock banner: shown when level-rise timeout locks out the pump.
           if (hive.feederStatus == 'blinking_red') ...[
             Container(
               margin: const EdgeInsets.only(bottom: 10),
@@ -228,6 +240,7 @@ extension _HiveDetailFeederExt on _HiveDetailSheetState {
             ),
           ],
 
+          // SZTOJ collision-protection banner: another hive is currently being refilled on the shared line.
           if (hive.sztojRemainingSeconds > 0) ...[
             Container(
               margin: const EdgeInsets.only(bottom: 10),
@@ -342,6 +355,9 @@ extension _HiveDetailFeederExt on _HiveDetailSheetState {
     );
   }
 
+  /// Opens the roof-feeder control dialog to configure feeding mode (`off`,
+  /// `smart_sensor`, `auto_stim`, `manual`), dose limits, sunset cutoff,
+  /// manual refill requests, and timeout simulation tests.
   void _openFeederSettingsDialog(BuildContext context, HiveData hive) {
     showDialog(
       context: context,
@@ -816,6 +832,7 @@ extension _HiveDetailFeederExt on _HiveDetailSheetState {
                     foregroundColor: Colors.black,
                   ),
                   onPressed: () {
+                    // Persist updated feeding parameters to the hive and notify repository listeners.
                     void applySettings() {
                       hive.feedingMode = mode;
                       hive.feedingMaxLiters = maxLiters;
@@ -847,6 +864,7 @@ extension _HiveDetailFeederExt on _HiveDetailSheetState {
                       );
                     }
 
+                    // If an automated mode is chosen while all syrup pumps are off, prompt to enable pumps for auto-pairing.
                     void applyWithSyrupPumpCheck() {
                       final bool isAutoMode =
                           mode != 'off' && mode != 'manual';
@@ -928,6 +946,7 @@ extension _HiveDetailFeederExt on _HiveDetailSheetState {
                       applySettings();
                     }
 
+                    // Guard against feeding syrup while honey supers are mounted (sugar-in-honey risk).
                     if (mode != 'off' && hive.hasHoneySuper) {
                       showFeederHoneyConflictDialog(
                         context: context,
@@ -950,6 +969,8 @@ extension _HiveDetailFeederExt on _HiveDetailSheetState {
     );
   }
 
+  /// Opens the ultrasonic sensor calibration dialog for setting the 0% (empty)
+  /// and 100% (full) distance thresholds in millimeters on [hive].
   void _openFeederCalibrationDialog(BuildContext context, HiveData hive) {
     showDialog(
       context: context,
@@ -960,6 +981,7 @@ extension _HiveDetailFeederExt on _HiveDetailSheetState {
 
         return StatefulBuilder(
           builder: (context, setDialogState) {
+            // Convert ultrasonic distance (larger mm = lower liquid) into 0-100% fill level.
             double currentLevel = emptyMm > fullMm
                 ? (((emptyMm - simulatedRawMm) / (emptyMm - fullMm)) * 100.0)
                       .clamp(0.0, 100.0)

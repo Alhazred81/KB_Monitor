@@ -1,26 +1,66 @@
+// Part of the hive domain library (`hive_model.dart`).
+// Defines the individual beehive frame lifecycle model (`BeeFrame`) tracked via
+// NXP ICODE SLIX / ISO 15693 (NFC-V) tags, including wax-replacement cycles,
+// varroa drone-trap timing, and placement compatibility checks (`FramePlacementCheck`).
+
 part of '../hive_model.dart';
 
 // ============================================================================
-// KERETMENEDZSMENT MODELL (NXP ICODE SLIX / ISO 15693 NFC-V)
+// FRAME MANAGEMENT MODEL (NXP ICODE SLIX / ISO 15693 NFC-V)
 // ============================================================================
+
+/// Represents a single NFC-tagged beehive frame and tracks its lifecycle,
+/// wax age, current hive/box slot assignment, and varroa trap timing.
 class BeeFrame {
-  final String nfcUid; // Egyedi SLIX UID (pl. E004010012345678)
-  String code; // Olvasható sorszám (pl. K_000001)
-  String tagType; // 'SLIX', 'SLIX2', 'ISO15693', 'NFC'
-  String functionType; // 'feszek', 'mezter', 'epitteto', 'atkacsapda', 'eteto', 'anyanevelo', 'mulep', 'tartalek'
-  String frameSize; // 'dadant', 'fel_dadant', 'nb_rakodo', 'fel_nb', 'hunor', 'lang_deep', 'lang_med', 'lang_shal'
-  String status; // 'raktar', 'kaptarban', 'pergetoben', 'olvasztasra_var', 'kifozve', 'selejtezve'
-  DateTime enteredCirculationAt; // Mikor került be a körforgásba
-  DateTime? lastRefurbishedAt; // Utolsó felújítás / kifőzés / fertőtlenítés dátuma
-  DateTime? lastFoundationAt; // Utolsó műlépezés dátuma
-  int refurbishmentCount; // Felújítások / kifőzések száma
+  /// Unique hardware SLIX UID (e.g., `E004010012345678`).
+  final String nfcUid;
+
+  /// Human-readable serial code printed or assigned to the frame (e.g., `K_000001`).
+  String code;
+
+  /// Underlying NFC tag standard (`'SLIX'`, `'SLIX2'`, `'ISO15693'`, `'NFC'`).
+  String tagType;
+
+  /// Operational role of the frame (`'feszek'`, `'mezter'`, `'epitteto'`, `'atkacsapda'`, etc.).
+  String functionType;
+
+  /// Frame standard/dimension code (`'dadant'`, `'fel_dadant'`, `'nb_rakodo'`, etc.).
+  String frameSize;
+
+  /// Current lifecycle location/state (`'raktar'`, `'kaptarban'`, `'pergetoben'`, etc.).
+  String status;
+
+  /// Timestamp when the frame first entered active apiary circulation.
+  DateTime enteredCirculationAt;
+
+  /// Timestamp of the last wax melting/boiling refurbishment, if any.
+  DateTime? lastRefurbishedAt;
+
+  /// Timestamp of the last wax foundation sheet installation, if any.
+  DateTime? lastFoundationAt;
+
+  /// Total number of refurbishment/boiling cycles completed by this frame.
+  int refurbishmentCount;
+
+  /// Identifier of the hive currently holding this frame, or `null` when out of hive.
   String? currentHiveId;
+
+  /// Identifier/QR code of the box currently holding this frame, if in a hive.
   String? currentBoxCode;
-  int? slotIndex; // 1-alapú sorrend a fiókon belül (felsőnézethez)
-  DateTime? placedInBoxAt; // Mikor került az aktuális fiókba (atkacsapda napokhoz)
+
+  /// 1-based slot index inside the box for top-down visual ordering.
+  int? slotIndex;
+
+  /// Timestamp when the frame was inserted into its current box (used for varroa trap day counts).
+  DateTime? placedInBoxAt;
+
+  /// Free-form beekeeper notes about this frame.
   String notes;
+
+  /// UTC timestamp of the most recent local or remote update for sync conflict resolution.
   DateTime updatedAt;
 
+  /// Supported frame function codes and localized display labels.
   static const List<Map<String, String>> functionOptions = [
     {'code': 'feszek', 'label': 'Fészek'},
     {'code': 'mezter', 'label': 'Méztér'},
@@ -33,6 +73,7 @@ class BeeFrame {
     {'code': 'tartalek', 'label': 'Tartalék'},
   ];
 
+  /// Supported frame dimension codes and localized display labels.
   static const List<Map<String, String>> sizeOptions = [
     {'code': 'dadant', 'label': 'Dadant'},
     {'code': 'fel_dadant', 'label': '1/2 Dadant'},
@@ -44,6 +85,7 @@ class BeeFrame {
     {'code': 'lang_shal', 'label': 'Langstroth (1/2)'},
   ];
 
+  /// Supported frame lifecycle status codes and localized display labels.
   static const List<Map<String, String>> statusOptions = [
     {'code': 'raktar', 'label': 'Raktárban'},
     {'code': 'kaptarban', 'label': 'Kaptárban'},
@@ -53,6 +95,7 @@ class BeeFrame {
     {'code': 'selejtezve', 'label': 'Selejtezve'},
   ];
 
+  /// Creates a [BeeFrame] record, defaulting timestamps to now if omitted.
   BeeFrame({
     required this.nfcUid,
     required this.code,
@@ -73,6 +116,7 @@ class BeeFrame {
   }) : enteredCirculationAt = enteredCirculationAt ?? DateTime.now(),
        updatedAt = updatedAt ?? DateTime.now().toUtc();
 
+  /// Returns the display label for a frame function [code], falling back to [code].
   static String functionLabel(String code) {
     for (final opt in functionOptions) {
       if (opt['code'] == code) return opt['label']!;
@@ -80,6 +124,7 @@ class BeeFrame {
     return code;
   }
 
+  /// Returns the display label for a frame size [code], falling back to [code].
   static String sizeLabel(String code) {
     for (final opt in sizeOptions) {
       if (opt['code'] == code) return opt['label']!;
@@ -87,6 +132,7 @@ class BeeFrame {
     return code;
   }
 
+  /// Returns the display label for a frame status [code], falling back to [code].
   static String statusLabel(String code) {
     for (final opt in statusOptions) {
       if (opt['code'] == code) return opt['label']!;
@@ -94,6 +140,7 @@ class BeeFrame {
     return code;
   }
 
+  /// Returns a compact 1–2 character badge abbreviation for a frame function [code].
   static String functionShortCode(String code) {
     switch (code) {
       case 'feszek':
@@ -118,6 +165,7 @@ class BeeFrame {
     }
   }
 
+  /// Normalizes heterogeneous raw size strings into canonical frame size codes.
   static String normalizeSizeCode(String rawSize) {
     switch (rawSize.trim().toLowerCase()) {
       case '':
@@ -148,10 +196,12 @@ class BeeFrame {
     }
   }
 
-  /// Kiértékeli, hogy egy keret szabályosan behelyezhető-e az adott fiókba:
-  /// - Méztéri keret fészekbe (ha passzol a mérete): engedélyezett, de innentől fészekkeret lesz.
-  /// - Fészekkeret vagy atkacsapda méztérbe: figyelmeztetés!
-  /// - Méreteltérés: figyelmeztetés!
+  /// Evaluates whether a frame can be safely placed into a target box:
+  /// - Honey-super frame into brood box (when dimensions match): allowed, but
+  ///   permanently converts the frame to a brood frame.
+  /// - Brood frame or varroa-trap frame into honey super: emits a warning
+  ///   due to wax quality, brood, or treatment-residue risk.
+  /// - Dimension mismatch between frame and box: emits a warning.
   static FramePlacementCheck evaluatePlacement({
     required String nfcUid,
     BeeFrame? existingFrame,
@@ -162,6 +212,7 @@ class BeeFrame {
     final bool targetIsBrood = !targetIsHoney;
     final String normTargetSize = normalizeSizeCode(targetBoxSize);
 
+    // Unregistered tags have no prior metadata to conflict with the box.
     if (existingFrame == null) {
       return FramePlacementCheck(
         nfcUid: nfcUid,
@@ -215,8 +266,8 @@ class BeeFrame {
     );
   }
 
-  /// Javasolt viaszcsere / kifőzési ciklus években funkció szerint.
-  /// Keretetető és anyanevelő esetén 0 (nincs kötelező viaszcsere-határidő).
+  /// Recommended wax-replacement / boiling cycle in years based on frame function.
+  /// Returns `0` for feeder and queen-rearing frames (no mandatory wax cycle).
   int get recommendedWaxCycleYears {
     switch (functionType) {
       case 'lepesmez':
@@ -236,12 +287,15 @@ class BeeFrame {
     }
   }
 
+  /// Reference date from which current wax age is measured (last refurbishment or entry).
   DateTime get waxCycleReferenceDate =>
       lastRefurbishedAt ?? enteredCirculationAt;
 
+  /// Number of days elapsed since [waxCycleReferenceDate], clamped to `[0, 99999]`.
   int get waxAgeDays =>
       DateTime.now().difference(waxCycleReferenceDate).inDays.clamp(0, 99999);
 
+  /// Whether the frame is due for wax melting/refurbishment based on status or cycle age.
   bool get isRefurbishmentDue {
     if (status == 'selejtezve') return false;
     if (status == 'olvasztasra_var') return true;
@@ -250,22 +304,24 @@ class BeeFrame {
     return waxAgeDays >= (years * 365);
   }
 
-  /// Hány napja van bent az aktuális kaptárfiókban (ha kaptárban van).
+  /// Number of days the frame has spent in its current box, or `null` if not in a hive.
   int? get daysInCurrentBox {
     if (status != 'kaptarban') return null;
     final DateTime ref = placedInBoxAt ?? updatedAt.toLocal();
     return DateTime.now().difference(ref).inDays.clamp(0, 9999);
   }
 
-  /// Szokásos piros-sárga-zöld állapotkódolás ('green' | 'yellow' | 'red' | 'neutral').
-  /// - Fészekkeret: <1 év zöld, 1–2 év sárga, >=2 év (vagy olvasztásra vár) piros.
-  /// - Atkacsapda (üresen betett hereépíttető, kaptárban): alap 0–12 nap zöld, 13–16 nap sárga,
-  ///   17+ nap piros, az időjárás-állomás első 5 napos adatai alapján [-1..+3] nappal korrigálva.
-  /// - Atkacsapda (raktárban) / Építtető / Lépesméz (1 éves ciklus): <270 nap zöld, 270–364 nap sárga, >=365 nap piros.
-  /// - Méztér / Tartalék / Műlépezett (4 éves ciklus): <3 év zöld, 3–4 év sárga, >=4 év piros.
-  /// - Etető / Anyanevelő: 'neutral' (később külön logika).
+  /// Standard traffic-light status code (`'green' | 'yellow' | 'red' | 'neutral'`):
+  /// - Brood (`feszek`): <1 yr green, 1–2 yr yellow, >=2 yr (or pending melt) red.
+  /// - Varroa trap (`atkacsapda`, drone comb in hive): 0–12 d green, 13–16 d yellow,
+  ///   17+ d red, adjusted by `[-1..+3]` days from weather station data.
+  /// - Varroa trap (stored) / builder / comb honey (1-year cycle): <270 d green, 270–364 d yellow, >=365 d red.
+  /// - Honey / reserve / foundation (4-year cycle): <3 yr green, 3–4 yr yellow, >=4 yr red.
+  /// - Feeder / queen-rearing: `'neutral'`.
   String get trafficLightLevel => trafficLightLevelWithOffset();
 
+  /// Computes the traffic-light level with an optional weather-based day offset
+  /// for active in-hive drone varroa traps (`[trapWeatherOffsetDays]` clamped to `[-1, 3]`).
   String trafficLightLevelWithOffset({
     int trapWeatherOffsetDays = 0,
     int baseYellowDay = 13,
@@ -277,6 +333,7 @@ class BeeFrame {
     }
     if (status == 'olvasztasra_var') return 'red';
 
+    // Active varroa traps in a hive follow drone-brood capping/emergence windows.
     if (functionType == 'atkacsapda') {
       final int? inBoxDays = daysInCurrentBox;
       if (inBoxDays != null) {
@@ -307,9 +364,10 @@ class BeeFrame {
     return 'green';
   }
 
-  /// Rövid szöveges állapotleírás a piros-sárga-zöld kódoláshoz.
+  /// Short localized status summary corresponding to the default traffic-light level.
   String get trafficLightSummary => trafficLightSummaryWithOffset();
 
+  /// Short localized status summary incorporating the weather offset for drone traps.
   String trafficLightSummaryWithOffset({
     int trapWeatherOffsetDays = 0,
     int baseYellowDay = 13,
@@ -357,6 +415,7 @@ class BeeFrame {
     }
   }
 
+  /// Serializes this [BeeFrame] to a Supabase/JSON-compatible snake_case map (UTC timestamps).
   Map<String, dynamic> toJson() => {
     'nfc_uid': nfcUid,
     'code': code,
@@ -376,6 +435,7 @@ class BeeFrame {
     'updated_at': updatedAt.toUtc().toIso8601String(),
   };
 
+  /// Deserializes a [BeeFrame] from a Supabase/JSON map, normalizing UID casing and local dates.
   factory BeeFrame.fromJson(Map<String, dynamic> json) {
     final String uid = (json['nfc_uid'] ?? '').toString().trim().toUpperCase();
     final DateTime entered =
@@ -420,15 +480,30 @@ class BeeFrame {
   }
 }
 
+/// Result of [BeeFrame.evaluatePlacement], describing role conversions and warnings.
 class FramePlacementCheck {
+  /// UID of the evaluated NFC frame tag.
   final String nfcUid;
+
+  /// Human-readable frame label for UI prompts.
   final String frameLabel;
+
+  /// `true` if placing a honey frame into a brood box will reclassify it as brood.
   final bool willConvertHoneyToBrood;
+
+  /// `true` if placing a brood or varroa-trap frame into a honey super triggered a warning.
   final bool hasBroodOrTrapInHoneyWarning;
+
+  /// `true` if the frame dimensions do not match the target box dimensions.
   final bool hasSizeMismatchWarning;
+
+  /// Combined warning message, or `null` when placement has no warnings.
   final String? warningMessage;
+
+  /// Informational note (such as automatic honey-to-brood conversion), if any.
   final String? infoMessage;
 
+  /// Creates an immutable [FramePlacementCheck] summary.
   const FramePlacementCheck({
     required this.nfcUid,
     required this.frameLabel,
@@ -439,6 +514,7 @@ class FramePlacementCheck {
     this.infoMessage,
   });
 
+  /// Returns `true` if any placement warning was raised.
   bool get hasWarning =>
       hasBroodOrTrapInHoneyWarning || hasSizeMismatchWarning;
 }

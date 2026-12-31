@@ -1,6 +1,14 @@
+// Interactive hive-tower stack builder for HiveDetailSheet.
+// Renders the collapsible tower header with live sensor summary, optional
+// collapsed honey-super stack, and individual cards for bottom boards, pollen
+// traps, queen excluders, escapement boards, cleaning supers, feeders, and boxes.
+
 part of 'hive_detail_sheet.dart';
 
+/// Tower stack rendering extension on [_HiveDetailSheetState].
 extension _HiveDetailTowerPart on _HiveDetailSheetState {
+  /// Builds the collapsible tower header and, when expanded, the top-to-bottom
+  /// list of hive elements in [displayedBoxes].
   List<Widget> _buildTowerSection(
     BuildContext context,
     HiveRepository repository,
@@ -10,6 +18,7 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
     BoxElement? bottomBroodBox,
   ) {
     return <Widget>[
+    // Collapsible tower summary header showing box-equivalents and compact sensor badges.
     if (!_hasAnyExpandedSection || _towerExpanded) ...[
       InkWell(
         borderRadius: BorderRadius.circular(12),
@@ -117,6 +126,7 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
     const SizedBox(height: 10),
     ],
 
+    // Expanded vertical stack of tower elements, grouping 2+ honey supers by default.
     if (_towerExpanded)
       ...() {
         bool isHoneySuperCard(BoxElement b) =>
@@ -133,6 +143,7 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
 
         for (final box in displayedBoxes) {
           final bool isHoneyCard = isHoneySuperCard(box);
+          // Collapse multiple honey supers into a single expandable header card.
           if (isHoneyCard && honeySuperCount >= 2) {
             if (collapseHoneyStack) {
               if (!renderedHoneyHeader) {
@@ -327,6 +338,7 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
           isEscapementOverdue: isEscapementOverdue,
         );
 
+        // Bottom board card: Varroa check countdown, camera mite counter, config, and toggle.
         if (box.type == 'bottom' ||
             displayName == 'Aljdeszka') {
           return Padding(
@@ -507,11 +519,13 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
             ),
           ),
           );
+        // Pollen trap card: pulsing alert when active, colony/function/treatment guards on enable.
         } else if (box.type == 'pollen_trap' ||
             displayName == 'Pollengyűjtő') {
           void togglePollen(bool val) {
             if (widget.hive.isQuarantined) return;
             if (val) {
+              // Auto-switch colony function to pollen collection when eligible.
               if (repository
                   .canAutoSwitchToPollenCollection(
                     widget.hive,
@@ -557,6 +571,7 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
                 );
               }
 
+              // Guard against weak colonies or active chemical treatments before enabling trap.
               void proceedWithEnable() {
                 final String? pendingTreatment =
                     repository.getPendingTreatmentReason(
@@ -581,11 +596,13 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
                         '$pendingTreatment.\n\nKezelés alatt álló családon a virágporgyűjtés szermaradvány-kockázatot jelent és gyengíti a családot.',
                     onConfirm: doFinalEnable,
                   );
-                } else {
+                // General box card: escapement board, cleaning super, roof feeder, or frame box.
+        } else {
                   doFinalEnable();
                 }
               }
 
+              // Check for colony-function mismatch and honey-super conflicts before enabling.
               final fnPollenMismatch =
                   evaluateFamilyFunctionBoxMismatch(
                     hive: widget.hive,
@@ -601,7 +618,8 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
                         'enabling_pollen_with_honey',
                     onConfirm: proceedWithEnable,
                   );
-                } else {
+                // General box card: escapement board, cleaning super, roof feeder, or frame box.
+        } else {
                   proceedWithEnable();
                 }
               }
@@ -621,15 +639,18 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
                     if (fnPollenMismatch.functionLabel ==
                         'Méztermelés') {
                       proceedWithEnable();
-                    } else {
+                    // General box card: escapement board, cleaning super, roof feeder, or frame box.
+        } else {
                       checkHoneyAndProceed();
                     }
                   },
                 );
-              } else {
+              // General box card: escapement board, cleaning super, roof feeder, or frame box.
+        } else {
                 checkHoneyAndProceed();
               }
-            } else {
+            // General box card: escapement board, cleaning super, roof feeder, or frame box.
+        } else {
               _runSetState(() {
                 repository.toggleBoxActiveState(
                   widget.hive,
@@ -780,6 +801,7 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
               ),
             ),
           );
+        // Thin horizontal queen-excluder divider strip.
         } else if (isQueenExcluderBox(box)) {
           final Color exColor =
               (widget.hive.isQuarantined ||
@@ -827,6 +849,7 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
               ),
             ),
           );
+        // General box card: escapement board, cleaning super, roof feeder, or frame box.
         } else {
           final IconData boxIcon = _getBoxIcon(box);
           final String boxTitle =
@@ -837,6 +860,7 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
             child: InkWell(
               onTap: () {
                 if (isFeeder) {
+                  // Block feeder configuration when Hans-protocol quarantine is active.
                   if (widget.hive.isQuarantined) {
                     ScaffoldMessenger.of(context)
                         .showSnackBar(
@@ -854,10 +878,11 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
                     widget.hive,
                   );
                 } else if (isEscapement) {
-                  // Szöktető kártyára kattintva nem nyitunk fészekfiókot
+                  // Tapping an escapement card does not open a frame box view.
                 } else if (!box.isFrameBox) {
                   widget.onConfigurePressed();
-                } else {
+                // General box card: escapement board, cleaning super, roof feeder, or frame box.
+        } else {
                   () async {
                     await Navigator.push(
                       context,
@@ -896,6 +921,7 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
                   crossAxisAlignment:
                       CrossAxisAlignment.start,
                   children: [
+                    // Escapement board controls: overnight status badge, finish, and remove buttons.
                     if (isEscapement) ...[
                       Row(
                         children: [
@@ -1069,6 +1095,7 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
                           ),
                         ],
                       ),
+                    // Post-harvest cleaning super controls: morning due badge and removal button.
                     ] else if (isCleaningSuper) ...[
                       Row(
                         children: [
@@ -1137,6 +1164,7 @@ extension _HiveDetailTowerPart on _HiveDetailSheetState {
                           ),
                         ),
                       ),
+                    // Standard box header row: icon, title, info/help, frame count, escapement/delete actions.
                     ] else ...[
                       Row(
                         children: [
@@ -1436,6 +1464,7 @@ widget.hive.familyFunction.trim().toLowerCase().contains('méz')
                       ),
                     ],
 
+                    // Attach live clickable sensor badges & chart link to the bottom brood box.
                     if (isBottomBroodBox) ...[
                       const Padding(
                         padding: EdgeInsets.symmetric(
@@ -1597,6 +1626,7 @@ widget.hive.familyFunction.trim().toLowerCase().contains('méz')
                           ),
                         ),
                       ),
+                    // Inline syrup level and feeding mode button for roof-feeder cards.
                     ] else if (isFeeder) ...[
                       const Padding(
                         padding: EdgeInsets.symmetric(

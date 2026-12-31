@@ -1,25 +1,50 @@
+// Site-level ntfy push/WebSocket notification service and channel management UI.
+// Maintains persistent per-site WebSocket subscriptions to ntfy servers, filters incoming
+// frames by priority threshold, triggers foreground alert audio/state, publishes alerts via
+// UTF-8 JSON POST, and syncs channel configurations with Supabase and SecureKvStore.
+
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'alarm_sound_service.dart';
+import 'auth_service.dart';
 import 'hive_repository.dart';
 import 'secure_kv_store.dart';
 
+/// Configuration for a single apiary site's ntfy server/topic subscription.
 class NtfySiteChannel {
+  /// Unique identifier for this channel record (e.g., `NTFY_...`).
   final String id;
+
+  /// Human-readable apiary site name displayed in alerts and channel lists.
   final String siteName;
+
+  /// Base URL of the ntfy server (defaults to `https://ntfy.sh` when empty).
   final String serverUrl;
+
+  /// Subscribed ntfy topic name.
   final String topic;
+
+  /// Optional bearer access token for authenticated/private ntfy topics.
   final String? authToken;
-  final int minPriority; // 4 = magas (riasztás), 5 = kritikus
+
+  /// Minimum ntfy priority required to raise a foreground alert (4 = high, 5 = critical).
+  final int minPriority;
+
+  /// Whether matching alerts trigger audible alarm playback even on silent/DND devices.
   final bool bypassSilentOrDnd;
+
+  /// Whether WebSocket subscription is active for this site channel.
   final bool enabled;
 
+  /// Creates an [NtfySiteChannel] configuration.
   const NtfySiteChannel({
     required this.id,
     required this.siteName,
@@ -31,13 +56,17 @@ class NtfySiteChannel {
     this.enabled = true,
   });
 
+  /// Returns a canonical base URL with scheme enforced and trailing slashes stripped.
+  ///
+  /// Upgrades `http://` to `https://` whenever [authToken] is configured so bearer
+  /// credentials are never transmitted in cleartext.
   String get normalizedBaseUrl {
     var u = serverUrl.trim();
     if (u.isEmpty) return 'https://ntfy.sh';
     if (!u.startsWith('http://') && !u.startsWith('https://')) {
       u = 'https://$u';
     }
-    // Ha auth token van megadva, nem engedünk titkosítatlan http:// kapcsolatot
+    // Never allow unencrypted http:// connections when an auth token is configured.
     if ((authToken ?? '').trim().isNotEmpty && u.startsWith('http://')) {
       u = 'https://${u.substring(7)}';
     }
@@ -47,6 +76,7 @@ class NtfySiteChannel {
     return u;
   }
 
+  /// Builds the WebSocket endpoint URI (`/<topic>/ws`) corresponding to [normalizedBaseUrl].
   Uri get wsUri {
     final base = Uri.parse(normalizedBaseUrl);
     final wsScheme = base.scheme == 'http' ? 'ws' : 'wss';
@@ -61,6 +91,7 @@ class NtfySiteChannel {
     );
   }
 
+  /// Returns a copy of this channel with the specified fields replaced.
   NtfySiteChannel copyWith({
     String? id,
     String? siteName,
@@ -83,6 +114,7 @@ class NtfySiteChannel {
     );
   }
 
+  /// Serializes this channel configuration into a Supabase-compatible JSON map.
   Map<String, dynamic> toJson() => {
     'id': id,
     'site_name': siteName,
@@ -95,6 +127,7 @@ class NtfySiteChannel {
     'updated_at': DateTime.now().toUtc().toIso8601String(),
   };
 
+  /// Deserializes an [NtfySiteChannel] from snake_case (Supabase) or camelCase JSON.
   factory NtfySiteChannel.fromJson(Map<String, dynamic> json) {
     final rawServer =
         (json['server_url'] ?? json['serverUrl'] ?? 'https://ntfy.sh')
@@ -122,6 +155,7 @@ class NtfySiteChannel {
     );
   }
 
+  /// Encodes a list of [NtfySiteChannel] items as a JSON array string for local caching.
   static String encodeList(List<NtfySiteChannel> list) {
     final rawList = [];
     for (final item in list) {
@@ -130,6 +164,7 @@ class NtfySiteChannel {
     return jsonEncode(rawList);
   }
 
+  /// Decodes a JSON array string into [NtfySiteChannel] entries, skipping entries without a topic.
   static List<NtfySiteChannel> decodeList(String? raw) {
     if (raw == null || raw.trim().isEmpty) return [];
     final decoded = jsonDecode(raw);
@@ -152,16 +187,33 @@ class NtfySiteChannel {
   }
 }
 
+/// High-priority alert received over an ntfy WebSocket stream while the app is active.
 class NtfyHighPriorityAlert {
+  /// Message identifier from ntfy (or microsecond fallback).
   final String id;
+
+  /// ID of the [NtfySiteChannel] that received the frame.
   final String channelId;
+
+  /// Display name of the originating apiary site.
   final String siteName;
+
+  /// Originating ntfy topic name.
   final String topic;
+
+  /// Prefixed alert title (`[SiteName] ...`).
   final String title;
+
+  /// Alert message body.
   final String message;
+
+  /// Parsed numeric ntfy priority (typically 4 or 5).
   final int priority;
+
+  /// Local timestamp when the alert frame was processed.
   final DateTime receivedAt;
 
+  /// Creates an [NtfyHighPriorityAlert] instance.
   const NtfyHighPriorityAlert({
     required this.id,
     required this.channelId,
@@ -174,8 +226,12 @@ class NtfyHighPriorityAlert {
   });
 }
 
+/// Singleton service managing per-site ntfy WebSocket connections, Supabase persistence,
+/// secure local channel caching, and high-priority foreground alert dispatch.
 class NtfyService extends ChangeNotifier {
   NtfyService._();
+
+  /// Global singleton instance of [NtfyService].
   static final NtfyService instance = NtfyService._();
 
   static const String _prefsKey = 'ntfy_site_channels_cache_v1';
@@ -192,19 +248,69 @@ class NtfyService extends ChangeNotifier {
   bool _isSyncing = false;
   String? _lastError;
   bool _disposed = false;
+  bool _inForeground = true;
 
+  // Shared IOClient with bounded host connections and idle timeout for Supabase/ntfy HTTP calls.
+  http.Client? _httpClientInstance;
+  http.Client get _http {
+    if (_httpClientInstance != null) return _httpClientInstance!;
+    final raw = HttpClient()
+      ..maxConnectionsPerHost = 2
+      ..idleTimeout = const Duration(seconds: 5);
+    _httpClientInstance = IOClient(raw);
+    return _httpClientInstance!;
+  }
+
+  /// Closes the pooled HTTP client so idle sockets do not linger when backgrounded.
+  void closeNetworkConnections() {
+    final c = _httpClientInstance;
+    _httpClientInstance = null;
+    try {
+      c?.close();
+    } catch (_) {}
+  }
+
+  /// Reacts to app foreground/background transitions by tearing down or restoring network sockets.
+  void onAppLifecycleChanged(bool inForeground) {
+    if (_inForeground == inForeground) return;
+    _inForeground = inForeground;
+    if (!inForeground) {
+      // Tear down HTTP pool, WebSockets, and pending reconnect timers when entering background.
+      closeNetworkConnections();
+      for (final id in _sockets.keys.toList()) {
+        _closeChannel(id);
+      }
+      for (final t in _reconnectTimers.values) {
+        t.cancel();
+      }
+      _reconnectTimers.clear();
+    } else if (_initialized && !_disposed) {
+      _syncConnections();
+    }
+  }
+
+  /// Snapshot copy of all configured site channels.
   List<NtfySiteChannel> get channels => List<NtfySiteChannel>.from(_channels);
+
+  /// Most recent unconsumed high-priority alert received in the foreground, if any.
   NtfyHighPriorityAlert? get latestForegroundAlert => _latestForegroundAlert;
+
+  /// Whether a Supabase fetch/sync request is currently in progress.
   bool get isSyncing => _isSyncing;
+
+  /// Last network or HTTP error string encountered during Supabase sync, if any.
   String? get lastError => _lastError;
 
+  /// Returns `true` if the WebSocket for [channelId] is currently connected.
   bool isChannelConnected(String channelId) =>
       _connectedStatus[channelId] ?? false;
 
+  /// Clears [latestForegroundAlert] after the UI has presented it to the user.
   void consumeForegroundAlert() {
     _latestForegroundAlert = null;
   }
 
+  /// Initializes the service once: loads cached channels, connects WebSockets, and syncs Supabase.
   Future<void> init() async {
     if (_initialized) return;
     _initialized = true;
@@ -214,6 +320,7 @@ class NtfyService extends ChangeNotifier {
     await fetchAllFromSupabase();
   }
 
+  // Normalizes the configured Supabase base URL and strips trailing slashes.
   String _cleanSupabaseUrl() {
     var u = HiveRepository.instance.supabaseUrl.trim();
     if (u.isEmpty) return '';
@@ -226,16 +333,25 @@ class NtfyService extends ChangeNotifier {
     return u;
   }
 
+  // Builds Supabase REST headers using the active user JWT when authenticated, else the anon key.
   Map<String, String> _supabaseHeaders() {
     final key = HiveRepository.instance.supabaseAnonKey.trim();
+    final auth = AuthService.instance;
+    final String bearer =
+        (auth.isUserManagementEnabled &&
+            auth.accessToken != null &&
+            auth.accessToken!.trim().isNotEmpty)
+        ? auth.accessToken!.trim()
+        : key;
     return {
       'apikey': key,
-      'Authorization': 'Bearer $key',
+      'Authorization': 'Bearer $bearer',
       'Content-Type': 'application/json',
       'Prefer': 'resolution=merge-duplicates,return=representation',
     };
   }
 
+  // Loads persisted channel configurations from encrypted local storage (migrating legacy prefs).
   Future<void> _loadCachedChannels() async {
     final raw = await SecureKvStore.instance.read(
       _prefsKey,
@@ -247,6 +363,7 @@ class NtfyService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Persists the current channel list into SecureKvStore and removes any legacy plaintext copy.
   Future<void> _saveCachedChannels() async {
     await SecureKvStore.instance.write(
       _prefsKey,
@@ -255,6 +372,8 @@ class NtfyService extends ChangeNotifier {
     );
   }
 
+  /// Pulls all site channel configurations from Supabase `ntfy_site_channels`, updates cache,
+  /// and reconciles active WebSocket connections. Returns `true` on success.
   Future<bool> fetchAllFromSupabase() async {
     final baseUrl = _cleanSupabaseUrl();
     final anonKey = HiveRepository.instance.supabaseAnonKey.trim();
@@ -270,7 +389,7 @@ class NtfyService extends ChangeNotifier {
       final uri = Uri.parse(
         '$baseUrl/rest/v1/$_tableName?select=*&order=site_name.asc',
       );
-      final res = await http
+      final res = await _http
           .get(uri, headers: _supabaseHeaders())
           .timeout(const Duration(seconds: 6));
 
@@ -316,10 +435,20 @@ class NtfyService extends ChangeNotifier {
     }
   }
 
+  /// Inserts or updates [config] locally, reconnects if endpoint/auth/enabled changed,
+  /// and upserts the record to Supabase when configured.
   Future<void> upsertChannel(NtfySiteChannel config) async {
     final idx = _channels.indexWhere((c) => c.id == config.id);
     if (idx >= 0) {
+      final prev = _channels[idx];
       _channels[idx] = config;
+      // Tear down the existing socket when connection parameters or enabled state changed.
+      if (prev.normalizedBaseUrl != config.normalizedBaseUrl ||
+          prev.topic.trim() != config.topic.trim() ||
+          prev.authToken != config.authToken ||
+          prev.enabled != config.enabled) {
+        _closeChannel(config.id);
+      }
     } else {
       _channels.add(config);
     }
@@ -332,7 +461,7 @@ class NtfyService extends ChangeNotifier {
     if (baseUrl.isNotEmpty && anonKey.isNotEmpty) {
       try {
         final uri = Uri.parse('$baseUrl/rest/v1/$_tableName?on_conflict=id');
-        await http
+        await _http
             .post(
               uri,
               headers: _supabaseHeaders(),
@@ -345,6 +474,8 @@ class NtfyService extends ChangeNotifier {
     }
   }
 
+  /// Removes the channel matching [channelId] from local cache, closes its socket,
+  /// and deletes it from Supabase when configured.
   Future<void> removeChannel(String channelId) async {
     _channels.removeWhere((c) => c.id == channelId);
     await _saveCachedChannels();
@@ -355,9 +486,9 @@ class NtfyService extends ChangeNotifier {
     final anonKey = HiveRepository.instance.supabaseAnonKey.trim();
     if (baseUrl.isNotEmpty && anonKey.isNotEmpty) {
       try {
-        final encodedId = Uri.encodeComponent(channelId);
+        final encodedId = Uri.encodeQueryComponent(channelId);
         final uri = Uri.parse('$baseUrl/rest/v1/$_tableName?id=eq.$encodedId');
-        await http
+        await _http
             .delete(uri, headers: _supabaseHeaders())
             .timeout(const Duration(seconds: 6));
       } catch (e) {
@@ -366,6 +497,7 @@ class NtfyService extends ChangeNotifier {
     }
   }
 
+  // Reconciles open WebSocket connections with the set of currently enabled channels.
   void _syncConnections() {
     if (_disposed) return;
 
@@ -388,6 +520,7 @@ class NtfyService extends ChangeNotifier {
     }
   }
 
+  // Cancels timers/subscriptions and closes the WebSocket sink for [channelId].
   void _closeChannel(String channelId) {
     _reconnectTimers.remove(channelId)?.cancel();
     _subscriptions.remove(channelId)?.cancel();
@@ -397,6 +530,7 @@ class NtfyService extends ChangeNotifier {
     _connectedStatus[channelId] = false;
   }
 
+  // Opens an authenticated WebSocket stream to [cfg.wsUri] with 30s keepalive pings.
   void _connectChannel(NtfySiteChannel cfg) {
     if (_disposed) return;
 
@@ -428,6 +562,7 @@ class NtfyService extends ChangeNotifier {
     }
   }
 
+  // Cleans up a dropped WebSocket and schedules a single 10-second delayed reconnect attempt.
   void _scheduleReconnect(String channelId) {
     if (_disposed) return;
     _subscriptions.remove(channelId)?.cancel();
@@ -454,6 +589,7 @@ class NtfyService extends ChangeNotifier {
     });
   }
 
+  // Parses an incoming ntfy WebSocket JSON frame and raises an alert if priority >= minPriority.
   void _handleIncomingFrame(NtfySiteChannel cfg, dynamic rawEvent) {
     if (rawEvent == null) return;
     final text = rawEvent.toString().trim();
@@ -463,11 +599,12 @@ class NtfyService extends ChangeNotifier {
       final decoded = jsonDecode(text);
       if (decoded is! Map<String, dynamic>) return;
 
+      // Ignore non-message frames (e.g., `open`, `keepalive`).
       final eventType = (decoded['event'] ?? '').toString();
       if (eventType != 'message') return;
 
       final int priority = _parsePriority(decoded['priority']);
-      // Alacsony prioritású üzenetek (reggeli teendők / esti statisztika, P <= 3) kiszűrése
+      // Filter out low-priority messages (morning tasks / evening stats, P <= 3).
       if (priority < cfg.minPriority) {
         return;
       }
@@ -499,6 +636,7 @@ class NtfyService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  // Maps numeric or string ntfy priority representations to integers 1..5 (default 3).
   int _parsePriority(dynamic raw) {
     if (raw is int) return raw;
     if (raw is num) return raw.toInt();
@@ -523,6 +661,10 @@ class NtfyService extends ChangeNotifier {
     }
   }
 
+  /// Publishes a notification to [targetChannel] (or the first enabled channel if omitted).
+  ///
+  /// Uses a UTF-8 JSON POST body against the ntfy root endpoint rather than HTTP headers so
+  /// accented Hungarian characters and emojis never trigger `FormatException`.
   Future<bool> publishNotification({
     required String message,
     String title = 'Kaptár Riasztás',
@@ -539,20 +681,36 @@ class NtfyService extends ChangeNotifier {
     if (cfg == null) return false;
 
     try {
-      final cleanTopic = cfg.topic.trim().replaceAll('/', '');
-      final uri = Uri.parse('${cfg.normalizedBaseUrl}/$cleanTopic');
+      final cleanTopic = cfg.topic
+          .trim()
+          .replaceAll(RegExp(r'[^A-Za-z0-9_\-]'), '');
+      if (cleanTopic.isEmpty) return false;
+      final cleanTitle = title.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+      // STAB-APP-03: Use JSON root POST instead of HTTP headers so Hungarian ő/ű
+      // and emoji characters (🚨, ❄️) NEVER throw FormatException!
+      final uri = Uri.parse(cfg.normalizedBaseUrl);
       final headers = <String, String>{
-        'Title': title,
-        'Priority': priority.toString(),
+        'Content-Type': 'application/json; charset=utf-8',
       };
-      if (tags != null && tags.trim().isNotEmpty) {
-        headers['Tags'] = tags.trim();
-      }
       if (cfg.authToken != null && cfg.authToken!.trim().isNotEmpty) {
         headers['Authorization'] = 'Bearer ${cfg.authToken!.trim()}';
       }
-      final resp = await http
-          .post(uri, headers: headers, body: message)
+      final List<String> tagList = (tags != null && tags.trim().isNotEmpty)
+          ? tags
+                .split(',')
+                .map((t) => t.trim())
+                .where((t) => t.isNotEmpty)
+                .toList()
+          : const <String>[];
+      final payload = <String, dynamic>{
+        'topic': cleanTopic,
+        'title': cleanTitle,
+        'message': message,
+        'priority': priority,
+        if (tagList.isNotEmpty) 'tags': tagList,
+      };
+      final resp = await _http
+          .post(uri, headers: headers, body: jsonEncode(payload))
           .timeout(const Duration(seconds: 6));
       return resp.statusCode >= 200 && resp.statusCode < 300;
     } catch (_) {
@@ -560,6 +718,7 @@ class NtfyService extends ChangeNotifier {
     }
   }
 
+  /// Closes all active WebSocket connections, re-opens enabled channels, and refreshes from Supabase.
   Future<void> reconnectAll() async {
     for (final id in _sockets.keys.toList()) {
       _closeChannel(id);
@@ -578,6 +737,7 @@ class NtfyService extends ChangeNotifier {
   }
 }
 
+/// Opens the modal dialog for viewing, adding, editing, and syncing per-site ntfy channels.
 Future<void> showNtfyChannelsPopup(BuildContext context) {
   return showDialog<void>(
     context: context,
@@ -585,7 +745,9 @@ Future<void> showNtfyChannelsPopup(BuildContext context) {
   );
 }
 
+/// Modal dialog widget for managing [NtfySiteChannel] configurations in [NtfyService].
 class NtfyChannelsPopupDialog extends StatefulWidget {
+  /// Creates an [NtfyChannelsPopupDialog].
   const NtfyChannelsPopupDialog({super.key});
 
   @override
@@ -593,6 +755,7 @@ class NtfyChannelsPopupDialog extends StatefulWidget {
       _NtfyChannelsPopupDialogState();
 }
 
+// Manages dialog state for creating, editing, deleting, and toggling ntfy site channels.
 class _NtfyChannelsPopupDialogState extends State<NtfyChannelsPopupDialog> {
   final NtfyService _service = NtfyService.instance;
 
@@ -613,6 +776,7 @@ class _NtfyChannelsPopupDialogState extends State<NtfyChannelsPopupDialog> {
     if (mounted) setState(() {});
   }
 
+  // Shows a form dialog to create a new channel or edit an [existing] one, then persists changes.
   Future<void> _editChannel({NtfySiteChannel? existing}) async {
     final siteCtrl = TextEditingController(text: existing?.siteName ?? '');
     final serverCtrl = TextEditingController(
@@ -789,10 +953,13 @@ class _NtfyChannelsPopupDialogState extends State<NtfyChannelsPopupDialog> {
       }
     }
 
-    siteCtrl.dispose();
-    serverCtrl.dispose();
-    topicCtrl.dispose();
-    tokenCtrl.dispose();
+    // Delay controller disposal until the dialog's exit animation finishes to avoid dispose-while-in-use errors.
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      siteCtrl.dispose();
+      serverCtrl.dispose();
+      topicCtrl.dispose();
+      tokenCtrl.dispose();
+    });
   }
 
   @override

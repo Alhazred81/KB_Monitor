@@ -1,3 +1,8 @@
+// Main control dashboard for a brood box (or Demaree/honey box) within a hive.
+//
+// Displays colony status color selectors, relapse warnings, upper-box escape board
+// controls, and navigation tiles to sensors, tower configuration, investigations,
+// treatments, and colony function / master plans.
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -17,6 +22,7 @@ part 'brood_box_treatments_part.dart';
 part 'brood_box_strengthening_part.dart';
 part 'brood_box_family_function_part.dart';
 
+/// Control hub screen for inspecting and managing a specific [broodBox] of [hive].
 class BroodBoxControlScreen extends StatefulWidget {
   final HiveData hive;
   final BoxElement broodBox;
@@ -31,29 +37,37 @@ class BroodBoxControlScreen extends StatefulWidget {
   State<BroodBoxControlScreen> createState() => _BroodBoxControlScreenState();
 }
 
+/// Manages repository change subscriptions and dispatches sub-screen flows
+/// for status updates, treatments, inspections, and configuration.
 class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
   final HiveRepository _repository = HiveRepository.instance;
 
+  /// Subscribes to [HiveRepository] updates so UI reflects live hive edits.
   @override
   void initState() {
     super.initState();
     _repository.addListener(_onRepoChanged);
   }
 
+  /// Unsubscribes from [HiveRepository] on widget disposal.
   @override
   void dispose() {
     _repository.removeListener(_onRepoChanged);
     super.dispose();
   }
 
+  /// Triggers a widget rebuild when repository data changes.
   void _onRepoChanged() {
     if (mounted) setState(() {});
   }
 
+  /// Returns whether the hive currently has any honey super attached.
   bool _hasHoneySuper() {
     return widget.hive.hasHoneySuper;
   }
 
+  /// Prompts for confirmation before running a treatment when a honey super is present
+  /// to prevent honey contamination; runs [onConfirmed] immediately otherwise.
   void _confirmTreatmentAction(
     BuildContext context,
     String actionTitle,
@@ -108,6 +122,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
     }
   }
 
+  /// Updates the hive's manual traffic-light status color and logs the change.
   void _updateHiveStatus(String newStatus) {
     setState(() {
       widget.hive.status = newStatus;
@@ -125,6 +140,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
     );
   }
 
+  /// Navigates to the bottom-up tower scanning wizard screen.
   void _startTowerScanWizard(BuildContext context) {
     Navigator.push(
       context,
@@ -138,6 +154,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
     );
   }
 
+  /// Navigates to the full-screen telemetry and sensor readout view for this hive.
   void _showSensorsScreen(BuildContext context) {
     Navigator.push(
       context,
@@ -147,6 +164,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
     );
   }
 
+  /// Opens tower configuration options after verifying the hive is not locked.
   Future<void> _showConfigOptionsScreen(BuildContext context) async {
     final liveHive = _repository.resolveLiveHive(widget.hive);
     if (liveHive.isLocked) {
@@ -186,6 +204,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
     }
   }
 
+  /// Opens colony investigations if no extra boxes are stacked on top of the brood box.
   Future<void> _showInvestigationsScreen(BuildContext context) async {
     _repository.resolveLiveHive(widget.hive);
     if (widget.hive.hasExtraBoxes) {
@@ -203,6 +222,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
     if (mounted) setState(() {});
   }
 
+  /// Opens treatment workflows if no blocking boxes are present on the hive tower.
   Future<void> _showTreatmentsScreen(BuildContext context) async {
     _repository.resolveLiveHive(widget.hive);
     if (widget.hive.hasBlockingBoxesForTreatment) {
@@ -225,11 +245,13 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
     if (mounted) setState(() {});
   }
 
+  /// Opens the colony function and master plan selector screen.
   Future<void> _showMasterPlansScreen(BuildContext context) async {
     await FamilyFunctionScreen.open(context, widget.hive, _repository);
     if (mounted) setState(() {});
   }
 
+  /// Builds the brood box control dashboard with live repository updates.
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -271,6 +293,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
           body: Padding(
             padding: const EdgeInsets.all(20.0),
             child: () {
+              // Determine whether this box is the bottom-most brood box and inspect escape-board placement.
               BoxElement? bottomBroodBox;
               for (var b in widget.hive.boxes) {
                 final name = b.name.toLowerCase();
@@ -303,6 +326,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // Warning banner if the colony relapsed after strengthening.
                   if (widget.hive.isRelapsedAfterStrengthening) ...[
                     Container(
                       margin: const EdgeInsets.only(bottom: 12),
@@ -348,6 +372,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
                       ),
                     ),
                   ],
+                  // Escape-board quick insert card for non-bottom brood boxes.
                   if (!isBottomBroodBox) ...[
                     Container(
                       margin: const EdgeInsets.only(bottom: 14),
@@ -440,6 +465,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
                       ),
                     ),
                   ],
+                  // Color-coded colony status selector row.
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
@@ -486,6 +512,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
                   ),
                   const SizedBox(height: 16),
 
+                  // Primary 2x2 grid of glove-friendly action tiles + master plan button.
                   const Text(
                     'Válassz funkciót:',
                     style: TextStyle(
@@ -582,6 +609,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
     );
   }
 
+  /// Builds a color-coded pill button for selecting the colony's status.
   Widget _buildStatusButton(String label, String statusKey, Color color) {
     bool isSelected = widget.hive.status == statusKey;
     return InkWell(
@@ -605,6 +633,7 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
     );
   }
 
+  /// Builds a large, glove-friendly square action tile with an icon or custom graphic.
   Widget _buildBigIconButton({
     IconData? icon,
     Widget? customIcon,
@@ -642,13 +671,16 @@ class _BroodBoxControlScreenState extends State<BroodBoxControlScreen> {
 }
 
 // ============================================================================
-// EGYSÉGESÍTETT, TELJES KÉPERNYŐS IKONOS ALMENÜK (Boxkesztyű-barát rácsok)
+// UNIFIED FULL-SCREEN ICON SUBMENUS (Glove-friendly grids)
 // ============================================================================
 
+/// Full-screen grid displaying real-time internal temperature, humidity,
+/// microphone health, acoustic status, hive scale weight, and battery voltage.
 class _SensorsScreen extends StatelessWidget {
   final HiveData hive;
   const _SensorsScreen({required this.hive});
 
+  /// Builds the 2-column sensor card grid.
   @override
   Widget build(BuildContext context) {
     final sensors = [
@@ -771,6 +803,7 @@ class _SensorsScreen extends StatelessWidget {
   }
 }
 
+/// Submenu allowing the user to choose between manual tower editing and QR tower scanning.
 class _ConfigOptionsScreen extends StatelessWidget {
   final HiveData hive;
   final VoidCallback onManualEdit;
@@ -782,6 +815,7 @@ class _ConfigOptionsScreen extends StatelessWidget {
     required this.onScanTower,
   });
 
+  /// Builds the two-option configuration grid.
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -838,6 +872,7 @@ class _ConfigOptionsScreen extends StatelessWidget {
     );
   }
 
+  /// Builds a large configuration option tile inside [_ConfigOptionsScreen].
   Widget _buildTile(
     BuildContext context, {
     required IconData icon,
@@ -874,6 +909,7 @@ class _ConfigOptionsScreen extends StatelessWidget {
   }
 }
 
+/// Placeholder screen for bottom-up hive tower scanning.
 class _TowerScanScreen extends StatelessWidget {
   final HiveData hive;
   final BoxElement broodBox;
@@ -883,6 +919,8 @@ class _TowerScanScreen extends StatelessWidget {
     required this.broodBox,
     required this.repository,
   });
+
+  /// Builds the scaffold for the tower scanning screen.
   @override
   Widget build(BuildContext context) =>
       Scaffold(appBar: AppBar(title: const Text('Torony beolvasása')));

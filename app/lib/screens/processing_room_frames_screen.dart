@@ -1,3 +1,8 @@
+// Processing Room Frames Screen:
+// Dedicated 3-tab SLIX (ISO 15693) NFC batch frame workshop accessible from
+// the processing room: (1) batch registration of new frames, (2) frame
+// refurbishment/disinfection (wax removal), and (3) batch wax foundation wiring/embedding.
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -7,10 +12,10 @@ import '../services/hive_repository.dart';
 import '../services/nfc_frame_service.dart';
 import 'frame_management_screen.dart';
 
-/// A Feldolgozóhelyiségből nyíló dedikált SLIX NFC keretkezelő képernyő:
-/// 1. Új keretek csoportos regisztrációja (pl. Fészek, Méztér, Lépesméz-keret stb.)
-/// 2. Felújítás (régi műlép kiolvasztása / kifőzés és fertőtlenítés)
-/// 3. Műlépezés (fertőtlenített / kifőzött keretek csoportos műlépezése)
+/// Dedicated SLIX (ISO 15693) NFC frame workshop launched from the Processing Room:
+/// 1. Batch registration of new frames (e.g., brood, honey super, comb honey)
+/// 2. Refurbishment (melting out old foundation / boiling and disinfection)
+/// 3. Foundation embedding (batch wiring/fitting foundation sheets onto disinfected frames)
 class ProcessingRoomFramesScreen extends StatefulWidget {
   final HiveRepository repository;
   final int initialTabIndex;
@@ -26,6 +31,8 @@ class ProcessingRoomFramesScreen extends StatefulWidget {
       _ProcessingRoomFramesScreenState();
 }
 
+/// State managing NFC reader lifecycle, scanned UID batches across all three
+/// workshop tabs, and form controllers for batch persistence.
 class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
@@ -36,7 +43,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
   bool _isReaderActive = false;
   String? _lastReadBanner;
 
-  // --- 1. fül: Új keretek csoportos regisztrációja ---
+  // --- Tab 1: Batch registration of new frames ---
   final List<String> _newBatchUids = <String>[];
   final TextEditingController _newHidCtrl = TextEditingController();
   final TextEditingController _newNotesCtrl = TextEditingController();
@@ -46,7 +53,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
   DateTime _newCirculationDate = DateTime.now();
   bool _newOverwriteExisting = false;
 
-  // --- 2. fül: Felújítás (műlép ki, fertőtlenítés) ---
+  // --- Tab 2: Refurbishment (wax removal & disinfection) ---
   final List<String> _refurbBatchUids = <String>[];
   final TextEditingController _refurbHidCtrl = TextEditingController();
   final TextEditingController _refurbNotesCtrl = TextEditingController();
@@ -62,7 +69,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     'Hideg fertőtlenítő áztatás (Hypo / Virkon)',
   ];
 
-  // --- 3. fül: Műlépezés ---
+  // --- Tab 3: Foundation embedding ---
   final List<String> _foundBatchUids = <String>[];
   final TextEditingController _foundHidCtrl = TextEditingController();
   final TextEditingController _foundNotesCtrl = TextEditingController();
@@ -81,6 +88,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
   @override
   void initState() {
     super.initState();
+    // Clamp initialTabIndex to valid tab bounds [0, 2] and subscribe to NFC stream.
     _tabController = TabController(
       length: 3,
       vsync: this,
@@ -90,6 +98,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     _tagSub = _nfcService.tagStream.listen(_handleIncomingTag);
   }
 
+  /// Queries hardware NFC availability and updates [_nfcAvailable] to show/hide test buttons.
   Future<void> _checkNfcAvailability() async {
     final bool ok = await _nfcService.isNfcAvailable();
     if (mounted) {
@@ -99,6 +108,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
 
   @override
   void dispose() {
+    // Cancel tag subscription and stop any active batch NFC session before disposing controllers.
     _tagSub?.cancel();
     if (_isReaderActive) {
       _nfcService.stopBatchSession();
@@ -113,6 +123,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     super.dispose();
   }
 
+  /// Starts or stops the continuous SLIX batch NFC reading session.
   Future<void> _toggleNfcReader() async {
     if (_isReaderActive) {
       await _nfcService.stopBatchSession();
@@ -136,6 +147,8 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     });
   }
 
+  /// Routes an incoming [NfcTagReadEvent] UID into the currently active tab's
+  /// batch list and updates [_lastReadBanner] with registry lookup context.
   void _handleIncomingTag(NfcTagReadEvent event) {
     if (!mounted) return;
     final String uid = event.uid;
@@ -143,6 +156,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
 
     setState(() {
       if (tab == 0) {
+        // Tab 0: Add newly scanned UID for batch registration.
         if (!_newBatchUids.contains(uid)) {
           _newBatchUids.insert(0, uid);
           final existing = widget.repository.getFrameByUid(uid);
@@ -153,6 +167,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
           _lastReadBanner = 'Már a listában van: $uid';
         }
       } else if (tab == 1) {
+        // Tab 1: Queue existing frame UID for refurbishment/disinfection.
         if (!_refurbBatchUids.contains(uid)) {
           _refurbBatchUids.insert(0, uid);
           final existing = widget.repository.getFrameByUid(uid);
@@ -163,6 +178,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
           _lastReadBanner = 'Már a listában van: $uid';
         }
       } else {
+        // Tab 2: Queue existing frame UID for foundation embedding.
         if (!_foundBatchUids.contains(uid)) {
           _foundBatchUids.insert(0, uid);
           final existing = widget.repository.getFrameByUid(uid);
@@ -176,12 +192,15 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     });
   }
 
+  /// Returns the mutable UID list associated with the given [tab] index.
   List<String> _listForTab(int tab) {
     if (tab == 0) return _newBatchUids;
     if (tab == 1) return _refurbBatchUids;
     return _foundBatchUids;
   }
 
+  /// Parses one or more whitespace/comma/semicolon-separated UIDs from the HID
+  /// or manual text input, normalizes each SLIX UID, and inserts unique entries.
   void _submitHidUid(int tab) {
     final TextEditingController ctrl = tab == 0
         ? _newHidCtrl
@@ -206,6 +225,8 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     setState(() {});
   }
 
+  /// Generates simulated SLIX UIDs (for tab 0) or picks non-scrapped existing
+  /// frame UIDs (for tabs 1–2) when native NFC hardware is unavailable.
   void _addSimulatedTags(int tab, int count) {
     final List<String> target = _listForTab(tab);
     setState(() {
@@ -233,12 +254,14 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     });
   }
 
+  /// Formats a [DateTime] as `YYYY.MM.DD.` in local time.
   String _formatDate(DateTime? dt) {
     if (dt == null) return 'Nincs megadva';
     final d = dt.toLocal();
     return '${d.year}.${d.month.toString().padLeft(2, '0')}.${d.day.toString().padLeft(2, '0')}.';
   }
 
+  /// Opens a dark-themed date picker dialog starting at [initial].
   Future<DateTime?> _pickDate(DateTime initial) async {
     return showDatePicker(
       context: context,
@@ -261,6 +284,8 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     );
   }
 
+  /// Registers all scanned UIDs in [_newBatchUids] as new SLIX frames and
+  /// resets the batch form upon completion.
   void _saveNewFramesBatch() {
     if (_newBatchUids.isEmpty) return;
     final int saved = widget.repository.registerFramesBatch(
@@ -293,6 +318,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     );
   }
 
+  /// Records refurbishment/disinfection details for all frames in [_refurbBatchUids].
   void _saveRefurbishBatch() {
     if (_refurbBatchUids.isEmpty) return;
     final int updated = widget.repository.refurbishFramesBatch(
@@ -325,6 +351,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     );
   }
 
+  /// Records wax foundation application details for all frames in [_foundBatchUids].
   void _saveFoundationBatch() {
     if (_foundBatchUids.isEmpty) return;
     final int updated = widget.repository.applyFoundationFramesBatch(
@@ -357,6 +384,8 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     );
   }
 
+  /// Builds the shared SLIX NFC scanner card with start/stop control, last-read
+  /// banner, HID/manual UID input, simulated test buttons, and optional quick action.
   Widget _buildScannerBox({
     required int tabIndex,
     required TextEditingController hidCtrl,
@@ -555,6 +584,8 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     );
   }
 
+  /// Builds the scanned UID preview list: compact chips on the New tab or
+  /// detailed frame status cards on the Refurbishment and Foundation tabs.
   Widget _buildScannedFramesPreview(List<String> uids, {required bool isNewTab}) {
     if (uids.isEmpty) return const SizedBox.shrink();
     return Column(
@@ -671,6 +702,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     );
   }
 
+  /// Builds Tab 1: Batch registration of newly tagged SLIX frames.
   Widget _buildNewTab() {
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -884,6 +916,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     );
   }
 
+  /// Builds Tab 2: Batch refurbishment (wax melting and disinfection) for existing frames.
   Widget _buildRefurbishTab() {
     final int dueCount = widget.repository.framesDueForRefurbishmentCount;
     return ListView(
@@ -1123,6 +1156,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
     );
   }
 
+  /// Builds Tab 3: Batch wax foundation embedding for cleaned/disinfected frames.
   Widget _buildFoundationTab() {
     final int disinfectedCount = widget.repository.frames
         .where((f) => f.status == 'kifozve')
@@ -1382,6 +1416,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
           ],
         ),
         actions: [
+          // Shortcut to the full frame inventory and lifecycle management screen.
           IconButton(
             icon: const Icon(Icons.inventory_2, color: Colors.tealAccent),
             tooltip: 'Teljes keretkészlet',
@@ -1415,6 +1450,7 @@ class _ProcessingRoomFramesScreenState extends State<ProcessingRoomFramesScreen>
         ),
       ),
       body: SafeArea(
+        // Rebuild tab views dynamically when repository frame data updates.
         child: ListenableBuilder(
           listenable: widget.repository,
           builder: (context, _) {

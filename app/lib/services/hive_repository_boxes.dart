@@ -1,6 +1,17 @@
+// Hive tower box management extension on HiveRepository: Demaree mode toggling,
+// adding/reordering/removing boxes, queen excluder deduplication, escape board
+// insertion & honey harvest completion, wet-super cleaning, and pollen trap /
+// bottom-board state transitions.
+
 part of 'hive_repository.dart';
 
+/// Hive tower and box manipulation extension on [HiveRepository].
 extension HiveRepositoryBoxes on HiveRepository {
+  /// Enables or disables Demaree swarm-control mode on [targetHive].
+  ///
+  /// When enabled, the topmost box above the queen excluder acts as an upper
+  /// brood box instead of a honey super. Updates timestamps, reapplies positional
+  /// roles, syncs to Supabase, and records a history event.
   void setHiveDemareeMode(HiveData targetHive, bool enabled) {
     final HiveData hive = _canonicalHive(targetHive);
     if (!identical(hive, targetHive)) {
@@ -33,6 +44,7 @@ extension HiveRepositoryBoxes on HiveRepository {
     _notifyListeners();
   }
 
+  // Returns true if [b] represents a queen excluder element by type or name.
   bool _isQueenExcluderBox(BoxElement b) {
     final String t = b.type.toLowerCase();
     final String n = b.name.toLowerCase();
@@ -42,7 +54,8 @@ extension HiveRepositoryBoxes on HiveRepository {
         n.contains('excluder');
   }
 
-  /// Kaptáranként maximum 1 db anyarács engedélyezett: a felesleges duplikátumokat eltávolítja.
+  /// Enforces at most one queen excluder per hive, removing and returning any
+  /// extra duplicate excluder elements from [boxes].
   List<BoxElement> _deduplicateQueenExcluders(List<BoxElement> boxes) {
     bool seen = false;
     final List<BoxElement> removed = [];
@@ -59,6 +72,12 @@ extension HiveRepositoryBoxes on HiveRepository {
     return removed;
   }
 
+  /// Adds a new [box] to [targetHive] if singleton element constraints (one
+  /// roof, bottom board, pollen trap, feeder, propolis grid, queen excluder)
+  /// and the 4-full-box tower height limit allow it.
+  ///
+  /// Automatically sorts the tower, assigns positional box roles, activates
+  /// escapements/propolis grids immediately, syncs to Supabase, and logs the expansion.
   void addBoxToHive(HiveData targetHive, BoxElement box) {
     final HiveData hive = _canonicalHive(targetHive);
     if (!identical(hive, targetHive)) {
@@ -87,6 +106,7 @@ extension HiveRepositoryBoxes on HiveRepository {
     final isPropolis = isPropolisGridBox(box);
     final isQueenExcluder = _isQueenExcluderBox(box);
 
+    // Guard against adding duplicate singleton structural elements.
     if (isRoof &&
         hive.boxes.any(
           (b) =>
@@ -129,6 +149,7 @@ extension HiveRepositoryBoxes on HiveRepository {
     if (isQueenExcluder && hive.boxes.any(_isQueenExcluderBox)) {
       return;
     }
+    // Enforce the maximum 4-full-box tower height limit.
     if (!hive.canFitAdditionalBox(box)) {
       debugPrint(
         'Toronymagasság korlát: ${hive.name} már elérte a max. 4 teljes fiókot (${hive.formattedBoxEquivalent}/4), ${box.name} nem adható hozzá!',
@@ -175,6 +196,11 @@ extension HiveRepositoryBoxes on HiveRepository {
     _notifyListeners();
   }
 
+  /// Moves [box] one slot up or down within [targetHive]'s tower stack.
+  ///
+  /// Fixed boundary elements (bottom board, pollen trap, feeder, propolis grid,
+  /// roof) cannot be moved or crossed over. Updates `positionIndex`, reapplies
+  /// positional roles, and syncs the tower to Supabase.
   void reorderBox(
     HiveData targetHive,
     BoxElement box, {
@@ -203,6 +229,7 @@ extension HiveRepositoryBoxes on HiveRepository {
       targetIndex = currentIndex + 1;
       if (targetIndex >= hive.boxes.length) return;
       final target = hive.boxes[targetIndex];
+      // Prevent swapping past top boundary elements (roof, feeder, propolis grid).
       if (target.type == 'roof' ||
           target.type == 'feeder' ||
           target.type == 'roof_feeder' ||
@@ -218,6 +245,7 @@ extension HiveRepositoryBoxes on HiveRepository {
       targetIndex = currentIndex - 1;
       if (targetIndex < 0) return;
       final target = hive.boxes[targetIndex];
+      // Prevent swapping past bottom boundary elements (bottom board, pollen trap).
       if (target.type == 'bottom' ||
           target.type == 'pollen_trap' ||
           target.name.toLowerCase().contains('pollen') ||
@@ -257,6 +285,12 @@ extension HiveRepositoryBoxes on HiveRepository {
     _notifyListeners();
   }
 
+  /// Inserts a bee escape board directly underneath [targetBox] in [targetHive],
+  /// replacing any existing escape board in the tower.
+  ///
+  /// Blocked if the hive is under HANS quarantine. Computes the astronomical
+  /// next-morning due timestamp (sunrise + 1 hour at the hive's GPS coordinates),
+  /// logs the escapement start, and clears stale scheduled escapement tasks.
   void insertEscapeBoardUnderBox(HiveData targetHive, BoxElement targetBox) {
     final HiveData hive = _canonicalHive(targetHive);
     if (!identical(hive, targetHive)) {
@@ -278,6 +312,7 @@ extension HiveRepositoryBoxes on HiveRepository {
     }
     if (targetIndex <= 0) return;
 
+    // Remove any previously placed escape board unless it is already directly under targetBox.
     final existingEscapementIdx = hive.boxes.indexWhere(
       (b) => b.type == 'escapement' || b.name.toLowerCase().contains('szöktet'),
     );
@@ -356,13 +391,14 @@ extension HiveRepositoryBoxes on HiveRepository {
     _notifyListeners();
   }
 
+  /// Convenience alias forwarding to [insertEscapeBoardUnderBox].
   void insertEscapeBoardUnderHoney(HiveData hive, BoxElement honeyBox) {
     insertEscapeBoardUnderBox(hive, honeyBox);
   }
 
-  /// Ha (és kizárólag ha) méztéri fiók került eltávolításra, és a toronyban
-  /// már egyetlen méztéri (vagy Demaree) fiók sem maradt, az anyarácsnak nincs
-  /// többé szerepe, ezért automatikusan lekerül a kaptárról.
+  /// Removes an orphaned queen excluder automatically when (and only when) a
+  /// honey super was removed and no honey, Demaree, or wet-cleaning supers
+  /// remain above the excluder.
   bool _removeOrphanQueenExcluderIfNoHoneySupers(
     HiveData hive, {
     required bool removedAnyHoneySuper,
@@ -384,6 +420,12 @@ extension HiveRepositoryBoxes on HiveRepository {
     return true;
   }
 
+  /// Removes [box] from [targetHive] (except the permanent bottom board).
+  ///
+  /// Cleans up dependent state: disables Demaree/orphan queen excluder when the
+  /// last honey super is removed, reconciles propolis/pollen family functions,
+  /// turns off feeding if the feeder is removed, detaches SLIX frames back to
+  /// `'raktar'`, and syncs both tower and hive state to Supabase.
   void removeBoxFromHive(HiveData targetHive, BoxElement box) {
     final HiveData hive = _canonicalHive(targetHive);
     if (!identical(hive, targetHive)) {
@@ -416,6 +458,7 @@ extension HiveRepositoryBoxes on HiveRepository {
     for (int i = 0; i < hive.boxes.length; i++) {
       hive.boxes[i].positionIndex = i;
     }
+    // Revert propolis/pollen specialty function back to honey production if no specialty lock applies.
     final bool removedPropolis = isPropolisGridBox(box);
     if (removedPropolis &&
         !hive.hasPropolisGrid &&
@@ -451,6 +494,7 @@ extension HiveRepositoryBoxes on HiveRepository {
       );
     }
 
+    // Disarm automated feeding and pump pairing if the last feeder was removed.
     if (isFeederBox(box) && !hive.hasFeeder) {
       hive.feedingMode = 'off';
       hive.isAutoPaired = false;
@@ -483,6 +527,12 @@ extension HiveRepositoryBoxes on HiveRepository {
     _notifyListeners();
   }
 
+  /// Completes a bee-escapement harvest on [targetHive].
+  ///
+  /// Removes the escape board and every non-roof element above it, ensures a
+  /// roof remains on top, transitions detached frames to `'pergetoben'` (in the
+  /// extractor room), strips orphaned queen excluders, logs the harvest, and
+  /// returns the number of harvested supers.
   int finishEscapementAndHarvest(HiveData targetHive) {
     final HiveData hive = _canonicalHive(targetHive);
     if (!identical(hive, targetHive)) {
@@ -592,13 +642,14 @@ extension HiveRepositoryBoxes on HiveRepository {
     return removedSuperCount;
   }
 
+  /// Returns `true` if [hive] currently has an active wet-cleaning honey super.
   bool hasActiveCleaningSuper(HiveData hive) {
     return hive.boxes.any((b) => isCleaningSuperBox(b) && b.isActive);
   }
 
-  /// Eltávolítja a kinyalatott / kitakarított méztéri fiók(oka)t a kaptárról,
-  /// száraz raktárba helyezi a kereteit, és ha nem maradt méztéri/Demaree fiók,
-  /// az árva anyarácsot is automatikusan leszedi.
+  /// Removes wet-cleaned honey super(s) from [targetHive], returns their
+  /// frames to dry storage (`'raktar'`), and strips any orphaned queen excluder
+  /// if no honey or Demaree supers remain.
   int finishCleaningSupers(HiveData targetHive) {
     final HiveData hive = _canonicalHive(targetHive);
     if (!identical(hive, targetHive)) {
@@ -670,6 +721,9 @@ extension HiveRepositoryBoxes on HiveRepository {
     return removedBoxes.length;
   }
 
+  /// Returns a Hungarian explanation if [targetHive] has an active treatment
+  /// protocol, treatment strip, or incomplete scheduled task that blocks pollen
+  /// trapping; otherwise returns `null`.
   String? getPendingTreatmentReason(HiveData targetHive) {
     final HiveData hive = _canonicalHive(targetHive);
     final String proto = (hive.protocol ?? '').trim();
@@ -693,6 +747,12 @@ extension HiveRepositoryBoxes on HiveRepository {
     return null;
   }
 
+  /// Returns `true` if [targetHive] is eligible to automatically switch its
+  /// family function to pollen collection when activating the pollen trap.
+  ///
+  /// Requires a single brood box without extra boxes, no pending treatments,
+  /// no quarantine/disease/weakness flags, no active lock/queen replacement,
+  /// and swarm index below 70%.
   bool canAutoSwitchToPollenCollection(HiveData targetHive) {
     final HiveData hive = _canonicalHive(targetHive);
     if (hive.hasExtraBoxes) return false;
@@ -713,6 +773,10 @@ extension HiveRepositoryBoxes on HiveRepository {
     return true;
   }
 
+  /// Activates the pollen trap [box] on [targetHive] and switches the colony's
+  /// `familyFunction` to `'pollen'` if it is not already set to pollen collection.
+  ///
+  /// Returns `true` if `familyFunction` was switched.
   bool enablePollenTrapWithAutoSwitch(HiveData targetHive, BoxElement box) {
     final HiveData hive = _canonicalHive(targetHive);
     final bool needsFunctionSwitch =
@@ -743,6 +807,12 @@ extension HiveRepositoryBoxes on HiveRepository {
     return needsFunctionSwitch;
   }
 
+  /// Toggles the active state ([newValue]) of a stateful box element (such as
+  /// the Varroa bottom board or pollen trap) on [targetHive].
+  ///
+  /// Reconciles `familyFunction` when turning off the pollen trap, patches
+  /// Supabase `bodies` (or re-syncs the tower if `dbId` is missing), logs the
+  /// state transition, and persists locally.
   void toggleBoxActiveState(
     HiveData targetHive,
     BoxElement box,

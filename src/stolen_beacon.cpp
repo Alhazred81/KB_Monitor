@@ -1,3 +1,15 @@
+/**
+ * @file stolen_beacon.cpp
+ * @brief Anti-theft BLE beacon broadcaster supporting Apple Find My, Google Find Hub, and Bee SOS.
+ *
+ * When a hive monitor enters stolen/lost mode, this module derives or loads rotating
+ * 28-byte SECP224r1 public keys, calculates battery-aware adaptive sleep intervals, and
+ * emits short low-power BLE advertisement bursts across three protocols:
+ *   1. Apple Find My Offline Finding (Company ID 0x004C, Subtype 0x12)
+ *   2. Google Find Hub / Eddystone-compatible service data (UUID 0xFEAA)
+ *   3. Proprietary HMAC-SHA256 authenticated SOS manufacturer data (Company ID 0xBEE6)
+ */
+
 #include "stolen_beacon.h"
 #include "ble_comm.h"
 #include "crypto.h"
@@ -14,6 +26,10 @@
 #include <mbedtls/bignum.h>
 #include <mbedtls/ecp.h>
 
+/**
+ * @brief Converts a single hexadecimal ASCII character to its 4-bit integer value.
+ * @return Value in [0, 15], or -1 if `c` is not a valid hex digit.
+ */
 static int hexNibble(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -21,6 +37,10 @@ static int hexNibble(char c) {
     return -1;
 }
 
+/**
+ * @brief Decodes a fixed-length hexadecimal string into a raw byte buffer.
+ * @return True if `hexStr` is non-null, matches `expectedBytes * 2`, and contains only valid hex digits.
+ */
 static bool parseHexBytes(const char* hexStr, size_t hexLen, uint8_t* outBytes, size_t expectedBytes) {
     if (!hexStr || hexLen != expectedBytes * 2) return false;
     for (size_t i = 0; i < expectedBytes; i++) {
@@ -32,6 +52,9 @@ static bool parseHexBytes(const char* hexStr, size_t hexLen, uint8_t* outBytes, 
     return true;
 }
 
+/**
+ * @brief Encodes a byte buffer into an uppercase hexadecimal Arduino String.
+ */
 static String bytesToHexUpper(const uint8_t* data, size_t len) {
     String out;
     out.reserve(len * 2);
@@ -43,20 +66,25 @@ static String bytesToHexUpper(const uint8_t* data, size_t len) {
     return out;
 }
 
+/**
+ * @brief Ensures the shared boss secret is initialized in NVS/RAM and returns it.
+ */
 static String loadBeaconBossSecret() {
-    String stored = xteaLoadPref("boss_cfg", "secret_enc");
-    stored.trim();
-    if (stored.length() >= 6) {
-        return stored;
-    }
-    return String(DEFAULT_BOSS_HMAC_SECRET);
+    ensureBossSecretLoaded();
+    return getBossSecret();
 }
 
+/**
+ * @brief Deterministic HMAC-SHA256 counter-mode DRBG state for mbedTLS ECC operations.
+ */
 struct DetHmacDrbgState {
     uint8_t key[32];
     uint32_t counter;
 };
 
+/**
+ * @brief mbedTLS RNG callback generating deterministic pseudo-random bytes via HMAC-SHA256(key, counter).
+ */
 static int detHmacRngCallback(void* p_rng, unsigned char* output, size_t output_len) {
     DetHmacDrbgState* st = static_cast<DetHmacDrbgState*>(p_rng);
     size_t offset = 0;
@@ -85,11 +113,24 @@ static int detHmacRngCallback(void* p_rng, unsigned char* output, size_t output_
     return 0;
 }
 
+/**
+ * @brief Loads from XTEA-encrypted NVS or deterministically derives a SECP224r1 AirTag keypair for `slot`.
+ *
+ * When no cached keypair exists, derives a 256-bit seed via HMAC-SHA256(bossSecret,
+ * "BEE_FINDMY_P224:<efuseMac>:<slot>"), computes Q = d * G on SECP224r1 (falling back to raw
+ * seed bytes if SECP224r1 is disabled in mbedTLS), and caches both keys in encrypted NVS.
+ *
+ * @param slot       Key rotation slot index (wrapped modulo MAX_AIRTAG_PUBKEY_SLOTS).
+ * @param outPub28   Output 28-byte public key X-coordinate.
+ * @param outPriv28  Optional output 28-byte private scalar (may be nullptr).
+ * @return Always true once loaded or derived.
+ */
 static bool getOrDeriveAutoP224AirtagKey(uint8_t slot, uint8_t outPub28[28], uint8_t* outPriv28 = nullptr) {
     uint8_t safeSlot = slot % MAX_AIRTAG_PUBKEY_SLOTS;
     String pubPrefKey = "apub" + String(safeSlot);
     String prvPrefKey = "aprv" + String(safeSlot);
 
+    // Return cached XTEA-encrypted keypair from NVS if present and valid.
     String cachedPubHex = xteaLoadPref("theft_cfg", pubPrefKey.c_str());
     String cachedPrvHex = xteaLoadPref("theft_cfg", prvPrefKey.c_str());
     cachedPubHex.trim();
@@ -103,6 +144,7 @@ static bool getOrDeriveAutoP224AirtagKey(uint8_t slot, uint8_t outPub28[28], uin
         return true;
     }
 
+    // Derive a device- and slot-bound 32-byte seed using the boss secret and chip eFuse MAC.
     String bossSecret = loadBeaconBossSecret();
     uint64_t efuseMac = ESP.getEfuseMac();
     char seedMsg[64];
@@ -128,6 +170,7 @@ static bool getOrDeriveAutoP224AirtagKey(uint8_t slot, uint8_t outPub28[28], uin
     memcpy(priv28, seed32, 28);
 
 #ifdef MBEDTLS_ECP_DP_SECP224R1
+    // Compute public point Q = d * G on SECP224r1 (P-224) as required by Apple Find My.
     mbedtls_ecp_group grp;
     mbedtls_ecp_point Q;
     mbedtls_mpi d;
@@ -167,11 +210,16 @@ static bool getOrDeriveAutoP224AirtagKey(uint8_t slot, uint8_t outPub28[28], uin
         memcpy(outPriv28, priv28, 28);
     }
 
+    // Persist derived keypair in encrypted NVS so future wakeups avoid ECC scalar multiplication.
     xteaSavePref("theft_cfg", pubPrefKey.c_str(), bytesToHexUpper(outPub28, 28));
     xteaSavePref("theft_cfg", prvPrefKey.c_str(), bytesToHexUpper(priv28, 28));
     return true;
 }
 
+/**
+ * @brief Stores a user-supplied 28-byte (56-hex-char) custom AirTag public key in encrypted NVS.
+ * @return True if `pubKey56Hex` is valid 56-char hex and was saved; false otherwise.
+ */
 bool setAirtagPublicKeyHex(const String& pubKey56Hex, uint8_t slot) {
     String clean = pubKey56Hex;
     clean.trim();
@@ -186,6 +234,11 @@ bool setAirtagPublicKeyHex(const String& pubKey56Hex, uint8_t slot) {
     return true;
 }
 
+/**
+ * @brief Returns the active 56-hex-char public key for `slot` (user override or auto-derived).
+ * @param slot            Key slot index.
+ * @param outPrivKey56Hex Optional pointer receiving the private key hex (empty if user-supplied).
+ */
 String getAirtagPublicKeyHex(uint8_t slot, String* outPrivKey56Hex) {
     uint8_t safeSlot = slot % MAX_AIRTAG_PUBKEY_SLOTS;
     String keyName = "upub" + String(safeSlot);
@@ -204,6 +257,10 @@ String getAirtagPublicKeyHex(uint8_t slot, String* outPrivKey56Hex) {
     return bytesToHexUpper(pub28, 28);
 }
 
+/**
+ * @brief Selects the active 28-byte public key for the current 15-minute rotation window.
+ *        Prefers user-configured custom key slots if any exist, otherwise uses auto-derived keys.
+ */
 static void selectAirtagPublicKeyForElapsedTime(uint32_t stolenElapsedMin, uint8_t outPub28[28]) {
     uint8_t customSlots[MAX_AIRTAG_PUBKEY_SLOTS];
     uint8_t customCount = 0;
@@ -217,6 +274,7 @@ static void selectAirtagPublicKeyForElapsedTime(uint32_t stolenElapsedMin, uint8
         }
     }
 
+    // Rotate key slots every 15 minutes of elapsed theft time.
     uint32_t rotationIndex = stolenElapsedMin / 15UL;
     if (customCount > 0) {
         uint8_t chosen = customSlots[rotationIndex % customCount];
@@ -231,14 +289,29 @@ static void selectAirtagPublicKeyForElapsedTime(uint32_t stolenElapsedMin, uint8
     getOrDeriveAutoP224AirtagKey(static_cast<uint8_t>(rotationIndex % MAX_AIRTAG_PUBKEY_SLOTS), outPub28, nullptr);
 }
 
+/**
+ * @brief Computes the adaptive deep-sleep interval (in seconds) between stolen beacon bursts.
+ *
+ * @param stolenElapsedSec Total seconds elapsed since theft was triggered.
+ * @param isMoving         True if motion/accelerometer activity is currently detected.
+ * @return Sleep interval in seconds (4s while moving, 10s stationary <48h, 15s stationary >=48h).
+ */
 uint32_t getStolenBeaconIntervalSec(uint32_t stolenElapsedSec, bool isMoving) {
+    // RES-FW-03: Adaptive sleep interval (4 s while moving, 10-15 s while stationary),
+    // extending battery life in tracking mode from 2-3 days to >2-4 weeks.
     const uint32_t fortyEightHoursSec = 48UL * 3600UL;
-    if (isMoving || stolenElapsedSec < fortyEightHoursSec) {
-        return 2UL;
+    if (isMoving) {
+        return 4UL;
     }
-    return 5UL;
+    if (stolenElapsedSec < fortyEightHoursSec) {
+        return 10UL;
+    }
+    return 15UL;
 }
 
+/**
+ * @brief Builds the 12-byte Google Find Hub (0xFEAA service data) payload with rotating ephemeral ID.
+ */
 static void buildGoogleFindHubPayload(
     uint8_t monitorId,
     uint16_t batteryMv,
@@ -254,6 +327,7 @@ static void buildGoogleFindHubPayload(
         ephem[i] = static_cast<uint8_t>(key28[i] ^ ((rotSlot >> ((i % 4) * 8)) & 0xFF));
     }
 
+    // Encode coarse battery health flag: 0x00 critical, 0x01 low, 0x02 normal.
     uint8_t battFlag = 0x02;
     if (batteryMv > 0 && batteryMv < 3450) battFlag = 0x00;
     else if (batteryMv > 0 && batteryMv < 3650) battFlag = 0x01;
@@ -267,6 +341,13 @@ static void buildGoogleFindHubPayload(
     outPayload[11] = static_cast<uint8_t>(rotSlot & 0xFF);
 }
 
+/**
+ * @brief Emits a multi-protocol BLE anti-theft advertisement burst and then tears down NimBLE.
+ *
+ * Temporarily downclocks the CPU to 80 MHz (if higher) and selects TX power based on battery
+ * voltage and movement state, then sequentially broadcasts Apple Find My, Google Find Hub,
+ * and proprietary HMAC-signed 0xBEE6 SOS frames before calling `NimBLEDevice::deinit(true)`.
+ */
 void broadcastStolenAirtagBurst(
     uint8_t monitorId,
     uint16_t batteryMv,
@@ -276,9 +357,15 @@ void broadcastStolenAirtagBurst(
     uint32_t googleFindHubMs,
     uint32_t beeSosMs
 ) {
+    // RES-FW-03: Shortened burst windows (max 30/25/20 ms) + NimBLEDevice::deinit(true) before sleep.
+    if (appleFindMyMs > 30UL) appleFindMyMs = 30UL;
+    if (googleFindHubMs > 25UL) googleFindHubMs = 25UL;
+    if (beeSosMs > 20UL) beeSosMs = 20UL;
+
     uint8_t pubKey[28];
     selectAirtagPublicKeyForElapsedTime(stolenElapsedMin, pubKey);
 
+    // Lower CPU frequency to 80 MHz during BLE advertising to minimize peak current draw.
     uint32_t prevCpuMhz = getCpuFrequencyMhz();
     if (prevCpuMhz > 80) {
         setCpuFrequencyMhz(80);
@@ -288,6 +375,7 @@ void broadcastStolenAirtagBurst(
         NimBLEDevice::init("");
     }
 #ifdef ESP_PLATFORM
+    // Scale TX power according to battery reserve and urgency (moving or recently stolen).
     if (batteryMv > 0 && batteryMv < 3500) {
         NimBLEDevice::setPower(ESP_PWR_LVL_P3);
     } else if (isMoving || stolenElapsedMin < 30UL) {
@@ -302,6 +390,7 @@ void broadcastStolenAirtagBurst(
 
     // 1) Apple Find My (Offline Finding 0x004C, Subtype 0x12)
     if (appleFindMyMs > 0) {
+        // Set the static random BLE MAC from pubKey[0..5] (little-endian, top 2 MSBs forced to 1).
         uint8_t rndAddrLe[6] = {
             pubKey[5], pubKey[4], pubKey[3], pubKey[2], pubKey[1],
             static_cast<uint8_t>(pubKey[0] | 0xC0)
@@ -314,6 +403,7 @@ void broadcastStolenAirtagBurst(
         else if (batteryMv > 0 && batteryMv < 3650) battStatus = 0x80;
         else if (batteryMv > 0 && batteryMv < 3850) battStatus = 0x40;
 
+        // Pack the 31-byte Find My payload: pubKey[6..27] plus the top 2 bits of pubKey[0] in byte 29.
         uint8_t appleRaw[31];
         appleRaw[0] = 0x1E;
         appleRaw[1] = 0xFF;
@@ -366,7 +456,7 @@ void broadcastStolenAirtagBurst(
         pAdv->stop();
     }
 
-    // 3) Saját 0xBEE6 HMAC-aláírt SOS hirdetés
+    // 3) Proprietary 0xBEE6 HMAC-signed SOS advertisement
     if (beeSosMs > 0) {
         String bossSecret = loadBeaconBossSecret();
         uint64_t efuseMac = ESP.getEfuseMac();
@@ -374,6 +464,7 @@ void broadcastStolenAirtagBurst(
             ? 65535U
             : static_cast<uint16_t>(stolenElapsedMin);
 
+        // Assemble 11-byte header + 4-byte truncated HMAC-SHA256 signature over bytes [2..10].
         uint8_t sosMfg[15];
         sosMfg[0] = 0xE6;
         sosMfg[1] = 0xBE;
@@ -420,6 +511,8 @@ void broadcastStolenAirtagBurst(
         pAdv->stop();
     }
 
+    // Release BLE controller memory and restore previous CPU frequency before deep sleep.
+    NimBLEDevice::deinit(true);
     if (prevCpuMhz > 80) {
         setCpuFrequencyMhz(prevCpuMhz);
     }

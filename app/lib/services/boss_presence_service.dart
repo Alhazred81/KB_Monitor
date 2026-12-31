@@ -1,3 +1,11 @@
+// 3-tier hybrid "Boss at the Apiary" (Boss Presence & Data Mule) service:
+// 1. Local BLE HMAC-SHA256 challenge-response responder (disarms the 5-second
+//    pre-alarm even with 0% cellular signal) + local Wi-Fi AP (192.168.4.1)
+//    fallback channel + Data Mule telemetry harvesting.
+// 2. Automatic GPS pre-arrival window (<= 5 km) uploaded to the Supabase
+//    `apiary_presence` table while 4G connectivity is still available en route.
+// 3. Manual "Heading to Field" pre-arming activated on home Wi-Fi before departure.
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -16,24 +24,35 @@ import '../hive_model.dart';
 import 'secure_kv_store.dart';
 import 'hive_repository.dart';
 
-/// 3 lépcsős hibrid "Főni a telephelyen" (Boss Presence & Data Mule) szolgáltatás:
-/// 1. Helyi BLE HMAC-SHA256 automatikus válaszadó (0% térerőnél is hatástalanítja az 5 mp-es előriasztást!)
-///    + Helyi Wi-Fi AP (`192.168.4.1`) tartalék csatorna + Adat-öszvér (Data Mule) mérésbegyűjtés.
-/// 2. Automatikus GPS megközelítési ablak (`<= 5 km`) a Supabase `apiary_presence` táblába, amíg útközben még van 4G.
-/// 3. Kézi "Terepre indulok" előaktiválás indulás előtt otthoni Wi-Fi-ről.
+/// 3-tier hybrid "Boss at the Apiary" (Boss Presence & Data Mule) service.
+///
+/// Coordinates:
+/// 1. Local BLE HMAC-SHA256 challenge-response handshakes (disarming the 5 s
+///    pre-alarm offline), a local Wi-Fi AP (`192.168.4.1`) fallback, and
+///    bidirectional Data Mule synchronization.
+/// 2. Automatic GPS pre-arrival reporting (`<= 5 km`) to Supabase `apiary_presence`.
+/// 3. Manual field-session pre-arming prior to arriving at the apiary.
 class BossPresenceService extends ChangeNotifier {
+  /// Shared singleton instance of [BossPresenceService].
   static final BossPresenceService instance = BossPresenceService._internal();
   BossPresenceService._internal() {
     _init();
   }
 
+  /// Nordic UART Service (NUS) UUID exposed by the BeeServer ESP32 gateway.
   static const String kBleServiceUuid = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+
+  /// NUS RX characteristic UUID used to send commands/responses to the server.
   static const String kBleRxUuid = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+
+  /// NUS TX characteristic UUID used to receive nonces, acks, and Data Mule bundles.
   static const String kBleTxUuid = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
-  static const String kDefaultSecret = 'KB_FONI_2026_SECRET';
-  static const double kPreArrivalRadiusMeters = 5000.0; // 5 km-es előjelzési kör
+
+  /// Distance threshold (5 km) for automatic GPS pre-arrival presence reporting.
+  static const double kPreArrivalRadiusMeters = 5000.0; // 5 km pre-arrival radius
 
   http.Client? _httpClientInstance;
+  // Lazily creates a bounded HTTP client with short idle timeout for local AP requests.
   http.Client get _httpClient {
     if (_httpClientInstance != null) return _httpClientInstance!;
     final raw = HttpClient()
@@ -43,6 +62,7 @@ class BossPresenceService extends ChangeNotifier {
     return _httpClientInstance!;
   }
 
+  /// Immediately closes any open HTTP sockets used for Wi-Fi AP handshakes.
   void closeNetworkConnections() {
     final client = _httpClientInstance;
     _httpClientInstance = null;
@@ -52,7 +72,7 @@ class BossPresenceService extends ChangeNotifier {
   }
 
   String _deviceId = 'BOSS_PHONE_MAIN';
-  String _sharedSecret = kDefaultSecret;
+  String _sharedSecret = '';
   bool _autoResponderEnabled = true;
 
   DateTime? _validUntil;
@@ -68,28 +88,49 @@ class BossPresenceService extends ChangeNotifier {
   bool _isBleBusy = false;
   bool _isForeground = true;
 
+  /// Current shared HMAC secret used to authenticate local BLE/Wi-Fi challenges.
   String get sharedSecret => _sharedSecret;
+
+  /// Whether automatic GPS/local presence responding is enabled.
   bool get autoResponderEnabled => _autoResponderEnabled;
+
+  /// Active verification source (`'ble_verified'`, `'wifi_ap_verified'`,
+  /// `'gps_pre_arrival'`, `'manual_pre_arm'`, or `'none'` if expired).
   String get activeSource => isPresenceActive ? _activeSource : 'none';
+
+  /// Name of the BeeServer node that last authenticated this device.
   String get lastServerName => _lastServerName;
+
+  /// Distance in meters to the closest known hive from the last GPS evaluation.
   double? get nearestDistanceMeters => _nearestDistanceMeters;
+
+  /// Display name of the closest hive from the last GPS evaluation.
   String? get nearestHiveName => _nearestHiveName;
+
+  /// Number of telemetry records ingested during the last Data Mule pull.
   int get lastMuleIngestedCount => _lastMuleIngestedCount;
+
+  /// Timestamp of the last successful Data Mule synchronization.
   DateTime? get lastMuleSyncAt => _lastMuleSyncAt;
 
+  /// Whether a presence or pre-arrival window is currently valid.
   bool get isPresenceActive =>
       _validUntil != null && _validUntil!.isAfter(DateTime.now());
 
+  /// Whether presence was cryptographically verified directly with a local gateway
+  /// via BLE or the local Wi-Fi access point.
   bool get isLocallyVerified =>
       isPresenceActive &&
       (_activeSource == 'ble_verified' || _activeSource == 'wifi_ap_verified');
 
+  /// Remaining presence window duration rounded up to whole minutes.
   int get remainingMinutes {
     if (!isPresenceActive || _validUntil == null) return 0;
     final secs = _validUntil!.difference(DateTime.now()).inSeconds;
     return secs <= 0 ? 0 : (secs / 60).ceil();
   }
 
+  /// Human-readable Hungarian status summary of the current presence state for UI display.
   String get statusSummary {
     if (!isPresenceActive) {
       return _autoResponderEnabled
@@ -113,6 +154,8 @@ class BossPresenceService extends ChangeNotifier {
     }
   }
 
+  // Loads persisted device ID, HMAC shared secret, auto-responder preference,
+  // and any still-valid presence window from secure/shared storage.
   Future<void> _init() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -128,8 +171,18 @@ class BossPresenceService extends ChangeNotifier {
         'boss_hmac_secret',
         legacyPrefsKey: 'boss_hmac_secret',
       );
-      if (savedSecret != null && savedSecret.trim().length >= 6) {
+      // Replace missing or deprecated default placeholder secrets with a cryptographically random key.
+      if (savedSecret != null &&
+          savedSecret.trim().length >= 8 &&
+          savedSecret.trim() != 'KB_FONI_2026_SECRET') {
         _sharedSecret = savedSecret.trim();
+      } else {
+        _sharedSecret = generateRandomStaticKey();
+        await SecureKvStore.instance.write(
+          'boss_hmac_secret',
+          _sharedSecret,
+          removeLegacyPrefsKey: 'boss_hmac_secret',
+        );
       }
       _autoResponderEnabled = prefs.getBool('boss_auto_responder') ?? true;
       final savedUntil = prefs.getString('boss_valid_until');
@@ -148,6 +201,7 @@ class BossPresenceService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Persists the shared HMAC secret in SecureKvStore and presence state in SharedPreferences.
   Future<void> _persistState() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -170,6 +224,8 @@ class BossPresenceService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Updates foreground/background state, canceling BLE timers and closing open
+  /// sockets when backgrounded.
   void setForegroundState(bool inForeground) {
     if (_isForeground == inForeground) return;
     _isForeground = inForeground;
@@ -183,6 +239,7 @@ class BossPresenceService extends ChangeNotifier {
     }
   }
 
+  /// Enables or disables the automatic presence responder and persists the choice.
   Future<void> setAutoResponderEnabled(bool enabled) async {
     _autoResponderEnabled = enabled;
     await _persistState();
@@ -196,7 +253,8 @@ class BossPresenceService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Kézi frissítéshez használható rövid, párosítás nélküli fix BLE kulcs generálása (pl. BMK-A7F3C91E).
+  /// Generates a short pairing-free static BLE key (e.g., `BMK-A7F3C91E`) for
+  /// manual key rotation.
   String generateRandomStaticKey() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     final rnd = Random.secure();
@@ -207,8 +265,10 @@ class BossPresenceService extends ChangeNotifier {
     return 'BMK-$suffix';
   }
 
-  /// Fix BLE kulcs mentése helyileg és feltöltése a Supabase-be,
-  /// hogy a szerver átvehesse és továbbíthassa a kaptármonitorok felé.
+  /// Saves a new static BLE [newSecret] locally (minimum 6 chars) and uploads
+  /// it to Supabase so the gateway server can forward it to hive monitors.
+  ///
+  /// Returns `false` immediately if [newSecret] is shorter than 6 characters.
   Future<bool> updateSharedSecret(String newSecret) async {
     final clean = newSecret.trim();
     if (clean.length < 6) return false;
@@ -218,7 +278,8 @@ class BossPresenceService extends ChangeNotifier {
     return HiveRepository.instance.upsertStaticBleKeyToSupabase(clean);
   }
 
-  /// Fix BLE kulcs szinkronizálása a Supabase-ből (ha másik eszközről lett frissítve).
+  /// Synchronizes the static BLE key from Supabase in case it was rotated from
+  /// another device.
   Future<void> syncStaticKeyFromSupabase() async {
     final remoteKey = await HiveRepository.instance
         .fetchStaticBleKeyFromSupabase();
@@ -229,15 +290,16 @@ class BossPresenceService extends ChangeNotifier {
     }
   }
 
-  /// Pontosan ugyanazt a kisbetűs 64 karakteres HMAC-SHA256 hex értéket számolja,
-  /// mint az ESP32 `ble_comm.cpp`-ben lévő `computeHmacSha256Hex()`.
+  /// Computes the lowercase 64-character HMAC-SHA256 hex digest matching
+  /// `computeHmacSha256Hex()` in the ESP32 `ble_comm.cpp` firmware.
   String computeHmacSha256Hex(String nonce) {
     final hmac = Hmac(sha256, utf8.encode(_sharedSecret));
     return hmac.convert(utf8.encode(nonce)).toString().toLowerCase();
   }
 
-  /// Kézi előaktiválás indulás előtt (amikor még van térerő / otthoni Wi-Fi),
-  /// és elindítja a helyi BLE figyelőt is a pusztára érve.
+  /// Manually pre-arms a field session before departure (while home Wi-Fi or
+  /// cellular coverage is still available) and immediately attempts a local
+  /// BLE / Wi-Fi AP handshake in case the user is already at the apiary.
   Future<void> activateManualFieldSession({int durationMinutes = 90}) async {
     final until = DateTime.now().add(Duration(minutes: durationMinutes));
     _validUntil = until;
@@ -254,11 +316,12 @@ class BossPresenceService extends ChangeNotifier {
       distanceMeters: _nearestDistanceMeters,
     );
 
-    // Azonnal megpróbáljuk a helyi BLE / Wi-Fi AP kézfogást is, ha már a kaptárnál állunk
+    // Attempt an immediate local BLE / Wi-Fi AP handshake if already near the hives.
     await tryLocalServerHandshake(durationMinutes: durationMinutes);
   }
 
-  /// Terepi munkamenet kézi lezárása (éles védelem azonnali visszaállítása).
+  /// Manually terminates the active field session, clears local and Supabase
+  /// presence state, and immediately restores armed perimeter protection.
   Future<void> endFieldSession() async {
     _validUntil = null;
     _activeSource = 'none';
@@ -267,8 +330,11 @@ class BossPresenceService extends ChangeNotifier {
     await HiveRepository.instance.clearBossPresenceInSupabase(_deviceId);
   }
 
-  /// GPS pozíció kiértékelése: ha a gazda 5 km-en belülre ér bármelyik kaptárhoz (pl. még az aszfaltúton van 4G),
-  /// automatikusan bejelenti a Supabase-be a megközelítési ablakot!
+  /// Evaluates [userPosition] against all registered hives and automatically
+  /// reports a 90-minute pre-arrival window to Supabase when within 5 km.
+  ///
+  /// Throttles Supabase presence pings to at most once every 5 minutes unless
+  /// presence was not yet active, preserving battery and mobile data.
   Future<void> evaluatePositionAndReportPresence(LatLng userPosition) async {
     if (!_autoResponderEnabled) return;
     final hives = HiveRepository.instance.hives;
@@ -277,6 +343,7 @@ class BossPresenceService extends ChangeNotifier {
     double bestDist = double.infinity;
     HiveData? closest;
     for (final h in hives) {
+      // Skip hives with uninitialized (0, 0) coordinates.
       if (h.location.latitude.abs() < 0.001 &&
           h.location.longitude.abs() < 0.001) {
         continue;
@@ -299,7 +366,7 @@ class BossPresenceService extends ChangeNotifier {
 
     if (bestDist <= kPreArrivalRadiusMeters) {
       final now = DateTime.now();
-      // Max 5 percenként küldünk frissítő GPS pinget, hogy kíméljük az akkut és az adatforgalmat
+      // Throttle GPS presence uploads to at most once every 5 minutes to save battery and data.
       final bool shouldPush =
           _lastSupabasePresencePushAt == null ||
           now.difference(_lastSupabasePresencePushAt!).inMinutes >= 5 ||
@@ -330,16 +397,17 @@ class BossPresenceService extends ChangeNotifier {
         );
       }
 
-      // Automatikus BLE pásztázás kikapcsolva; csak riasztás vagy kézi kézfogás indítja.
+      // Background BLE scanning stays disabled here; handshakes are only started on alarm or manual trigger.
     }
   }
 
-  /// Riasztási eseménynél egyetlen célzott helyi kézfogási kísérlet indítása.
+  /// Initiates a single targeted local handshake attempt when an alarm triggers.
   Future<bool> triggerAlarmHandshake({int durationMinutes = 45}) async {
     return tryLocalServerHandshake(durationMinutes: durationMinutes);
   }
 
-  /// Helyi (0% mobilnetes) kézfogás megkísérlése: először BLE-n, majd helyi Wi-Fi AP-n (`192.168.4.1`).
+  /// Attempts an offline local handshake (0% mobile data required): tries BLE
+  /// challenge-response first, then falls back to the gateway's local Wi-Fi AP (`192.168.4.1`).
   Future<bool> tryLocalServerHandshake({int durationMinutes = 45}) async {
     final bool bleOk = await _tryBleChallengeHandshake(
       durationMinutes: durationMinutes,
@@ -349,6 +417,8 @@ class BossPresenceService extends ChangeNotifier {
     return _tryWifiApHandshake(durationMinutes: durationMinutes);
   }
 
+  // Authenticates against the BeeServer local Wi-Fi AP (`192.168.4.1`) via HTTP
+  // challenge/HMAC and pulls any queued Data Mule telemetry measurements.
   Future<bool> _tryWifiApHandshake({int durationMinutes = 45}) async {
     try {
       final chRes = await _httpClient
@@ -379,7 +449,7 @@ class BossPresenceService extends ChangeNotifier {
         _validUntil = DateTime.now().add(Duration(minutes: durationMinutes));
         await _persistState();
 
-        // Adat-öszvér (Data Mule) mérések begyűjtése Wi-Fi AP-n keresztül
+        // Collect queued Data Mule measurements over the local Wi-Fi AP.
         try {
           final muleRes = await _httpClient
               .get(Uri.parse('http://192.168.4.1/api/boss/mule'))
@@ -412,6 +482,9 @@ class BossPresenceService extends ChangeNotifier {
     return false;
   }
 
+  // Scans for a nearby `BeeServer` BLE NUS peripheral, performs HMAC-SHA256
+  // challenge-response authentication, exchanges bidirectional Data Mule payloads,
+  // and cleanly disconnects so the ESP32 2.4 GHz radio can return to ESP-NOW.
   Future<bool> _tryBleChallengeHandshake({
     int durationMinutes = 45,
     bool quiet = true,
@@ -419,6 +492,7 @@ class BossPresenceService extends ChangeNotifier {
     if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS && !Platform.isWindows && !Platform.isMacOS && !Platform.isLinux)) {
       return false;
     }
+    // Prevent overlapping BLE scan/connect attempts.
     if (_isBleBusy) return false;
     _isBleBusy = true;
 
@@ -441,6 +515,7 @@ class BossPresenceService extends ChangeNotifier {
       final completer = Completer<BluetoothDevice?>();
       final Guid serviceGuid = Guid(kBleServiceUuid);
 
+      // Scan for devices advertising the BeeServer NUS UUID or "BeeServer" name prefix.
       scanSub = FlutterBluePlus.onScanResults.listen((results) {
         for (final r in results) {
           final advName = r.advertisementData.advName;
@@ -529,7 +604,7 @@ class BossPresenceService extends ChangeNotifier {
         } catch (_) {}
       });
 
-      // Kérünk friss nonce kihívást (ha a csatlakozáskori csomag még nem érkezett meg)
+      // Request a fresh nonce challenge if the server did not push one upon connection.
       if (receivedNonce == null) {
         await rxChar.write(
           utf8.encode('{"cmd":"get_challenge"}'),
@@ -570,7 +645,7 @@ class BossPresenceService extends ChangeNotifier {
         }
         await _persistState();
 
-        // 1. Adat-öszvér (Data Mule): elkérjük a Szerveren tárolt kaptárméréseket!
+        // 1. Data Mule (Server -> Phone): pull cached hive measurements stored on the BeeServer.
         try {
           await rxChar.write(
             utf8.encode('{"cmd":"mule_pull"}'),
@@ -591,7 +666,7 @@ class BossPresenceService extends ChangeNotifier {
           }
         } catch (_) {}
 
-        // 2. Telefon -> Szerver (Data Mule): átadjuk a lakatolt / módosított kaptárak beállításait a Szervernek!
+        // 2. Data Mule (Phone -> Server): push modified lock, acoustic, and feeding configs to the BeeServer.
         for (final hive in HiveRepository.instance.hives) {
           if (hive.isLocked || hive.feedingMode != 'off') {
             try {
@@ -607,7 +682,7 @@ class BossPresenceService extends ChangeNotifier {
           }
         }
 
-        // 3. Bontjuk a BLE kapcsolatot, hogy a 2.4 GHz-es rádió azonnal visszatérhessen az ESP-NOW-hoz!
+        // 3. Disconnect explicitly so the shared 2.4 GHz radio returns to ESP-NOW immediately.
         try {
           await rxChar.write(
             utf8.encode('{"cmd":"disconnect"}'),

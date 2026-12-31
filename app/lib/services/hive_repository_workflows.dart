@@ -1,6 +1,18 @@
+// ============================================================================
+// hive_repository_workflows.dart
+//
+// Purpose: Manages beekeeping workflow templates, step definitions, per-hive
+// workflow state transitions, treatment/master-plan scheduling, queen
+// replacement task orchestration, and frame/Varroa analysis persistence.
+// ============================================================================
+
 part of 'hive_repository.dart';
 
+/// Workflow template management, scheduled treatment plans, queen replacement
+/// tasks, and inspection analysis extensions for [HiveRepository].
 extension HiveRepositoryWorkflows on HiveRepository {
+  /// Duration in hours of the chew-out queen introduction lock period
+  /// (defaults to 336 hours / 14 days if not overridden by workflow steps).
   int get queenChewoutLockHours {
     final s = getStepByKey('anyasitas', 'introduced_chewout');
     if (s == null) return 336;
@@ -8,23 +20,29 @@ extension HiveRepositoryWorkflows on HiveRepository {
     return s.delayHours > 0 ? s.delayHours : 336;
   }
 
+  /// Duration in whole days (rounded up) of the chew-out lock period.
   int get queenChewoutLockDays => (queenChewoutLockHours / 24).ceil();
 
+  /// Acoustic sentinel sampling interval in minutes during queen lock.
   int get queenLockAcousticIntervalMin {
     final s = getStepByKey('anyasitas', 'introduced_chewout');
     final int? v = s?.acousticIntervalMin;
     return (v != null && v > 0) ? v : 15;
   }
 
+  /// Computes the due date for opening a caged queen (`start` + configured
+  /// delay, defaulting to 3 days at 10:00 local time).
   DateTime computeQueenCageDueDate(DateTime start) {
     final s = getStepByKey('anyasitas', 'introduced_cage');
     if (s != null && s.delayHours > 0) return s.computeDueDate(start);
     return DateTime(start.year, start.month, start.day + 3, 10, 0);
   }
 
+  /// Computes the timestamp when the queen chew-out lock expires.
   DateTime computeQueenLockEnd(DateTime start) =>
       start.add(Duration(hours: queenChewoutLockHours));
 
+  // Returns true if a task title matches any step in the 'anyasitas' workflow.
   bool _isAnyasitasStepTitle(String title) {
     for (final s in getStepsForWorkflow('anyasitas')) {
       if (s.title.isNotEmpty && title.startsWith(s.title)) return true;
@@ -32,6 +50,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     return false;
   }
 
+  /// Returns the active workflow state for [hiveId] and [workflowCode], or
+  /// `null` if none is tracked.
   HiveWorkflowState? getHiveWorkflowState(String hiveId, String workflowCode) {
     for (final w in hiveWorkflows) {
       if (w.monitorMac == hiveId && w.workflowCode == workflowCode) return w;
@@ -39,6 +59,9 @@ extension HiveRepositoryWorkflows on HiveRepository {
     return null;
   }
 
+  /// Creates or advances the persisted workflow state for [hiveId] to
+  /// [stepKey] in [workflowCode], upserts it to Supabase `hive_workflows`, and
+  /// saves locally.
   void setHiveWorkflowStep(
     String hiveId,
     String workflowCode,
@@ -67,17 +90,19 @@ extension HiveRepositoryWorkflows on HiveRepository {
     state.isCompleted = isCompleted;
 
     final Map<String, dynamic> payload = state.toJson(includeId: false);
-    _deleteFromSupabase(
+    _upsertToSupabase(
       'hive_workflows',
-      'monitor_mac=eq.${Uri.encodeQueryComponent(hiveId)}&workflow_code=eq.${Uri.encodeQueryComponent(workflowCode)}',
-    );
-    _postToSupabase('hive_workflows', payload).then((inserted) {
+      'monitor_mac,workflow_code',
+      payload,
+    ).then((inserted) {
       final int? newId = (inserted?['id'] as num?)?.toInt();
       if (newId != null) state!.dbId = newId;
     });
     saveHivesBoxesLocally(immediate: true);
   }
 
+  /// Removes all workflow tracking for [hiveId] and [workflowCode] locally
+  /// and in Supabase.
   void clearHiveWorkflow(String hiveId, String workflowCode) {
     hiveWorkflows.removeWhere(
       (w) => w.monitorMac == hiveId && w.workflowCode == workflowCode,
@@ -89,6 +114,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     saveHivesBoxesLocally(immediate: true);
   }
 
+  /// Saves or updates a [WorkflowTemplate] locally and in Supabase
+  /// `workflow_templates`.
   void saveWorkflowTemplate(WorkflowTemplate template, {bool isNew = false}) {
     final list = workflowTemplates;
     final idx = list.indexWhere((t) => t.code == template.code);
@@ -116,6 +143,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _notifyListeners();
   }
 
+  /// Deletes the workflow template identified by [code] and its steps locally
+  /// and in Supabase.
   void deleteWorkflowTemplate(String code) {
     workflowTemplates.removeWhere((t) => t.code == code);
     workflowSteps.removeWhere((s) => s.workflowCode == code);
@@ -131,6 +160,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _notifyListeners();
   }
 
+  /// Persists edits to an existing [WorkflowStepDef] to Supabase and local
+  /// cache.
   void updateWorkflowStep(WorkflowStepDef step) {
     final payload = step.toJson(includeId: false)
       ..['updated_at'] = DateTime.now().toUtc().toIso8601String();
@@ -147,6 +178,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _notifyListeners();
   }
 
+  /// Appends a new [WorkflowStepDef], resolving step-order collisions, and
+  /// inserts it into Supabase `workflow_steps`.
   void addWorkflowStep(WorkflowStepDef step) {
     final existing = getStepsForWorkflow(step.workflowCode);
     if (existing.any((s) => s.stepOrder == step.stepOrder)) {
@@ -169,6 +202,7 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _notifyListeners();
   }
 
+  /// Removes [step] from local memory and deletes its record from Supabase.
   void deleteWorkflowStep(WorkflowStepDef step) {
     workflowSteps.remove(step);
     if (step.dbId != null) {
@@ -183,6 +217,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _notifyListeners();
   }
 
+  /// Restores workflow templates and step definitions to built-in defaults
+  /// locally without touching Supabase.
   void resetWorkflowsToDefaultsLocally() {
     _workflowTemplates = DefaultBeeWorkflows.createDefaultTemplates();
     _workflowSteps = DefaultBeeWorkflows.createDefaultSteps();
@@ -190,12 +226,16 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _notifyListeners();
   }
 
+  // Serializes workflow templates, steps, and active hive workflow states for
+  // local SharedPreferences caching.
   Map<String, dynamic> _workflowCacheJson() => {
     'templates': workflowTemplates.map((t) => t.toJson()).toList(),
     'steps': workflowSteps.map((s) => s.toJson()).toList(),
     'hive_workflows': hiveWorkflows.map((w) => w.toJson()).toList(),
   };
 
+  // Deserializes cached workflow templates/steps/states from JSON, ensuring
+  // built-in default templates and steps remain present if missing from cache.
   void _loadWorkflowCacheJson(String? raw) {
     if (raw == null || raw.isEmpty) return;
     try {
@@ -240,6 +280,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     }
   }
 
+  // Fetches workflow templates, step definitions, and open hive workflows
+  // from Supabase in parallel, preserving unsynced locally queued workflows.
   Future<void> _syncWorkflowsFromSupabase() async {
     Future<http.Response?> getQuiet(String path) => _httpClient
         .get(Uri.parse('$_supabaseUrl/rest/v1/$path'), headers: _headers)
@@ -252,7 +294,7 @@ extension HiveRepositoryWorkflows on HiveRepository {
         getQuiet(
           'workflow_steps?select=*&order=workflow_code.asc,step_order.asc',
         ),
-        getQuiet('hive_workflows?select=*'),
+        getQuiet('hive_workflows?select=*&is_completed=eq.false'),
       ]);
       bool changed = false;
 
@@ -333,8 +375,13 @@ extension HiveRepositoryWorkflows on HiveRepository {
     }
   }
 
+  /// Schedules a multi-step beekeeping or treatment plan ([planType]) starting
+  /// on [startDate] for [hiveId], updates the hive's active protocol (unless
+  /// quarantined), inserts tasks into Supabase `treatments`, and logs history.
   void schedulePlanForHive(String hiveId, String planType, DateTime startDate) {
     List<ScheduledTask> newTasks = [];
+    // Prefer dynamic workflow templates when defined; otherwise fall back to
+    // hardcoded TreatmentAdviser / protocol generators.
     final String wfCode = HiveRepository.normalizeWorkflowCode(planType);
     final WorkflowTemplate? wfTemplate = getWorkflowTemplate(wfCode);
     final List<WorkflowStepDef> wfSteps = getStepsForWorkflow(wfCode);
@@ -461,6 +508,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _notifyListeners();
   }
 
+  /// Marks the scheduled task identified by [taskId] as completed locally,
+  /// syncs completion to Supabase `treatments`, and logs a history event.
   void completeTask(String taskId) {
     for (var t in _scheduledTasks) {
       if (t.id == taskId) {
@@ -493,6 +542,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _notifyListeners();
   }
 
+  /// Adds a single [ScheduledTask] locally, posts it to Supabase `treatments`
+  /// (capturing the assigned DB ID asynchronously), and logs history.
   void addScheduledTask(ScheduledTask task) {
     _scheduledTasks.add(task);
     _postToSupabase('treatments', {
@@ -518,6 +569,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _notifyListeners();
   }
 
+  /// Convenience wrapper that schedules the post-lock queen acceptance check
+  /// for [hive] on [scheduledDate].
   void scheduleQueenAcceptanceInspection(
     HiveData hive,
     DateTime scheduledDate,
@@ -529,6 +582,9 @@ extension HiveRepositoryWorkflows on HiveRepository {
     );
   }
 
+  /// Closes and removes any open queen-replacement tasks for [hiveId] locally
+  /// and in Supabase. When [onlyCageTasks] is `true`, only closes cage-opening
+  /// tasks while preserving post-lock brood inspection tasks.
   void clearOpenQueenReplacementTasks(
     String hiveId, {
     bool onlyCageTasks = false,
@@ -562,13 +618,16 @@ extension HiveRepositoryWorkflows on HiveRepository {
       'treatments',
       onlyCageTasks
           ? 'monitor_mac=eq.${Uri.encodeQueryComponent(hiveId)}&is_completed=eq.false&treatment_type=ilike.*Anyakalitka*'
-          : 'monitor_mac=eq.${Uri.encodeQueryComponent(hiveId)}&is_completed=eq.false&treatment_type=ilike.*Any*',
+          : 'monitor_mac=eq.${Uri.encodeQueryComponent(hiveId)}&is_completed=eq.false&category=eq.anyasitas',
       {'is_completed': true, 'updated_at': nowUtcIso},
     );
 
     _scheduledTasks.removeWhere((t) => toClose.contains(t));
   }
 
+  /// Schedules either the 3-day cage-opening task ([isCageMode] = `true`) or
+  /// the 14-day brood/egg-laying inspection task for [targetHive], updating the
+  /// `'anyasitas'` workflow state accordingly.
   void scheduleQueenReplacementTasks(
     HiveData targetHive, {
     required bool isCageMode,
@@ -633,6 +692,8 @@ extension HiveRepositoryWorkflows on HiveRepository {
     }
   }
 
+  /// Queues a local brood-frame AI analysis [record] and logs its summary to
+  /// hive history.
   void addLocalFrameAnalysis(FrameAnalysisRecord record) {
     _pendingFrameAnalyses.add(record);
     logHistoryEvent(
@@ -650,6 +711,9 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _notifyListeners();
   }
 
+  /// Records a Varroa bottom-board mite count ([record]) for [hive],
+  /// optionally marks the bottom board as pulled out, evaluates post-strengthening
+  /// relapses, syncs to Supabase, and logs the measurement.
   void addVarroaAnalysis({
     required HiveData hive,
     required VarroaAnalysisRecord record,
@@ -710,11 +774,14 @@ extension HiveRepositoryWorkflows on HiveRepository {
     _notifyListeners();
   }
 
+  /// Deletes local temporary image files for frame and Varroa analyses that
+  /// have already been confirmed synced with the cloud. Returns the count of
+  /// cleaned-up records.
   Future<int> syncPendingFramesAndCleanup() async {
     int processedCount = 0;
 
-    // Biztonsági őr: valódi felhős feltöltés nélkül nem töröljük a helyi fotókat,
-    // csak azokat takarítjuk el, amelyek már korábban igazoltan szinkronizálva lettek.
+    // Safety guard: never delete local photos without confirmed cloud upload;
+    // only clean up records that were previously verified as synced.
     final syncedFrames = _pendingFrameAnalyses
         .where((r) => r.isSyncedWithCloud)
         .toList();
@@ -734,6 +801,7 @@ extension HiveRepositoryWorkflows on HiveRepository {
     }
     _pendingFrameAnalyses.removeWhere((r) => r.isSyncedWithCloud);
 
+    // Clean up Varroa board photos (supporting semicolon-separated multi-paths).
     final syncedVarroa = _pendingVarroaAnalyses
         .where((r) => r.isSyncedWithCloud)
         .toList();

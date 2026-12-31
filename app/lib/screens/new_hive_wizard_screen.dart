@@ -1,3 +1,9 @@
+// Multi-step setup wizard for adding new hives or standalone ESP32 devices.
+//
+// Supports selecting a device role (hive monitor, processing scales, weather
+// station, syrup pump), optional Wi-Fi/Supabase provisioning over the device's
+// local AP (`192.168.4.1`), queen assignment, QR/NFC/SLIX tower assembly, and
+// GPS + compass entrance orientation capture.
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -13,9 +19,15 @@ import '../services/scan_input_validator.dart';
 import '../widgets/safe_camera_controller.dart';
 import '../widgets/slix_box_frame_scanner_dialog.dart';
 
+/// Guided wizard screen for onboarding a new hive or standalone field device.
 class NewHiveWizardScreen extends StatefulWidget {
+  /// Location and compass service used to measure hive coordinates and heading.
   final LocationCompassService locationService;
+
+  /// Repository where the new hive, queen, and frame assignments are saved.
   final HiveRepository repository;
+
+  /// Optional pre-scanned box code used to prefill the brood box field.
   final String? initialCode;
 
   const NewHiveWizardScreen({
@@ -29,10 +41,12 @@ class NewHiveWizardScreen extends StatefulWidget {
   State<NewHiveWizardScreen> createState() => _NewHiveWizardScreenState();
 }
 
+/// Manages wizard step state, AP provisioning, QR/NFC scanners, and compass capture.
 class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
   MobileScannerController? _scannerController;
   int _currentStep = 0;
 
+  /// Activates or closes the inline QR scanner for the specified tower [target].
   void _setScannerTarget(String? target) {
     if (_activeScannerTarget == target) return;
     if (target != null) {
@@ -51,15 +65,16 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     setState(() => _activeScannerTarget = target);
   }
 
+  /// Updates live heading state and refreshes UI only during Step 3 orientation.
   void _onWizardCompassUpdate(double? heading, double? accuracy) {
     _liveHeading = heading;
-    // Csak a 3. lépésben (pozíció és kijáró mérése) építjük újra a képernyőt iránytű-változásra!
+    // Rebuild only on Step 3 (position & entrance orientation) when compass updates.
     if (mounted && _currentStep == 2 && _capturedHeading == null) {
       setState(() {});
     }
   }
 
-  // --- ESZKÖZ SZEREPKÖR ÉS HIBRID WI-FI PROVISIONING ---
+  // --- DEVICE ROLE & HYBRID WI-FI PROVISIONING ---
   String _selectedDeviceRole = 'hive_monitor';
   final Map<String, String> _deviceRoles = {
     'hive_monitor': 'Kaptármonitor (Teljes kaptár + Szenzorok)',
@@ -77,7 +92,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
   final TextEditingController _wifiPassCtrl = TextEditingController();
   final TextEditingController _deviceCustomNameCtrl = TextEditingController();
 
-  // 1. lépés: Kaptármonitor MAC és Méhanya adatai
+  // Step 1 state: Hive monitor MAC and queen details
   bool _isSearchingAp = true;
   late TextEditingController _macController;
   bool _isNewQueen = true;
@@ -86,7 +101,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
   String _queenVintage = '2026 (Fehér)';
   HiveData? _donorHive;
 
-  // 2. lépés: Torony elemei (Aljdeszka, Fészekfiók, Opcionális Etető, Fedő)
+  // Step 2 state: Tower elements (bottom board, brood box, optional feeder, roof)
   late TextEditingController _bottomCodeCtrl;
   late TextEditingController _broodCodeCtrl;
   String _broodSize = 'dadant';
@@ -96,15 +111,17 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
   String? _activeScannerTarget; // 'bottom', 'brood', 'feeder', 'roof'
   final List<String> _broodFrameUids = <String>[];
 
-  // 3. lépés: Pozíció és Kijáró iránya (Telefon a deklin)
+  // Step 3 state: GPS position and hive entrance compass heading
   LatLng? _capturedPosition;
   double? _capturedHeading;
   double? _liveHeading;
   String _capturedHeadingText = '---°';
   bool _isCalibrating = false;
 
+  /// Whether the selected device role represents a full beehive monitor.
   bool get _isHiveMonitor => _selectedDeviceRole == 'hive_monitor';
 
+  /// Generates default asset/queen IDs and registers the compass listener.
   @override
   void initState() {
     super.initState();
@@ -135,16 +152,19 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     _simulateApDiscovery();
   }
 
+  /// Subscribes to compass heading updates on the shared [LocationCompassService].
   void _initCompassListener() {
     widget.locationService.addCompassListener(_onWizardCompassUpdate);
   }
 
+  /// Clears AP search state without fabricating a synthetic MAC address.
   void _simulateApDiscovery() {
-    // Nem generálunk hamis/véletlen MAC-címet: a mező üres marad,
-    // amíg a felhasználó be nem olvassa vagy be nem írja a valós monitor MAC-címét.
+    // Do not generate fake/random MAC addresses; keep the field empty until
+    // the user reads or enters the actual hardware MAC address.
     _isSearchingAp = false;
   }
 
+  /// Unsubscribes from compass updates and disposes scanner and text controllers.
   @override
   void dispose() {
     widget.locationService.removeCompassListener(_onWizardCompassUpdate);
@@ -162,7 +182,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     super.dispose();
   }
 
-  // --- HIBRID WI-FI PROVISIONING: ESZKÖZ LEKÉRDEZÉSE (192.168.4.1/info) ---
+  /// Queries the ESP32 setup AP (`http://192.168.4.1/info`) for MAC and role.
   Future<void> _queryDeviceOverAp() async {
     setState(() {
       _isProvisioningBusy = true;
@@ -207,7 +227,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     }
   }
 
-  // --- HIBRID WI-FI PROVISIONING: KONFIGURÁCIÓ KÜLDÉSE (192.168.4.1/config) ---
+  /// Sends Wi-Fi credentials, Supabase config, and role to `192.168.4.1/config`.
   Future<void> _sendConfigOverAp() async {
     if (_wifiSsidCtrl.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -232,7 +252,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
         'wifi_pass': _wifiPassCtrl.text.trim(),
         'supa_url': widget.repository.supabaseUrl,
         'supa_key': widget.repository.supabaseAnonKey,
-        'lock_until_removed': true, // Mérleg logikai zár engedélyezése
+        'lock_until_removed': true, // Enable scale lift-off logical lock
       };
 
       final res = await http
@@ -275,6 +295,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     }
   }
 
+  /// Assigns a scanned QR/NFC [code] to the specified tower element [target].
   void _assignScannedCode(String target, String code) {
     HapticFeedback.mediumImpact();
     _scannerController?.dispose();
@@ -288,6 +309,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     });
   }
 
+  /// Captures the current GPS fix and compass entrance heading from the hive lid.
   Future<void> _measurePositionAndEntrance() async {
     setState(() => _isCalibrating = true);
     HapticFeedback.heavyImpact();
@@ -307,6 +329,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     }
   }
 
+  /// Triggers synchronization and confirms registration for non-hive devices.
   void _saveStandaloneDevice() {
     HapticFeedback.heavyImpact();
     final String cleanMac = _macController.text.trim().isNotEmpty
@@ -330,6 +353,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
   }
 
+  /// Creates and saves the new [HiveData], queen, tower boxes, and SLIX frames.
   void _saveNewHive() {
     if (!_isHiveMonitor) {
       _saveStandaloneDevice();
@@ -364,6 +388,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
       widget.repository.addQueen(assignedQueen);
     }
 
+    // Build the initial vertical hive tower (bottom, brood, optional feeder, roof).
     final List<BoxElement> tower = [
       BoxElement(
         name: 'Aljdeszka',
@@ -418,6 +443,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
       serverConnection: 'MAC: $cleanMac | Kijáró: $_capturedHeadingText',
     );
 
+    // Persist the new hive and optionally assign scanned SLIX frames to the brood box.
     widget.repository.addHive(newHive);
 
     if (widget.repository.frameManagementEnabled && _broodFrameUids.isNotEmpty) {
@@ -448,6 +474,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
   }
 
+  /// Builds the step progress bar, active wizard body, and bottom navigation bar.
   @override
   Widget build(BuildContext context) {
     final stepsTitles = _isHiveMonitor
@@ -517,6 +544,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
   }
 
+  /// Dispatches rendering to the widget builder matching [_currentStep].
   Widget _buildCurrentStepContent() {
     if (!_isHiveMonitor) {
       return _buildStep1MonitorAndQueen();
@@ -535,7 +563,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     }
   }
 
-  // --- 1. LÉPÉS: ESZKÖZ TÍPUSA, HIBRID WI-FI SETUP, MAC ÉS MÉHANYA ---
+  /// Builds Step 1: Device role selection, AP/Wi-Fi setup, MAC input, and queen data.
   Widget _buildStep1MonitorAndQueen() {
     final vintages = [
       '2026 (Fehér)',
@@ -548,7 +576,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 1. ESZKÖZ TÍPUSÁNAK KIVÁLASZTÁSA
+        // 1. Device role dropdown selector
         const Text(
           '1. Milyen eszközt regisztrálsz?',
           style: TextStyle(
@@ -595,7 +623,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
         ),
         const SizedBox(height: 16),
 
-        // 2. MAC-CÍM ÉS AP DETEKTÁLÁS + HIBRID WI-FI KONFIGURÁLÓ PANEL
+        // 2. MAC address / AP detection card and expandable Wi-Fi provisioning panel
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -713,7 +741,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
                 ],
               ),
 
-              // LENYÍLÓ HIBRID WI-FI PROVISIONING PANEL (192.168.4.1)
+              // Expandable hybrid Wi-Fi provisioning panel (192.168.4.1)
               if (_showWifiProvisioningPanel) ...[
                 const Divider(color: Colors.white24, height: 26),
                 const Text(
@@ -850,7 +878,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
           ),
         ),
 
-        // HA NEM KAPTÁRMONITOR (pl. Fiókmérleg vagy Hordómérleg), AKKOR ELNEVEZÉS ÉS KÉSZ
+        // Standalone device custom name and logical-lock info note
         if (!_isHiveMonitor) ...[
           const SizedBox(height: 16),
           const Text(
@@ -901,7 +929,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
           ),
         ],
 
-        // HA KAPTÁRMONITOR, AKKOR JÖNNEK A MÉHANYA ADATAI
+        // Hive monitor queen selection (new queen vs. transferred from donor hive)
         if (_isHiveMonitor) ...[
           const SizedBox(height: 24),
           const Divider(color: Colors.white24, height: 24),
@@ -1133,7 +1161,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
   }
 
-  // --- 2. LÉPÉS: TORONY ELEMEI ---
+  /// Builds Step 2: Bottom board, brood box, SLIX frame scan, feeder, and roof inputs.
   Widget _buildStep2TowerElements() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1206,7 +1234,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
                       }
                     },
                   ),
-                  // BOXKESZTYŰBARÁT KAMERA VÁLTÓ GOMB
+                  // Glove-friendly camera switch button
                   Positioned(
                     top: 10,
                     left: 10,
@@ -1407,6 +1435,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
   }
 
+  /// Builds a selectable chip for choosing the brood box frame standard.
   Widget _buildSizeChip(String label, String value) {
     final bool selected = _broodSize == value;
     return ChoiceChip(
@@ -1425,6 +1454,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
   }
 
+  /// Builds a styled container card for a tower component's QR/NFC identifier.
   Widget _buildBoxInputCard({
     required String title,
     required IconData icon,
@@ -1463,6 +1493,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
   }
 
+  /// Builds an identifier text field paired with QR camera and NFC touch buttons.
   Widget _buildQrNfcRow(TextEditingController controller, String targetKey) {
     return Column(
       children: [
@@ -1537,7 +1568,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
   }
 
-  // --- 3. LÉPÉS: POZÍCIÓ ÉS KIJÁRÓ IRÁNYA ---
+  /// Builds Step 3: On-lid phone alignment guide and GPS/compass capture button.
   Widget _buildStep3PositionAndOrientation() {
     final double currentHeadingDeg =
         _capturedHeading ?? _liveHeading ?? widget.locationService.heading ?? 180.0;
@@ -1563,7 +1594,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
           ),
           child: Column(
             children: [
-              // FŐSZÖVEG A FELHASZNÁLÓ KÉRÉSÉRE
+              // Primary instruction header for phone placement on hive roof
               const Text(
                 'Rakd a telefont a kaptár tetejére!',
                 textAlign: TextAlign.center,
@@ -1575,7 +1606,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
               ),
               const SizedBox(height: 16),
 
-              // A NAGY NYÍL A KÉPERNYŐ TETEJE FELÉ
+              // Directional arrow guide pointing toward the hive entrance
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
@@ -1596,7 +1627,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
                 ),
                 child: Column(
                   children: [
-                    // Nagy nyíl ikon felfelé
+                    // Upward directional arrow icon
                     Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
@@ -1640,7 +1671,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
                     ),
                     const SizedBox(height: 14),
 
-                    // Élő tájolás / iránytű kijelző
+                    // Live compass heading readout chip
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
@@ -1762,7 +1793,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
   }
 
-  // --- 4. LÉPÉS: ÖSSZEGZÉS ÉS MEGERŐSÍTÉS ---
+  /// Builds Step 4: Summary card reviewing all configured hive and tower fields.
   Widget _buildStep4Confirmation() {
     return Container(
       width: double.infinity,
@@ -1811,6 +1842,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
   }
 
+  /// Builds a single label-value summary row for Step 4 confirmation.
   Widget _buildSummaryItem(String label, String value) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6.0),
@@ -1838,7 +1870,7 @@ class _NewHiveWizardScreenState extends State<NewHiveWizardScreen> {
     );
   }
 
-  // --- ALSÓ NAVIGÁCIÓS ÉS MEGERŐSÍTŐ GOMBOK ---
+  /// Builds the bottom Back/Cancel and Next/Confirm wizard navigation buttons.
   Widget _buildBottomNavigationButtons() {
     if (!_isHiveMonitor || _currentStep == 3) {
       return Row(

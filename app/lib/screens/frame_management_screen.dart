@@ -1,3 +1,10 @@
+// Frame inventory and lifecycle management screen for NXP ICODE SLIX
+// (ISO 15693 / NFC-V) tagged beehive frames.
+//
+// Provides three tabs:
+// 1. Batch NFC registration (phone reader or external HID ISO 15693 scanner).
+// 2. Batch boiling / refurbishment (and optional function reassignment).
+// 3. Filterable frame inventory, traffic-light health view, and item editing.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -6,13 +13,15 @@ import '../hive_model.dart';
 import '../services/hive_repository.dart';
 import '../services/nfc_frame_service.dart';
 
-/// Keretmenedzsment képernyő NXP ICODE SLIX (ISO 15693 / NFC-V) tagekhez:
-/// 1. Csoportos NFC regisztráció (telefon vagy külső HID ISO 15693 olvasó)
-/// 2. Csoportos kifőzés / felújítás (és opcionális funkcióváltás)
-/// 3. Keretkészlet, szűrés, életciklus és egyedi szerkesztés
+/// Screen for registering, refurbishing, and tracking SLIX NFC-tagged frames.
 class FrameManagementScreen extends StatefulWidget {
+  /// Repository storing frames and synchronization state.
   final HiveRepository repository;
+
+  /// Initial tab index (0: Registration, 1: Refurbishment, 2: Inventory).
   final int initialTabIndex;
+
+  /// Label describing the origin of batch actions (e.g., Office or Processing).
   final String sourceLabel;
 
   const FrameManagementScreen({
@@ -26,6 +35,7 @@ class FrameManagementScreen extends StatefulWidget {
   State<FrameManagementScreen> createState() => _FrameManagementScreenState();
 }
 
+/// Manages the 3-tab controller, NFC stream subscription, and batch forms.
 class _FrameManagementScreenState extends State<FrameManagementScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
@@ -36,7 +46,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
   bool _isReaderActive = false;
   String? _lastReadBanner;
 
-  // --- 1. fül: Csoportos regisztráció ---
+  // --- Tab 1 state: Batch frame registration ---
   final List<String> _regBatchUids = <String>[];
   final TextEditingController _regHidCtrl = TextEditingController();
   final TextEditingController _regNotesCtrl = TextEditingController();
@@ -47,19 +57,20 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
   DateTime? _regRefurbishedDate;
   bool _regOverwriteExisting = false;
 
-  // --- 2. fül: Csoportos kifőzés / felújítás ---
+  // --- Tab 2 state: Batch boiling / refurbishment ---
   final List<String> _refurbBatchUids = <String>[];
   final TextEditingController _refurbHidCtrl = TextEditingController();
   final TextEditingController _refurbNotesCtrl = TextEditingController();
   DateTime _refurbDate = DateTime.now();
   String _refurbNewStatus = 'kifozve';
-  String _refurbNewFunction = ''; // '' = változatlan
+  String _refurbNewFunction = ''; // '' keeps the existing frame function
 
-  // --- 3. fül: Készlet szűrők ---
+  // --- Tab 3 state: Inventory search and filters ---
   final TextEditingController _searchCtrl = TextEditingController();
   String _filterFunction = 'all';
   bool _filterOnlyDue = false;
 
+  /// Initializes the tab controller, NFC availability check, and tag listener.
   @override
   void initState() {
     super.initState();
@@ -72,6 +83,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     _tagSub = _nfcService.tagStream.listen(_handleIncomingTag);
   }
 
+  /// Queries device NFC hardware availability asynchronously.
   Future<void> _checkNfcAvailability() async {
     final bool ok = await _nfcService.isNfcAvailable();
     if (mounted) {
@@ -79,6 +91,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     }
   }
 
+  /// Cancels active NFC sessions and disposes all text/tab controllers.
   @override
   void dispose() {
     _tagSub?.cancel();
@@ -94,6 +107,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     super.dispose();
   }
 
+  /// Starts or stops the continuous SLIX batch NFC reading session.
   Future<void> _toggleNfcReader() async {
     if (_isReaderActive) {
       await _nfcService.stopBatchSession();
@@ -117,6 +131,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     });
   }
 
+  /// Routes a scanned SLIX UID to either the refurbishment or registration list.
   void _handleIncomingTag(NfcTagReadEvent event) {
     if (!mounted) return;
     final String uid = event.uid;
@@ -147,12 +162,13 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     });
   }
 
+  /// Parses one or more UIDs from manual/HID text input and adds them to the batch.
   void _submitHidUid({required bool forRefurb}) {
     final TextEditingController ctrl = forRefurb ? _refurbHidCtrl : _regHidCtrl;
     final String raw = ctrl.text.trim();
     if (raw.isEmpty) return;
 
-    // Több sorban vagy vesszővel elválasztva bemásolt UID-okat is kezel
+    // Support multiple UIDs pasted across whitespace, commas, or semicolons.
     final List<String> tokens = raw
         .split(RegExp(r'[\s,;]+'))
         .map((e) => e.trim())
@@ -176,6 +192,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     setState(() {});
   }
 
+  /// Populates [count] simulated SLIX tag UIDs for testing without NFC hardware.
   void _addSimulatedSlixTags(int count, {required bool forRefurb}) {
     setState(() {
       if (forRefurb) {
@@ -202,12 +219,14 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     });
   }
 
+  /// Formats a nullable [DateTime] into `YYYY.MM.DD.` display text.
   String _formatDate(DateTime? dt) {
     if (dt == null) return 'Nincs megadva';
     final d = dt.toLocal();
     return '${d.year}.${d.month.toString().padLeft(2, '0')}.${d.day.toString().padLeft(2, '0')}.';
   }
 
+  /// Opens a dark-themed date picker initialized at [initial].
   Future<DateTime?> _pickDate(DateTime initial) async {
     return showDatePicker(
       context: context,
@@ -230,6 +249,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     );
   }
 
+  /// Maps a frame function code to its accent badge color.
   Color _functionColor(String fn) {
     switch (fn) {
       case 'feszek':
@@ -254,6 +274,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     }
   }
 
+  /// Maps a frame lifecycle status code to its badge color.
   Color _statusColor(String st) {
     switch (st) {
       case 'kaptarban':
@@ -272,6 +293,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     }
   }
 
+  /// Registers all scanned UIDs in [_regBatchUids] with the configured defaults.
   void _saveRegistrationBatch() {
     if (_regBatchUids.isEmpty) return;
     final int saved = widget.repository.registerFramesBatch(
@@ -305,6 +327,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     );
   }
 
+  /// Applies refurbishment date, status, and optional function changes in batch.
   void _saveRefurbishBatch() {
     if (_refurbBatchUids.isEmpty) return;
     final int updated = widget.repository.refurbishFramesBatch(
@@ -336,6 +359,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     );
   }
 
+  /// Displays a dialog for editing or deleting a single [BeeFrame] record.
   Future<void> _showEditFrameDialog(BeeFrame frame) async {
     String fn = frame.functionType;
     String size = frame.frameSize;
@@ -353,6 +377,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
         builder: (ctx) {
           return StatefulBuilder(
             builder: (dialogCtx, setDialogState) {
+              // Edit dialog for updating function, size, status, dates, and notes.
               return AlertDialog(
                 backgroundColor: const Color(0xFF141428),
                 shape: RoundedRectangleBorder(
@@ -608,6 +633,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     }
   }
 
+  /// Builds the reusable NFC reader card with native scan, HID input, and test helpers.
   Widget _buildNfcReaderCard({
     required TextEditingController hidCtrl,
     required bool forRefurb,
@@ -628,6 +654,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // Header with NFC reader status and scanned batch counter badge.
           Row(
             children: [
               Icon(
@@ -668,6 +695,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
             ],
           ),
           const SizedBox(height: 10),
+          // Native NFC start/stop toggle button.
           SizedBox(
             height: 46,
             child: ElevatedButton.icon(
@@ -716,6 +744,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
             ),
           ],
           const SizedBox(height: 10),
+          // External HID scanner / manual SLIX UID text input row.
           Row(
             children: [
               Expanded(
@@ -834,16 +863,19 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     );
   }
 
+  /// Builds Tab 1: Batch SLIX frame registration form and scanned UID chips.
   Widget _buildRegistrationTab() {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // Shared NFC reader card for scanning new frame tags.
         _buildNfcReaderCard(
           hidCtrl: _regHidCtrl,
           forRefurb: false,
           batchCount: _regBatchUids.length,
         ),
         const SizedBox(height: 14),
+        // Shared metadata form applied to every tag in the registration batch.
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -1133,16 +1165,19 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     );
   }
 
+  /// Builds Tab 2: Batch boiling/refurbishment parameters and selected frame list.
   Widget _buildRefurbishTab() {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // Shared NFC reader card for collecting frames to refurbish/boil.
         _buildNfcReaderCard(
           hidCtrl: _refurbHidCtrl,
           forRefurb: true,
           batchCount: _refurbBatchUids.length,
         ),
         const SizedBox(height: 14),
+        // Refurbishment date, new status, and optional function change card.
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -1389,7 +1424,9 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     );
   }
 
+  /// Builds Tab 3: KPI summary, search/filter bar, and frame inventory list.
   Widget _buildInventoryTab() {
+    // Filter frames by refurbishment-due toggle, function type, and search query.
     final List<BeeFrame> allFrames = widget.repository.frames;
     final String query = _searchCtrl.text.trim().toLowerCase();
     final List<BeeFrame> filtered = allFrames.where((f) {
@@ -1410,6 +1447,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
 
     return Column(
       children: [
+        // Summary KPI cards, search box, and horizontal function filter chips.
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
           child: Column(
@@ -1562,6 +1600,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
             ],
           ),
         ),
+        // Scrollable inventory list with traffic-light lifecycle indicators.
         Expanded(
           child: filtered.isEmpty
               ? const Center(
@@ -1737,6 +1776,7 @@ class _FrameManagementScreenState extends State<FrameManagementScreen>
     );
   }
 
+  /// Builds the 3-tab Scaffold listening to [HiveRepository] updates.
   @override
   Widget build(BuildContext context) {
     return Scaffold(

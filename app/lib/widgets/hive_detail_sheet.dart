@@ -1,3 +1,7 @@
+// Main bottom sheet container for inspecting and managing a single hive.
+// Orchestrates multiple `part` files (tasks, diseases, feeder, helpers, header,
+// tower stack, and bottom action cards) with accordion-style section state.
+
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -22,11 +26,19 @@ part 'hive_detail_header_part.dart';
 part 'hive_detail_tower_part.dart';
 part 'hive_detail_cards_part.dart';
 
+/// Modal bottom sheet displaying full telemetry, status alerts, scheduled tasks,
+/// interactive tower stack, and management actions for a single [HiveData].
 class HiveDetailSheet extends StatefulWidget {
+  /// The hive record rendered and mutated within this sheet.
   final HiveData hive;
+
+  /// Shared blinking opacity animation used for critical/overdue badges.
   final Animation<double> redFlashOpacityAnim;
+
+  /// Callback invoked when the user triggers tower configuration (NFC/QR/manual).
   final FutureOr<void> Function() onConfigurePressed;
 
+  /// Creates a [HiveDetailSheet] for [hive].
   const HiveDetailSheet({
     super.key,
     required this.hive,
@@ -38,11 +50,12 @@ class HiveDetailSheet extends StatefulWidget {
   State<HiveDetailSheet> createState() => _HiveDetailSheetState();
 }
 
+/// State for [HiveDetailSheet], managing accordion section expansion,
+/// pulse animations for active hardware, and the novelty easter-egg switch.
 class _HiveDetailSheetState extends State<HiveDetailSheet>
     with SingleTickerProviderStateMixin {
-  // Hot-reload biztos összecsukható állapotok:
-  // • Feladatok: alapból nyitva (true), egy érintéssel összecsukható
-  // • Torony: alapértelmezetten ÖSSZECSUKVA (false)!
+  // Nullable fields ensure hot-reload safety; getters default to collapsed (false):
+  // • Tasks & Tower: collapsed by default so the menu fits cleanly, single-tap toggle.
   bool? _isTasksExpanded;
   bool? _isActionsExpanded;
   bool? _isQueenExpanded;
@@ -65,6 +78,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
   bool get _uselessOn => _uselessSwitchOn ?? false;
   int get _uselessCount => _uselessPressCount ?? 0;
 
+  // Rotating humorous captions shown when toggling the useless switch.
   static const List<String> _uselessMessages = [
     'Nem csinál semmit.',
     'Ne piszkáld!',
@@ -76,6 +90,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
     '…de tényleg vissza fogom kapcsolni.',
   ];
 
+  /// Returns the status prompt/milestone message for the easter-egg "useless" switch.
   String _uselessStatusText() {
     if (_uselessCount == 0) return 'Ne kapcsold be.';
     if (_uselessCount == 10) {
@@ -90,6 +105,8 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
     return _uselessMessages[(_uselessCount - 1) % _uselessMessages.length];
   }
 
+  /// Handles toggling the novelty switch ON, increments the counter, and schedules
+  /// an automatic spring-back to OFF with haptic feedback.
   void _triggerUselessButton(bool nextValue) {
     if (!nextValue) return;
     _uselessResetTimer?.cancel();
@@ -115,6 +132,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
     });
   }
 
+  /// Whether any top-level accordion section is currently expanded, hiding others.
   bool get _hasAnyExpandedSection =>
       _tasksExpanded ||
       _actionsExpanded ||
@@ -124,6 +142,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
       _functionExpanded ||
       _treatmentExpanded;
 
+  /// Collapses all accordion sections to return to the main hive overview menu.
   void _closeAllSections() {
     setState(() {
       _isTasksExpanded = false;
@@ -136,8 +155,8 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
     });
   }
 
-  /// Harmonika (accordion) viselkedés: ha egy almenüt kinyitunk a kaptárablakon belül,
-  /// az összes többi almenü automatikusan összecsukódik és elrejtőzik.
+  /// Accordion behavior: expanding one submenu inside the hive sheet
+  /// automatically collapses and hides all other submenus.
   void _toggleSection(String section) {
     setState(() {
       final bool openNow = switch (section) {
@@ -160,6 +179,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
     });
   }
 
+  // Soft pulsing animation used to highlight an active pollen trap inside the tower.
   late final AnimationController _softPulseController = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 650),
@@ -172,6 +192,8 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
     CurvedAnimation(parent: _softPulseController, curve: Curves.easeInOut),
   );
 
+  /// Starts or stops the soft pulse controller depending on whether an active
+  /// pollen trap card is currently visible in the expanded tower view.
   void _syncSoftPulseAnimation(bool shouldPulse) {
     if (shouldPulse) {
       if (!_softPulseController.isAnimating) {
@@ -183,6 +205,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
     }
   }
 
+  /// Helper allowing part-file extensions to trigger a widget rebuild cleanly.
   void _runSetState(VoidCallback fn) => setState(fn);
 
   @override
@@ -198,11 +221,13 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
     return ListenableBuilder(
       listenable: repository,
       builder: (context, _) {
+        // Resolve the latest live hive instance and normalize box ordering bottom-to-top.
         repository.resolveLiveHive(widget.hive);
         sortHiveBoxes(widget.hive.boxes);
         _syncSoftPulseAnimation(
           _towerExpanded && repository.hasActivePollenTrapForHive(widget.hive),
         );
+        // Display boxes from top (roof) down to bottom (bottom board).
         final displayedBoxes = widget.hive.boxes.reversed.toList();
         final int escapementIndex = widget.hive.boxes.indexWhere(
           (b) =>
@@ -211,6 +236,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
         );
         final DateTime now = DateTime.now();
 
+        // Locate the lowest brood/nest box to attach live sensor telemetry and warnings.
         BoxElement? bottomBroodBox;
         for (var b in widget.hive.boxes) {
           final name = _getBoxDisplayName(b).toLowerCase();
@@ -234,6 +260,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
               padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
               child: Column(
                 children: [
+                  // Drag handle indicator at the top of the bottom sheet.
                   Center(
                     child: Container(
                       width: 46,
@@ -245,6 +272,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                       ),
                     ),
                   ),
+                  // Back-to-menu bar shown whenever a single accordion section is focused.
                   if (_hasAnyExpandedSection) ...[
                     SizedBox(
                       width: double.infinity,
@@ -274,6 +302,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
                     ),
                     const SizedBox(height: 10),
                   ],
+                  // Scrollable body composing header/alerts, tower section, and action cards.
                   Expanded(
                     child: SingleChildScrollView(
                       physics: const BouncingScrollPhysics(),

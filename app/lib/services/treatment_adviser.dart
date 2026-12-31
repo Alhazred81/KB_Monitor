@@ -1,7 +1,16 @@
+// Apiary treatment adviser and beekeeping protocol task generator.
+// Evaluates local weather conditions for formic acid evaporation safety and generates
+// pre-defined ScheduledTask timelines for queen rearing, queen introduction, oxalic acid
+// sublimation, and drone-comb Varroa trapping.
+
 import '../hive_model.dart';
 
+/// Stateless helper providing weather-gated treatment advice and beekeeping protocol schedules.
 class TreatmentAdviser {
-  // Hangyasavas kezelés ellenőrzése az időjárás-állomás adatai alapján
+  /// Evaluates whether current weather conditions from [weatherStation] are safe for formic acid treatment.
+  ///
+  /// Returns a map with `'recommended'` (`bool`), `'title'` (`String`), and `'reason'` (`String`).
+  /// Enforces a 12–25 °C temperature window, zero precipitation, and <= 85% relative humidity.
   static Map<String, dynamic> checkFormicAcidConditions(
     StationData weatherStation,
   ) {
@@ -9,6 +18,7 @@ class TreatmentAdviser {
     final double rain = weatherStation.rainAmount;
     final double humidity = weatherStation.humidity;
 
+    // Excessive heat accelerates evaporation and risks queen loss or brood scalding.
     if (temp > 25.0) {
       return {
         'recommended': false,
@@ -17,6 +27,7 @@ class TreatmentAdviser {
             'Az időjárás-állomás jelenleg ${temp.toStringAsFixed(1)} °C-ot mér. 25 °C felett a túl gyors párolgás anyavesztést és fiasításégést okozhat.',
       };
     }
+    // Low temperatures prevent sufficient formic acid volatilization for mite knock-down.
     if (temp < 12.0) {
       return {
         'recommended': false,
@@ -25,6 +36,7 @@ class TreatmentAdviser {
             'Az időjárás-állomás ${temp.toStringAsFixed(1)} °C-ot mér. 12 °C alatt a párolgás nem elégséges.',
       };
     }
+    // Rain or high ambient humidity suppresses evaporation rate and reduces efficacy.
     if (rain > 0.0 || humidity > 85.0) {
       return {
         'recommended': false,
@@ -42,7 +54,8 @@ class TreatmentAdviser {
     };
   }
 
-  // 1. Petés Anyanevelési Mesterterv (Zsidei Barnabás táblázata alapján)
+  /// Generates the egg-based queen rearing master plan for [hiveId] starting at [startDate]
+  /// (based on Barnabás Zsidei's schedule, spanning days 0 to 29).
   static List<ScheduledTask> generatePetesMasterPlan(
     String hiveId,
     DateTime startDate,
@@ -114,7 +127,8 @@ class TreatmentAdviser {
     }).toList();
   }
 
-  // 2. Álcás Anyanevelési Mesterterv (Zsidei Barnabás táblázata alapján)
+  /// Generates the larval-grafting queen rearing master plan for [hiveId] starting at [startDate]
+  /// (based on Barnabás Zsidei's schedule, spanning days 0 to 31).
   static List<ScheduledTask> generateAlcasMasterPlan(
     String hiveId,
     DateTime startDate,
@@ -178,7 +192,8 @@ class TreatmentAdviser {
     }).toList();
   }
 
-  // 3. Anyásítás: "Grumpy cat - do not touch" protokoll
+  /// Generates the "Grumpy Cat - do not touch" queen introduction protocol tasks for [hiveId]
+  /// starting at [startDate] (days 0, 1, 3, and 8).
   static List<ScheduledTask> generateGrumpyCatProtocol(
     String hiveId,
     DateTime startDate,
@@ -219,7 +234,11 @@ class TreatmentAdviser {
     ];
   }
 
-  // 4. Oxálsavas kezelés (Egyszeri vagy 21-24 napos sorozatkezelés)
+  /// Generates an oxalic acid sublimation schedule for [hiveId] starting at [startDate].
+  ///
+  /// When [isSeries] is `false`, emits a single broodless treatment task.
+  /// When [isSeries] is `true`, emits a 6-round series spaced 4 days apart (20-day span)
+  /// to cover emerging Varroa mites across a full 21–24 day capped-brood cycle.
   static List<ScheduledTask> generateOxalicPlan(
     String hiveId,
     DateTime startDate, {
@@ -239,7 +258,7 @@ class TreatmentAdviser {
       ];
     }
 
-    // 21-24 napos sorozatkezelés (4 naponta, 6 alkalommal = 20-24 nap lefedettség a fedett fiasítás ciklusa alatt)
+    // 21–24 day series treatment (every 4 days, 6 rounds covering the capped brood emergence cycle).
     final List<ScheduledTask> series = [];
     for (int i = 0; i < 6; i++) {
       final int dayOffset = i * 4;
@@ -257,7 +276,8 @@ class TreatmentAdviser {
     return series;
   }
 
-  // 5. Heréskeret (Kiépítés, fedés 9. nap, kivágás 21-23. nap között)
+  /// Generates biological Varroa-trapping drone-frame tasks for [hiveId] from [insertDate]
+  /// (insertion on day 0, comb/egg check day 4, cell capping day 13, critical cut-out day 25).
   static List<ScheduledTask> generateDroneFramePlan(
     String hiveId,
     DateTime insertDate,

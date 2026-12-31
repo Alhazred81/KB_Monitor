@@ -1,20 +1,24 @@
 -- ============================================================================
--- SUPABASE ADATBÁZIS: KAPTÁRTORNYOK TELJES SZABVÁNYOSÍTÁSA ÉS RENDBERAKÁSA
+-- SUPABASE DATABASE: FULL STANDARDIZATION AND REBUILD OF HIVE TOWERS
 -- ============================================================================
--- Felhasználói előírás a kaptártornyok rétegrendjére:
--- 1. Mindegyik torony alsó része (alulról felfelé haladva):
---    - 1. Aljdeszka (bottom)
---    - 2. Pollengyűjtő (pollen_trap, dadant) [kikapcsolt állapotban]
---    - 3. Fészekfiók (brood_box, dadant)
--- 2. Mézgyűjtő család (1. Család / méz):
---    - 4 db 1/2 dadant méztéri fiók (honey, half_dadant)
---    - A tetejére Tető (roof, dadant)
--- 3. A többi család (2., 3., 4. Család / dajka / tartalék / propolisz):
---    - Fészekfiók fölé Tetőetető (feeder, dadant)
---    - A tetejére Tető (roof, dadant)
+-- Purpose: Ensures core tables exist, seeds baseline monitor records for the
+-- four primary colonies, and rebuilds hive tower layer stacks (`bodies`) in a
+-- standardized bottom-to-top order for both fixed and dynamic colonies.
+--
+-- Standardized hive tower layer order (bottom to top):
+-- 1. Common base section for every hive tower:
+--    - Layer 1: Bottom board (`bottom`)
+--    - Layer 2: Pollen trap (`pollen_trap`, `dadant`) [initially inactive]
+--    - Layer 3: Brood box (`brood_box`, `dadant`)
+-- 2. Honey-collecting colony (Colony 1 / honey):
+--    - 4x 1/2 Dadant honey supers (`honey`, `half_dadant`)
+--    - Topped with roof (`roof`, `dadant`)
+-- 3. Other colonies (Colonies 2, 3, 4 / nurse / reserve / propolis):
+--    - Roof feeder (`feeder`, `dadant`) above the brood box
+--    - Topped with roof (`roof`, `dadant`)
 -- ============================================================================
 
--- 1. Táblák ellenőrzése
+-- 1. Ensure core `monitors` and `bodies` tables and indexes exist
 CREATE TABLE IF NOT EXISTS public.monitors (
     mac_address TEXT PRIMARY KEY,
     hive_number TEXT NOT NULL,
@@ -52,7 +56,7 @@ CREATE TABLE IF NOT EXISTS public.bodies (
 
 CREATE INDEX IF NOT EXISTS idx_bodies_mac ON public.bodies(monitor_mac);
 
--- 2. Monitors alaprekordok biztosítása
+-- 2. Seed baseline monitor records for the four primary colonies (idempotent upsert)
 INSERT INTO public.monitors (mac_address, hive_number, status, family_function, feeding_mode, feeder_level_percent)
 VALUES 
     ('AA:BB:CC:DD:EE:01', '1. Család (Méztermelő)', 'green', 'méz', 'off', 0.0),
@@ -63,7 +67,7 @@ ON CONFLICT (mac_address) DO UPDATE SET
     status = 'green',
     family_function = EXCLUDED.family_function;
 
--- 3. Meglévő bodies adatok törlése az érintett kaptárokhoz (tiszta újraépítés)
+-- 3. Delete existing `bodies` records for the target colonies to allow a clean rebuild
 DELETE FROM public.bodies WHERE monitor_mac IN (
     'AA:BB:CC:DD:EE:01',
     'AA:BB:CC:DD:EE:02',
@@ -71,8 +75,8 @@ DELETE FROM public.bodies WHERE monitor_mac IN (
     'AA:BB:CC:DD:EE:04'
 );
 
--- 4. 1. CSALÁD (MÉZGYŰJTŐ):
--- Aljdeszka + Pollengyűjtő (dadant) + Fészek (dadant) + 4x Méztér (1/2 dadant) + Tető (dadant)
+-- 4. Colony 1 (Honey Producer):
+-- Bottom board + Pollen trap (dadant) + Brood box (dadant) + 4x Honey supers (1/2 dadant) + Roof (dadant)
 INSERT INTO public.bodies (monitor_mac, body_type, body_function, position_index, is_active)
 VALUES
     ('AA:BB:CC:DD:EE:01', 'bottom',      'bottom',      1, false),
@@ -84,8 +88,8 @@ VALUES
     ('AA:BB:CC:DD:EE:01', 'half_dadant', 'honey',       7, true),
     ('AA:BB:CC:DD:EE:01', 'dadant',      'roof',        8, false);
 
--- 5. 2. CSALÁD (BŐVÜLŐ / TARTALÉK):
--- Aljdeszka + Pollengyűjtő (dadant) + Fészek (dadant) + Tetőetető (dadant) + Tető (dadant)
+-- 5. Colony 2 (Expanding / Reserve):
+-- Bottom board + Pollen trap (dadant) + Brood box (dadant) + Roof feeder (dadant) + Roof (dadant)
 INSERT INTO public.bodies (monitor_mac, body_type, body_function, position_index, is_active)
 VALUES
     ('AA:BB:CC:DD:EE:02', 'bottom', 'bottom',      1, false),
@@ -94,8 +98,8 @@ VALUES
     ('AA:BB:CC:DD:EE:02', 'dadant', 'feeder',      4, true),
     ('AA:BB:CC:DD:EE:02', 'dadant', 'roof',        5, false);
 
--- 6. 3. CSALÁD (TERMELŐ / PROPOLISZ):
--- Aljdeszka + Pollengyűjtő (dadant) + Fészek (dadant) + Tetőetető (dadant) + Tető (dadant)
+-- 6. Colony 3 (Producer / Propolis):
+-- Bottom board + Pollen trap (dadant) + Brood box (dadant) + Roof feeder (dadant) + Roof (dadant)
 INSERT INTO public.bodies (monitor_mac, body_type, body_function, position_index, is_active)
 VALUES
     ('AA:BB:CC:DD:EE:03', 'bottom', 'bottom',      1, false),
@@ -104,8 +108,8 @@ VALUES
     ('AA:BB:CC:DD:EE:03', 'dadant', 'feeder',      4, true),
     ('AA:BB:CC:DD:EE:03', 'dadant', 'roof',        5, false);
 
--- 7. 4. CSALÁD (DAJKA / ANYANEVELŐ):
--- Aljdeszka + Pollengyűjtő (dadant) + Fészek (dadant) + Tetőetető (dadant) + Tető (dadant)
+-- 7. Colony 4 (Nurse / Queen Rearing):
+-- Bottom board + Pollen trap (dadant) + Brood box (dadant) + Roof feeder (dadant) + Roof (dadant)
 INSERT INTO public.bodies (monitor_mac, body_type, body_function, position_index, is_active)
 VALUES
     ('AA:BB:CC:DD:EE:04', 'bottom', 'bottom',      1, false),
@@ -114,24 +118,29 @@ VALUES
     ('AA:BB:CC:DD:EE:04', 'dadant', 'feeder',      4, true),
     ('AA:BB:CC:DD:EE:04', 'dadant', 'roof',        5, false);
 
--- 8. DINAMIKUS BLOKK: Bármely egyéb adatbázisban lévő kaptár tornyának automatikus rendbetétele
+-- 8. Dynamic block: automatically standardize tower layouts for any other monitors in the database
+-- Classifies each remaining hive as a honey-producing colony or standard/feeding colony
+-- based on `family_function` and `hive_number`, then rebuilds its `bodies` stack accordingly.
 DO $$
 DECLARE
     rec RECORD;
     is_honey_colony BOOLEAN;
 BEGIN
+    -- Iterate over all monitors outside the four hardcoded primary MAC addresses
     FOR rec IN SELECT mac_address, hive_number, family_function FROM public.monitors
                WHERE mac_address NOT IN ('AA:BB:CC:DD:EE:01', 'AA:BB:CC:DD:EE:02', 'AA:BB:CC:DD:EE:03', 'AA:BB:CC:DD:EE:04')
     LOOP
+        -- Clear existing tower layers before inserting the standardized stack
         DELETE FROM public.bodies WHERE monitor_mac = rec.mac_address;
 
+        -- Determine whether this colony should receive honey supers instead of a roof feeder
         is_honey_colony := (
             LOWER(COALESCE(rec.family_function, '')) IN ('méz', 'mez', 'gyujto_mez', 'méztermelő') OR
             LOWER(rec.hive_number) LIKE '%méz%' OR
             LOWER(rec.hive_number) LIKE '%termelő%'
         );
 
-        -- Alap torony (Aljdeszka + Pollengyűjtő + Fészekfiók)
+        -- Base tower stack (Bottom board + Pollen trap + Brood box)
         INSERT INTO public.bodies (monitor_mac, body_type, body_function, position_index, is_active)
         VALUES
             (rec.mac_address, 'bottom', 'bottom',      1, false),
@@ -139,7 +148,7 @@ BEGIN
             (rec.mac_address, 'dadant', 'brood_box',   3, true);
 
         IF is_honey_colony THEN
-            -- 4 db 1/2 dadant méztér + tető
+            -- Honey colony upper stack: 4x 1/2 Dadant honey supers + Roof
             INSERT INTO public.bodies (monitor_mac, body_type, body_function, position_index, is_active)
             VALUES
                 (rec.mac_address, 'half_dadant', 'honey', 4, true),
@@ -148,7 +157,7 @@ BEGIN
                 (rec.mac_address, 'half_dadant', 'honey', 7, true),
                 (rec.mac_address, 'dadant',      'roof',  8, false);
         ELSE
-            -- Tetőetető + tető
+            -- Non-honey colony upper stack: Roof feeder + Roof
             INSERT INTO public.bodies (monitor_mac, body_type, body_function, position_index, is_active)
             VALUES
                 (rec.mac_address, 'dadant', 'feeder', 4, true),

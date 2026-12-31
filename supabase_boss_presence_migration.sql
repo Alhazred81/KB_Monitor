@@ -1,21 +1,26 @@
 -- ============================================================================
--- Supabase migráció: Hibrid "Főni a telephelyen" (Karbantartási Jelenlét) tábla és RPC
--- Futtasd le a Supabase Dashboard -> SQL Editor felületén (idempotens, többször futtatható)!
+-- SUPABASE MIGRATION: HYBRID "BOSS ON SITE" MAINTENANCE PRESENCE TABLE & RPC
+-- ============================================================================
+-- Purpose: Creates `public.apiary_presence` and the lightweight `is_boss_present`
+-- RPC so the SIM7000G gateway and cloud alerting logic can suppress false
+-- theft/tamper alarms while an authorized beekeeper is working at or
+-- approaching the apiary.
+-- Run in the Supabase Dashboard -> SQL Editor (idempotent, safe to re-run).
 -- ============================================================================
 
--- 1. APIARY_PRESENCE tábla:
--- Tárolja a gazda (telefon / helyi BLE / Hall-mágnes) érvényes jelenléti ablakát,
--- hogy a SIM7000G szerver és a felhő riasztáskor tudja: "Nyugi, a főni dolgozik a kaptáraknál!"
+-- 1. `apiary_presence` table:
+-- Stores active presence windows per device (phone / local BLE / Hall magnet)
+-- so the SIM7000G gateway and cloud services know an authorized beekeeper is on site.
 CREATE TABLE IF NOT EXISTS public.apiary_presence (
   device_id TEXT PRIMARY KEY,
   owner_label TEXT NOT NULL DEFAULT 'Főni',
   auth_source TEXT NOT NULL DEFAULT 'gps_pre_arrival',
-  -- Lehetséges auth_source értékek:
-  --   'ble_verified'      : Helyi kriptográfiai (HMAC-SHA256) BLE kézfogás közvetlenül a kaptárnál (100% biztos)
-  --   'wifi_ap_verified'  : Helyi Wi-Fi AP HMAC kézfogás a szerverrel (100% biztos)
-  --   'hall_magnet'       : Rejtett Hall-mágnes kód a szerver dobozán (100% biztos)
-  --   'gps_pre_arrival'   : Útközben (amíg még volt 4G térerő, <= 5 km-en belül) küldött előzetes GPS bejelentkezés
-  --   'manual_pre_arm'    : Indulás előtt az appban kézzel aktivált terepi munkamenet
+  -- Supported `auth_source` values:
+  --   'ble_verified'     : Local cryptographic (HMAC-SHA256) BLE handshake directly at the hive (high confidence)
+  --   'wifi_ap_verified' : Local Wi-Fi AP HMAC handshake with the gateway server (high confidence)
+  --   'hall_magnet'      : Hidden Hall-effect magnet code on the gateway enclosure (high confidence)
+  --   'gps_pre_arrival'  : Pre-arrival GPS check-in sent while en route (<= 5 km while 4G signal is available)
+  --   'manual_pre_arm'   : Field work session manually activated in the mobile app before departure
   latitude DOUBLE PRECISION,
   longitude DOUBLE PRECISION,
   nearest_hive_mac TEXT,
@@ -25,19 +30,21 @@ CREATE TABLE IF NOT EXISTS public.apiary_presence (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Table metadata comment and index for fast active-window queries
 COMMENT ON TABLE public.apiary_presence IS
   'A méhész (Főni) aktív telephelyi vagy megközelítési jelenléte a vakriasztások intelligens elnyomásához.';
 
 CREATE INDEX IF NOT EXISTS idx_apiary_presence_valid_until
   ON public.apiary_presence (valid_until DESC);
 
--- RLS engedélyezése anon / authenticated klienseknek (Flutter app + SIM7000G modem)
+-- Enable Row Level Security for anon / authenticated clients (Flutter app + SIM7000G modem)
 ALTER TABLE public.apiary_presence ENABLE ROW LEVEL SECURITY;
 
--- Korábbi túlságosan engedékeny policy eltávolítása; a szigorítást a supabase_enable_rls_all_tables.sql végzi
+-- Remove legacy overly permissive policies; centralized RLS rules enforce read/write checks
 DROP POLICY IF EXISTS allow_all_apiary_access ON public.apiary_presence;
 DROP POLICY IF EXISTS "allow_all_apiary_access" ON public.apiary_presence;
 
+-- Conditionally create read/write RLS policies if they do not already exist
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -67,8 +74,12 @@ BEGIN
   END IF;
 END $$;
 
--- 2. Könnyűsúlyú RPC függvény a SIM7000G szerver számára (egyetlen apró JSON válasz < 180 bájt!):
--- POST /rest/v1/rpc/is_boss_present
+-- 2. Lightweight RPC for the SIM7000G gateway (compact JSON response < 180 bytes):
+-- Invoked via POST /rest/v1/rpc/is_boss_present
+-- Parameters:
+--   max_distance_m: Maximum distance in meters allowed for `gps_pre_arrival` presence records.
+-- Returns: JSONB object indicating whether an active verified or pre-armed presence window exists,
+--          prioritizing local cryptographic/hardware verifications over GPS pre-arrival records.
 CREATE OR REPLACE FUNCTION public.is_boss_present(
   max_distance_m DOUBLE PRECISION DEFAULT 5000.0
 )
@@ -80,6 +91,7 @@ AS $$
 DECLARE
   rec RECORD;
 BEGIN
+  -- Select the highest-priority unexpired presence record (excluding static BLE keys)
   SELECT
     device_id,
     owner_label,
@@ -107,6 +119,7 @@ BEGIN
     valid_until DESC
   LIMIT 1;
 
+  -- No active presence: allow armed theft/tamper alarms
   IF NOT FOUND THEN
     RETURN jsonb_build_object(
       'present', false,
@@ -114,6 +127,7 @@ BEGIN
     );
   END IF;
 
+  -- Active presence found: suppress false alarms and report remaining minutes
   RETURN jsonb_build_object(
     'present', true,
     'owner', rec.owner_label,
