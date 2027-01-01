@@ -516,6 +516,7 @@ extension HiveRepositoryHealth on HiveRepository {
     'hive_number': sanitizeHiveDisplayName(hive.name),
     'status': hive.status,
     'family_function': hive.familyFunction,
+    'selected_for_migration': hive.isSelectedForMigration,
     'protocol': hive.protocol,
     'latitude': hive.location.latitude,
     'longitude': hive.location.longitude,

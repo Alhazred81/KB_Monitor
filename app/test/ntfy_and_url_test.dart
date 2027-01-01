@@ -4,6 +4,7 @@ import 'package:app/services/ntfy_service.dart';
 import 'package:app/services/workflow_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   group('Mite treatment calendar check protocols', () {
@@ -141,6 +142,137 @@ void main() {
       for (final seg in ch.wsUri.pathSegments) {
         expect(RegExp(r'^[A-Za-z0-9_\-]+$').hasMatch(seg), isTrue);
       }
+    });
+  });
+
+  group('End-of-season uniting & migration selection rules', () {
+    test('egyesites_szezon_vegen ignores queen excluder and honey supers while egyesites_most warns', () {
+      final hive = HiveData(
+        id: 'AA:BB:CC:DD:EE:11',
+        name: '11. Család',
+        location: const LatLng(47.5, 19.0),
+        status: 'green',
+        temp: 34.5,
+        humidity: 60.0,
+        zcr: 3800.0,
+        weight: 38.0,
+        batteryVoltage: 4.1,
+        familyFunction: 'méz',
+        boxes: [
+          BoxElement(name: 'Aljdeszka', code: 'B0', type: 'bottom', size: 'dadant'),
+          BoxElement(name: 'Fészekfiók', code: 'B1', type: 'brood_box', size: 'dadant'),
+          BoxElement(name: 'Anyarács', code: 'QE1', type: 'queen_excluder', size: 'dadant'),
+          BoxElement(name: 'Méztér', code: 'H1', type: 'honey', size: 'fel_dadant'),
+          BoxElement(name: 'Tető', code: 'R1', type: 'roof', size: 'dadant'),
+        ],
+      )..isSelectedForMigration = true;
+
+      expect(hive.isSelectedForMigration, isTrue);
+      expect(
+        findExistingTowerMismatchesForFunction(hive, 'egyesites_szezon_vegen'),
+        isEmpty,
+      );
+      expect(
+        findExistingTowerMismatchesForFunction(hive, 'egyesites_most'),
+        isNotEmpty,
+      );
+
+      hive.familyFunction = 'egyesites_szezon_vegen';
+      expect(hive.isSelectedForMigration, isFalse);
+      expect(
+        evaluateFamilyFunctionBoxMismatch(hive: hive, boxType: 'queen_excluder'),
+        isNull,
+      );
+      expect(
+        evaluateFamilyFunctionBoxMismatch(hive: hive, boxType: 'honey'),
+        isNull,
+      );
+    });
+
+    test('handleDetectedHiveMovement screams only when >=1 hive is selected and a non-selected hive moves', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final repo = HiveRepository.instance;
+      repo.pendingAppAlerts.clear();
+      if (repo.hives.length < 2) {
+        repo.addHive(
+          HiveData(
+            id: 'AA:BB:CC:DD:EE:01',
+            name: '1. Család',
+            location: const LatLng(47.5, 19.0),
+            status: 'green',
+            temp: 34.5,
+            humidity: 60.0,
+            zcr: 3800.0,
+            weight: 36.0,
+            batteryVoltage: 4.1,
+            familyFunction: 'méz',
+            boxes: [
+              BoxElement(name: 'Fészekfiók', code: 'B1', type: 'brood_box', size: 'dadant'),
+            ],
+          ),
+        );
+        repo.addHive(
+          HiveData(
+            id: 'AA:BB:CC:DD:EE:02',
+            name: '2. Család',
+            location: const LatLng(47.5002, 19.0),
+            status: 'green',
+            temp: 34.5,
+            humidity: 60.0,
+            zcr: 3800.0,
+            weight: 34.0,
+            batteryVoltage: 4.1,
+            familyFunction: 'dajka',
+            boxes: [
+              BoxElement(name: 'Fészekfiók', code: 'B2', type: 'brood_box', size: 'dadant'),
+            ],
+          ),
+        );
+      }
+      for (final h in repo.hives) {
+        h.isSelectedForMigration = false;
+      }
+      expect(repo.hives.length, greaterThanOrEqualTo(2));
+      final migratingHive = repo.hives[0]..familyFunction = 'méz';
+      final stayingHive = repo.hives[1]..familyFunction = 'dajka';
+
+      // 1. No hive selected for migration -> moving any hive stays silent.
+      expect(
+        repo.handleDetectedHiveMovement(
+          hiveMacOrId: stayingHive.id,
+          tiltDeg: 20.0,
+          isTest: true,
+        ),
+        isFalse,
+      );
+
+      // 2. Select migratingHive -> moving migratingHive itself stays silent.
+      migratingHive.isSelectedForMigration = true;
+      expect(
+        repo.handleDetectedHiveMovement(
+          hiveMacOrId: migratingHive.id,
+          tiltDeg: 20.0,
+          isTest: true,
+        ),
+        isFalse,
+      );
+
+      // 3. Moving stayingHive while migratingHive is selected triggers siren & alert!
+      expect(
+        repo.handleDetectedHiveMovement(
+          hiveMacOrId: stayingHive.id,
+          tiltDeg: 24.0,
+          isTest: true,
+        ),
+        isTrue,
+      );
+      expect(repo.pendingAppAlerts, isNotEmpty);
+      expect(repo.pendingAppAlerts.first.category, 'wrong_hive_migration');
+      expect(repo.pendingAppAlerts.first.hiveId, stayingHive.id);
+
+      repo.acknowledgeAlert(repo.pendingAppAlerts.first.id);
+      migratingHive.isSelectedForMigration = false;
     });
   });
 }

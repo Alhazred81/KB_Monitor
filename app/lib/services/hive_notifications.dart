@@ -1,11 +1,13 @@
 // In-app emergency alert evaluation, notification dispatch (via NTFY),
 // urgent check acknowledgement, and daily task popup tracking for HiveRepository.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import '../hive_model.dart';
+import 'alarm_sound_service.dart';
 import 'hive_repository.dart';
 import 'ntfy_service.dart';
 
@@ -156,12 +158,115 @@ extension HiveNotificationsExtension on HiveRepository {
     notifyHiveChanged();
   }
 
-  /// Marks [alertId] as acknowledged, removes it from [pendingAppAlerts], and
-  /// notifies listeners.
+  /// Marks [alertId] as acknowledged, removes it from [pendingAppAlerts],
+  /// stops any active emergency siren when no alerts remain, and notifies listeners.
   void acknowledgeAlert(String alertId) {
     ackKeys.add(alertId);
     pendingAppAlerts.removeWhere((a) => a.id == alertId);
+    if (pendingAppAlerts.isEmpty && AlarmSoundService.instance.isSirenActive) {
+      unawaited(AlarmSoundService.instance.stopSiren());
+    }
     notifyHiveChanged();
+  }
+
+  // Tracks the last processed BLE motion sequence / timestamp per hive MAC to
+  // deduplicate multi-packet 380 ms BLE bursts while catching every new lift.
+  static final Map<String, int> _lastWrongMoveSeqByMac = <String, int>{};
+  static final Map<String, DateTime> _lastWrongMoveAtByMac =
+      <String, DateTime>{};
+
+  /// Whether at least one hive in the apiary is currently marked for pastoral migration.
+  bool get hasAnyHiveSelectedForMigration =>
+      hives.any((h) => h.isSelectedForMigration);
+
+  /// Count of hives currently marked for pastoral migration.
+  int get selectedForMigrationCount =>
+      hives.where((h) => h.isSelectedForMigration).length;
+
+  /// Evaluates a physical hive movement event received via BLE (`0xBEE7` / GATT)
+  /// during pastoral migration loading.
+  ///
+  /// If at least one hive in the apiary is marked for migration (`isSelectedForMigration`)
+  /// and a DIFFERENT, non-selected hive ([hiveMacOrId]) is moved, immediately starts
+  /// the full-volume emergency siren + vibration and pushes a critical `"stay here"` alert.
+  /// Returns `true` if the wrong-hive siren was triggered.
+  bool handleDetectedHiveMovement({
+    required String hiveMacOrId,
+    double? tiltDeg,
+    int? eventSeq,
+    String source = 'BLE monitor',
+    bool isTest = false,
+  }) {
+    final String cleanId = hiveMacOrId.trim();
+    if (cleanId.isEmpty) return false;
+    final String upperId = cleanId.toUpperCase();
+
+    HiveData? movedHive = getHiveById(cleanId) ?? getHiveById(upperId);
+    movedHive ??= hives.cast<HiveData?>().firstWhere(
+      (h) => h != null && h.id.trim().toUpperCase() == upperId,
+      orElse: () => null,
+    );
+    if (movedHive == null) return false;
+
+    // Only guard when pastoral migration selection is active on at least one hive,
+    // and the moved hive itself is NOT selected for migration.
+    if (!hasAnyHiveSelectedForMigration || movedHive.isSelectedForMigration) {
+      return false;
+    }
+
+    final DateTime now = DateTime.now();
+    if (!isTest) {
+      if (eventSeq != null &&
+          eventSeq > 0 &&
+          _lastWrongMoveSeqByMac[upperId] == eventSeq) {
+        return false;
+      }
+      final DateTime? prevAt = _lastWrongMoveAtByMac[upperId];
+      if (prevAt != null && now.difference(prevAt).inSeconds < 6) {
+        final bool alreadyQueued = pendingAppAlerts.any(
+          (a) =>
+              a.category == 'wrong_hive_migration' &&
+              a.hiveId?.toUpperCase() == upperId,
+        );
+        if (alreadyQueued) return false;
+      }
+      if (eventSeq != null && eventSeq > 0) {
+        _lastWrongMoveSeqByMac[upperId] = eventSeq;
+      }
+      _lastWrongMoveAtByMac[upperId] = now;
+    }
+
+    final int selectedCount = selectedForMigrationCount;
+    final String tiltInfo = (tiltDeg != null && tiltDeg > 0.5)
+        ? ' • dőlés: ${tiltDeg.toStringAsFixed(1)}°'
+        : '';
+
+    // Immediately start screaming on the native alarm audio channel + vibration
+    // even if the user is currently on a sub-screen or bottom sheet.
+    unawaited(AlarmSoundService.instance.startContinuousSiren());
+
+    triggerEmergencyAlert(
+      id: 'WRONG_MIGRATION_${movedHive.id}_${now.millisecondsSinceEpoch}',
+      category: 'wrong_hive_migration',
+      hiveId: movedHive.id,
+      hiveName: movedHive.name,
+      title: '🛑 ÁLLJ! EZ A KAPTÁR ITT MARAD!',
+      message:
+          'A(z) ${movedHive.name} (${movedHive.id}) megmozdult ($source$tiltInfo), '
+          'pedig NINCS kijelölve vándorlásra!\n\n'
+          'TEDD VISSZA A HELYÉRE! Ez a család helyben marad! '
+          '(Jelenleg $selectedCount db másik kaptár van kijelölve vándorlásra.)',
+      isTest: isTest,
+    );
+
+    if (!isTest) {
+      logHistoryEvent(
+        movedHive.id,
+        'vandorlas_teves_mozditas',
+        'Vándorlási figyelmeztetés: nem kijelölt kaptár megmozdítva ($source$tiltInfo)!',
+      );
+    }
+    return true;
   }
 
   /// Builds a snapshot signature of a hive's critical telemetry so dismissed

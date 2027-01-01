@@ -569,6 +569,94 @@ bool scanForAuthorizedBlePhone(uint32_t scanDurationMs, int8_t minRssi, String* 
     return false;
 }
 
+/**
+ * @brief Broadcasts a short non-connectable 0xBEE7 BLE motion ping for an explicit 6-byte MAC.
+ *
+ * Payload format after 2-byte little-endian Company ID (0xE7, 0xBE):
+ *   [0..5]  : 6-byte monitor Wi-Fi STA MAC address (matches HiveData.id in the mobile app)
+ *   [6]     : 0x01 (confirmed movement while authorized phone is present)
+ *   [7..8]  : uint16_t big-endian tilt angle in 0.1 deg units (0..1800)
+ *   [9..10] : uint16_t big-endian monotonic motion sequence number
+ */
+static void broadcastAuthorizedMotionPingBleForMac(
+    const uint8_t staMac[6],
+    float tiltDeg,
+    uint16_t eventSeq,
+    uint32_t burstMs
+) {
+    if (!staMac || burstMs == 0) return;
+
+    float clampedTilt = tiltDeg;
+    if (!isfinite(clampedTilt) || clampedTilt < 0.0f) clampedTilt = 0.0f;
+    if (clampedTilt > 180.0f) clampedTilt = 180.0f;
+    uint16_t tiltTenths = static_cast<uint16_t>(clampedTilt * 10.0f + 0.5f);
+
+    uint8_t mfg[13];
+    mfg[0]  = static_cast<uint8_t>(MOTION_BLE_MANUFACTURER_ID & 0xFF);
+    mfg[1]  = static_cast<uint8_t>((MOTION_BLE_MANUFACTURER_ID >> 8) & 0xFF);
+    memcpy(&mfg[2], staMac, 6);
+    mfg[8]  = 0x01;
+    mfg[9]  = static_cast<uint8_t>((tiltTenths >> 8) & 0xFF);
+    mfg[10] = static_cast<uint8_t>(tiltTenths & 0xFF);
+    mfg[11] = static_cast<uint8_t>((eventSeq >> 8) & 0xFF);
+    mfg[12] = static_cast<uint8_t>(eventSeq & 0xFF);
+
+    bool initializedLocally = false;
+    if (!NimBLEDevice::getInitialized()) {
+        NimBLEDevice::init("");
+        initializedLocally = true;
+    }
+
+    NimBLEAdvertising* pAdv = NimBLEDevice::getAdvertising();
+    pAdv->stop();
+
+    NimBLEAdvertisementData advData;
+    advData.setFlags(0x06);
+    advData.setManufacturerData(std::string(reinterpret_cast<const char*>(mfg), sizeof(mfg)));
+
+    pAdv->setAdvertisementData(advData);
+    pAdv->setAdvertisementType(BLE_GAP_CONN_MODE_NON);
+    // 20..30 ms advertising interval so a nearby phone receives ~15 packets within 380 ms.
+    pAdv->setMinInterval(0x0020);
+    pAdv->setMaxInterval(0x0030);
+    pAdv->start();
+
+    delay(burstMs);
+    pAdv->stop();
+
+#if CURRENT_DEVICE_ROLE == ROLE_MONITOR
+    if (initializedLocally) {
+        NimBLEDevice::deinit(true);
+    }
+#else
+    (void)initializedLocally;
+#endif
+}
+
+/**
+ * @brief Broadcasts a short non-connectable 0xBEE7 BLE motion ping using this node's Wi-Fi STA MAC.
+ */
+void broadcastAuthorizedMotionPingBle(float tiltDeg, uint16_t eventSeq, uint32_t burstMs) {
+    uint8_t staMac[6] = {0};
+    esp_read_mac(staMac, ESP_MAC_WIFI_STA);
+    broadcastAuthorizedMotionPingBleForMac(staMac, tiltDeg, eventSeq, burstMs);
+}
+
+/**
+ * @brief Parses a 17-char colon-delimited MAC ("AA:BB:CC:DD:EE:FF") into 6 raw bytes.
+ */
+static bool parseColonMac6(const String& macStr, uint8_t out6[6]) {
+    if (macStr.length() != 17) return false;
+    for (int i = 0; i < 6; i++) {
+        if (i > 0 && macStr[i * 3 - 1] != ':') return false;
+        int hi = hexNibble(macStr[i * 3]);
+        int lo = hexNibble(macStr[i * 3 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out6[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
 // ─── BLE GATT Server State Variables ────────────────────────
 static NimBLEServer* pServer = nullptr;
 static NimBLECharacteristic* pTxCharacteristic = nullptr;
@@ -959,11 +1047,34 @@ void triggerMonitorMovementAlert(
     const String& alertReason,
     float tiltDeg
 ) {
+    static uint16_t sServerMotionRelaySeq = 0;
+
+    auto relayAuthorizedMotionToPhone = [&]() {
+        ++sServerMotionRelaySeq;
+        if (sServerMotionRelaySeq == 0) sServerMotionRelaySeq = 1;
+        if (gDeviceConnected) {
+            JsonDocument mDoc;
+            mDoc["type"] = "hive_motion";
+            mDoc["mac"] = monitorMac;
+            mDoc["tilt"] = serialized(String(tiltDeg, 1));
+            mDoc["seq"] = sServerMotionRelaySeq;
+            String out;
+            serializeJson(mDoc, out);
+            sendBleResponse(out);
+        } else if (!gBleActive) {
+            uint8_t monMac6[6];
+            if (parseColonMac6(monitorMac, monMac6)) {
+                broadcastAuthorizedMotionPingBleForMac(monMac6, tiltDeg, sServerMotionRelaySeq, 220);
+            }
+        }
+    };
+
     if (isBossMaintenanceActive()) {
         if (getBossMaintenanceRemainingSec() < 900) {
             activateBossMaintenanceMode(1800, gBossAuthSourceTag);
         }
         diagAdd("[FŐNI MÓD] Kaptármozgás nyugtázva (" + monitorMac + " - " + alertReason + "), riasztás elnyomva.");
+        relayAuthorizedMotionToPhone();
         return;
     }
 
@@ -971,6 +1082,7 @@ void triggerMonitorMovementAlert(
     if (scanForAuthorizedBlePhone(1200, -78, &matchedPhone)) {
         activateBossMaintenanceMode(1800, "ble_beacon:" + matchedPhone);
         diagAdd("[FŐNI BLE-JEL] Jogosult telefon a közelben (" + matchedPhone + ") -> riasztás elnyomva (" + monitorMac + ").");
+        relayAuthorizedMotionToPhone();
         return;
     }
 

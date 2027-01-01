@@ -764,6 +764,17 @@ class HiveData {
           boxes.any((b) => b.type.toLowerCase() == 'demaree'));
   set isDemaree(bool val) => _isDemaree = val;
 
+  // Hot-reload-safe backing field for pastoral migration selection ("Kijelölés vándorlásra").
+  bool? _isSelectedForMigration;
+
+  /// Whether this colony is marked for pastoral migration / relocation.
+  /// Only production (`Termelés`) colonies that are not quarantined can be marked for migration.
+  bool get isSelectedForMigration =>
+      !isQuarantined &&
+      resolveHiveFamilyFunctionGroup(this) == 'Termelés' &&
+      (_isSelectedForMigration ?? false);
+  set isSelectedForMigration(bool val) => _isSelectedForMigration = val;
+
   /// Whether a queen excluder is present in [boxes].
   bool get hasQueenExcluder => boxes.any(isQueenExcluderBox);
 
@@ -926,6 +937,7 @@ class HiveData {
     bool this._hasRelapsedAfterStrengthening = false,
     this.relapseReason,
     bool this._isApiaryRekorder = false,
+    bool this._isSelectedForMigration = false,
     List<String>? reportedDiseases,
     DateTime? updatedAt,
     DateTime? towerUpdatedAt,

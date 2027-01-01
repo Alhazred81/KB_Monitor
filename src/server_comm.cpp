@@ -63,6 +63,7 @@ RTC_DATA_ATTR static uint32_t sRtcStillSeconds         = 0;
 RTC_DATA_ATTR static uint32_t sRtcLastServerPingSec    = 0;
 RTC_DATA_ATTR static uint32_t sRtcLastBleDisarmScanSec = 0;
 RTC_DATA_ATTR static uint16_t sRtcLastBattMv           = 3900;
+RTC_DATA_ATTR static uint16_t sRtcMotionPingSeq        = 0;
 RTC_DATA_ATTR static bool     sRtcRecoveredNeedReport  = false;
 RTC_DATA_ATTR static bool     sRtcHasBaselineAccel     = false;
 RTC_DATA_ATTR static float    sRtcBaseAx = 0.0f;
@@ -951,6 +952,11 @@ void runMonitorWakeCycle() {
             sRtcPendingTiltWatchdog = false;
             sRtcWatchdogChecksCount = 0;
             reanchorAccelerometerBaseline();
+            // Notify nearby authorized phones via 0xBEE7 BLE burst which hive MAC moved,
+            // allowing the app to scream immediately if a non-migrating hive was lifted.
+            ++sRtcMotionPingSeq;
+            if (sRtcMotionPingSeq == 0) sRtcMotionPingSeq = 1;
+            broadcastAuthorizedMotionPingBle(tiltDeg, sRtcMotionPingSeq, 380);
         }
     }
 

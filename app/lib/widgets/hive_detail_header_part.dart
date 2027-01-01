@@ -245,6 +245,41 @@ extension _HiveDetailHeaderPart on _HiveDetailSheetState {
                       isMini: true,
                     ),
                   _buildFamilyFunctionBadge(widget.hive),
+                  // Pastoral migration selection badge ("Vándor").
+                  if (widget.hive.isSelectedForMigration)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.lightBlue.withAlpha(42),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: Colors.lightBlueAccent,
+                          width: 1.1,
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.local_shipping_rounded,
+                            size: 13,
+                            color: Colors.lightBlueAccent,
+                          ),
+                          SizedBox(width: 4),
+                          Text(
+                            'Vándor',
+                            style: TextStyle(
+                              color: Colors.lightBlueAccent,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   // Offline sync queue indicator.
                   if (repository.isHivePendingSync(widget.hive.id))
                     Container(

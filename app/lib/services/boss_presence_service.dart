@@ -48,6 +48,10 @@ class BossPresenceService extends ChangeNotifier {
   /// NUS TX characteristic UUID used to receive nonces, acks, and Data Mule bundles.
   static const String kBleTxUuid = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 
+  /// BLE Manufacturer ID (`0xBEE7`) emitted by a hive monitor (or gateway) when
+  /// physically moved in the presence of an authorized beekeeper phone.
+  static const int kMotionPingManufacturerId = 0xBEE7;
+
   /// Distance threshold (5 km) for automatic GPS pre-arrival presence reporting.
   static const double kPreArrivalRadiusMeters = 5000.0; // 5 km pre-arrival radius
 
@@ -85,6 +89,11 @@ class BossPresenceService extends ChangeNotifier {
   DateTime? _lastSupabasePresencePushAt;
 
   Timer? _bleScanTimer;
+  Timer? _migrationGuardTimer;
+  StreamSubscription<List<ScanResult>>? _migrationGuardScanSub;
+  bool _isMigrationGuardScanning = false;
+  bool _repoListenerAttached = false;
+  final Map<String, int> _lastSeenBleMotionSeq = <String, int>{};
   bool _isBleBusy = false;
   bool _isForeground = true;
 
@@ -198,6 +207,11 @@ class BossPresenceService extends ChangeNotifier {
 
     _bleScanTimer?.cancel();
     _bleScanTimer = null;
+    if (!_repoListenerAttached) {
+      _repoListenerAttached = true;
+      HiveRepository.instance.addListener(_syncMigrationMotionBleGuard);
+    }
+    _syncMigrationMotionBleGuard();
     notifyListeners();
   }
 
@@ -225,17 +239,122 @@ class BossPresenceService extends ChangeNotifier {
   }
 
   /// Updates foreground/background state, canceling BLE timers and closing open
-  /// sockets when backgrounded.
+  /// sockets when backgrounded, and resuming the migration BLE motion guard when foregrounded.
   void setForegroundState(bool inForeground) {
     if (_isForeground == inForeground) return;
     _isForeground = inForeground;
     if (inForeground) {
       _bleScanTimer?.cancel();
       _bleScanTimer = null;
+      _syncMigrationMotionBleGuard();
     } else {
       _bleScanTimer?.cancel();
       _bleScanTimer = null;
+      _stopMigrationMotionBleGuard();
       closeNetworkConnections();
+    }
+  }
+
+  // Starts or stops the low-duty BLE 0xBEE7 motion scanner automatically based on
+  // whether the app is in the foreground and at least one hive is selected for migration.
+  void _syncMigrationMotionBleGuard() {
+    final bool shouldListen =
+        _isForeground &&
+        !kIsWeb &&
+        (Platform.isAndroid || Platform.isIOS) &&
+        HiveRepository.instance.hasAnyHiveSelectedForMigration;
+
+    if (!shouldListen) {
+      _stopMigrationMotionBleGuard();
+      return;
+    }
+    if (_migrationGuardTimer != null) return;
+
+    _migrationGuardScanSub ??= FlutterBluePlus.onScanResults.listen(
+      _onMigrationMotionScanResults,
+    );
+    // Run an immediate scan window, then repeat every 4.5 s (3.6 s active window)
+    // while migration loading is active so 380 ms monitor bursts are caught reliably.
+    unawaited(_pulseMigrationMotionScanWindow());
+    _migrationGuardTimer = Timer.periodic(
+      const Duration(milliseconds: 4500),
+      (_) => unawaited(_pulseMigrationMotionScanWindow()),
+    );
+  }
+
+  void _stopMigrationMotionBleGuard() {
+    _migrationGuardTimer?.cancel();
+    _migrationGuardTimer = null;
+    final sub = _migrationGuardScanSub;
+    _migrationGuardScanSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    if (_isMigrationGuardScanning && !_isBleBusy) {
+      _isMigrationGuardScanning = false;
+      try {
+        unawaited(FlutterBluePlus.stopScan());
+      } catch (_) {}
+    } else {
+      _isMigrationGuardScanning = false;
+    }
+  }
+
+  Future<void> _pulseMigrationMotionScanWindow() async {
+    if (_isBleBusy || _isMigrationGuardScanning) return;
+    if (!_isForeground ||
+        !HiveRepository.instance.hasAnyHiveSelectedForMigration) {
+      _stopMigrationMotionBleGuard();
+      return;
+    }
+    try {
+      final bool supported = await FlutterBluePlus.isSupported;
+      if (!supported || _isBleBusy) return;
+      final adapterState = await FlutterBluePlus.adapterState.first.timeout(
+        const Duration(milliseconds: 800),
+        onTimeout: () => BluetoothAdapterState.unknown,
+      );
+      if (adapterState != BluetoothAdapterState.on || _isBleBusy) return;
+
+      _isMigrationGuardScanning = true;
+      await FlutterBluePlus.startScan(
+        timeout: const Duration(milliseconds: 3600),
+      );
+    } catch (_) {
+    } finally {
+      _isMigrationGuardScanning = false;
+    }
+  }
+
+  void _onMigrationMotionScanResults(List<ScanResult> results) {
+    if (!HiveRepository.instance.hasAnyHiveSelectedForMigration) return;
+    for (final r in results) {
+      final List<int>? mfg =
+          r.advertisementData.manufacturerData[kMotionPingManufacturerId];
+      if (mfg == null || mfg.length < 11) continue;
+      // Payload: [0..5] = 6B Wi-Fi STA MAC, [6] = flags (0x01), [7..8] = tilt*10 BE, [9..10] = seq BE
+      final int flags = mfg[6] & 0xFF;
+      if ((flags & 0x01) == 0) continue;
+
+      final String mac = List<String>.generate(
+        6,
+        (i) => (mfg[i] & 0xFF).toRadixString(16).padLeft(2, '0').toUpperCase(),
+      ).join(':');
+      final double tiltDeg = (((mfg[7] & 0xFF) << 8) | (mfg[8] & 0xFF)) / 10.0;
+      final int seq = ((mfg[9] & 0xFF) << 8) | (mfg[10] & 0xFF);
+
+      if (seq > 0 && _lastSeenBleMotionSeq[mac] == seq) {
+        continue;
+      }
+      if (seq > 0) {
+        _lastSeenBleMotionSeq[mac] = seq;
+      }
+      HiveRepository.instance.handleDetectedHiveMovement(
+        hiveMacOrId: mac,
+        tiltDeg: tiltDeg,
+        eventSeq: seq,
+        source: 'BLE közvetlen monitorjel',
+      );
     }
   }
 
@@ -495,6 +614,12 @@ class BossPresenceService extends ChangeNotifier {
     // Prevent overlapping BLE scan/connect attempts.
     if (_isBleBusy) return false;
     _isBleBusy = true;
+    if (_isMigrationGuardScanning) {
+      _isMigrationGuardScanning = false;
+      try {
+        await FlutterBluePlus.stopScan();
+      } catch (_) {}
+    }
 
     BluetoothDevice? foundDevice;
     StreamSubscription<List<ScanResult>>? scanSub;
@@ -600,6 +725,19 @@ class BossPresenceService extends ChangeNotifier {
           if (type == 'mule_bundle') {
             muleBundle = Map<String, dynamic>.from(map);
             if (!muleWait.isCompleted) muleWait.complete();
+          }
+          if (type == 'hive_motion') {
+            final String movedMac = (map['mac'] ?? '').toString();
+            final double? tilt = (map['tilt'] as num?)?.toDouble();
+            final int? seq = (map['seq'] as num?)?.toInt();
+            if (movedMac.isNotEmpty) {
+              HiveRepository.instance.handleDetectedHiveMovement(
+                hiveMacOrId: movedMac,
+                tiltDeg: tilt,
+                eventSeq: seq,
+                source: 'BLE szerver kapcsolat',
+              );
+            }
           }
         } catch (_) {}
       });
@@ -719,6 +857,7 @@ class BossPresenceService extends ChangeNotifier {
         await foundDevice?.disconnect();
       } catch (_) {}
       _isBleBusy = false;
+      _syncMigrationMotionBleGuard();
     }
   }
 }

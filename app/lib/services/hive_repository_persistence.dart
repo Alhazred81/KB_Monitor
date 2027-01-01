@@ -177,6 +177,7 @@ extension HiveRepositoryPersistence on HiveRepository {
           'protocol': hive.protocol,
           'family_function': hive.familyFunction,
           'is_demaree': hive.isDemaree,
+          'selected_for_migration': hive.isSelectedForMigration,
           'temp': hive.temp,
           'humidity': hive.humidity,
           'weight': hive.weight,
@@ -650,6 +651,10 @@ extension HiveRepositoryPersistence on HiveRepository {
               }
               if (entry['is_demaree'] is bool) {
                 hive.isDemaree = entry['is_demaree'] as bool;
+              }
+              if (entry['selected_for_migration'] is bool) {
+                hive.isSelectedForMigration =
+                    entry['selected_for_migration'] as bool;
               }
               if (entry['temp'] is num && (entry['temp'] as num) > 0) {
                 hive.temp = (entry['temp'] as num).toDouble();

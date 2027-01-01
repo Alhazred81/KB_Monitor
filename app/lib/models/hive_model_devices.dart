@@ -290,7 +290,7 @@ String normalizeHiveFamilyFunctionCategory(String rawFunc) {
       f.contains('anyanevel')) {
     return 'nurse';
   }
-  if (f.contains('apacsalad') || f.contains('herenevel')) {
+  if (f == 'apa' || f.contains('apacsalad') || f.contains('herenevel')) {
     return 'drone_breeder';
   }
   if (f.contains('donor')) return 'donor';
@@ -302,7 +302,8 @@ String normalizeHiveFamilyFunctionCategory(String rawFunc) {
   }
   if (f.contains('selejt') ||
       f.contains('felszamol') ||
-      f.contains('egyesit')) {
+      f.contains('egyesit') ||
+      f.contains('szezon')) {
     return 'cull';
   }
   return 'other';
@@ -310,6 +311,26 @@ String normalizeHiveFamilyFunctionCategory(String rawFunc) {
 
 /// Returns the localized Hungarian display label for a raw colony function string.
 String getHiveFamilyFunctionLabel(String rawFunc) {
+  final String norm = _normalizeBoxToken(rawFunc);
+  if (norm == 'starter') return 'Starter család';
+  if (norm == 'anya' || norm.contains('torzs') || norm.contains('anyacsalad')) {
+    return 'Anyacsalád (Tenyész)';
+  }
+  if (norm.contains('demaree') || norm == 'szaporitas_demaree') {
+    return 'Szaporítás (Demaree)';
+  }
+  if (norm.contains('mehmereg')) return 'Méhméreg-termelés';
+  if (norm == 'anyacsere') return 'Anyacsere (Megszüntetés)';
+  if (norm == 'egyesites_most' ||
+      (norm.contains('egyesit') && norm.contains('most'))) {
+    return 'Egyesítés (Most)';
+  }
+  if (norm == 'egyesites_szezon_vegen' ||
+      norm.contains('egyesit') ||
+      norm.contains('szezon')) {
+    return 'Egyesítés (Szezon végén)';
+  }
+
   switch (normalizeHiveFamilyFunctionCategory(rawFunc)) {
     case 'honey':
       return 'Méztermelés';
@@ -326,13 +347,79 @@ String getHiveFamilyFunctionLabel(String rawFunc) {
     case 'donor':
       return 'Donor család';
     case 'reserve':
-      return 'Tartalék / Raj';
+      return 'Tartalék';
     case 'cull':
       return 'Selejt család';
     case 'hans':
       return 'Hans-protokoll (Zárlat)';
     default:
       return rawFunc.trim().isNotEmpty ? rawFunc.trim() : 'Egyedi feladat';
+  }
+}
+
+/// Canonical top-level colony function group names (`'Termelés'`, `'Szaporítás'`, `'Tartalék'`, `'Megszüntet'`).
+const List<String> kHiveFunctionGroupNames = <String>[
+  'Termelés',
+  'Szaporítás',
+  'Tartalék',
+  'Megszüntet',
+];
+
+/// Resolves the canonical sub-function ID (`'méz'`, `'pollen'`, `'propolisz'`,
+/// `'méhméreg'`, `'dajka'`, `'starter'`, `'anya'`, `'apa'`, `'tartalék'`,
+/// `'selejt'`, `'anyacsere'`, `'egyesites_most'`, `'egyesites_szezon_vegen'`,
+/// or `'Hans'`) for [hive].
+String resolveHiveSubFunctionId(HiveData hive) {
+  final String raw = hive.familyFunction.trim();
+  final String norm = _normalizeBoxToken(raw);
+  final String cat = normalizeHiveFamilyFunctionCategory(raw);
+
+  if (hive.isQuarantined || cat == 'hans') return 'Hans';
+  if (norm == 'anyacsere' || hive.isQueenReplacementActive) return 'anyacsere';
+  if (norm == 'egyesites_most' ||
+      (norm.contains('egyesit') && norm.contains('most'))) {
+    return 'egyesites_most';
+  }
+  if (norm == 'egyesites_szezon_vegen' ||
+      norm.contains('egyesit') ||
+      norm.contains('szezon')) {
+    return 'egyesites_szezon_vegen';
+  }
+  if (cat == 'cull') return 'selejt';
+  if (norm == 'starter') return 'starter';
+  if (cat == 'nurse') return 'dajka';
+  if (cat == 'breeder') return 'anya';
+  if (cat == 'drone_breeder') return 'apa';
+  if (cat == 'reserve' || cat == 'donor') return 'tartalék';
+  if (cat == 'propolis' || hive.hasPropolisGrid) return 'propolisz';
+  if (cat == 'pollen' || hive.hasActivePollenTrap) return 'pollen';
+  if (norm.contains('mehmereg')) return 'méhméreg';
+  return 'méz';
+}
+
+/// Resolves which of the 4 top-level colony function groups (`'Termelés'`,
+/// `'Szaporítás'`, `'Tartalék'`, `'Megszüntet'`) [hive] currently belongs to.
+String resolveHiveFamilyFunctionGroup(HiveData hive) {
+  switch (resolveHiveSubFunctionId(hive)) {
+    case 'Hans':
+    case 'anyacsere':
+    case 'selejt':
+    case 'egyesites_most':
+    case 'egyesites_szezon_vegen':
+      return 'Megszüntet';
+    case 'dajka':
+    case 'starter':
+    case 'anya':
+    case 'apa':
+      return 'Szaporítás';
+    case 'tartalék':
+      return 'Tartalék';
+    case 'méz':
+    case 'pollen':
+    case 'propolisz':
+    case 'méhméreg':
+    default:
+      return 'Termelés';
   }
 }
 
@@ -462,6 +549,13 @@ FamilyFunctionBoxMismatch? evaluateFamilyFunctionBoxMismatch({
   bool ignoreExistingBroodCheck = false,
 }) {
   final String rawFn = overrideFamilyFunction ?? hive.familyFunction;
+  final String normFn = _normalizeBoxToken(rawFn);
+  // End-of-season uniting/decommissioning ('egyesites_szezon_vegen' / 'szezon végén'):
+  // the colony continues normal seasonal operation until autumn uniting, so queen
+  // excluders and any mounted supers/extra boxes are completely irrelevant.
+  if (normFn == 'egyesites_szezon_vegen' || normFn.contains('szezon')) {
+    return null;
+  }
   final String fnCat = normalizeHiveFamilyFunctionCategory(rawFn);
   final String fnLabel = getHiveFamilyFunctionLabel(rawFn);
   final String rawElemType = canonicalizeHiveElementType(

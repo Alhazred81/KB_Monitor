@@ -1408,6 +1408,13 @@ extension HiveRepositorySync on HiveRepository {
                     (prevHive?.isDemaree ?? false) ||
                     (protocol?.toLowerCase().contains('demaree') == true) ||
                     familyFunction.toLowerCase().contains('szapor'));
+          final bool resolvedSelectedForMigration =
+              !isHansHive &&
+              ((preferLocalState && prevHive != null)
+                  ? prevHive.isSelectedForMigration
+                  : ((row['selected_for_migration'] as bool?) ??
+                        prevHive?.isSelectedForMigration ??
+                        false));
 
           if (prevHive != null) {
             prevHive.name = name;
@@ -1447,6 +1454,7 @@ extension HiveRepositorySync on HiveRepository {
                 : ((row['is_auto_paired'] as bool?) ?? isAutoPaired);
             prevHive.boxes = loadedBoxes;
             prevHive.isDemaree = resolvedIsDemaree;
+            prevHive.isSelectedForMigration = resolvedSelectedForMigration;
             prevHive.applyPositionalBoxRoles();
             prevHive.serverConnection = 'Supabase OK';
             prevHive.queen = resolvedQueen;
@@ -1514,6 +1522,7 @@ extension HiveRepositorySync on HiveRepository {
                 evaluation: mergedEvaluation,
               )
                 ..isDemaree = resolvedIsDemaree
+                ..isSelectedForMigration = resolvedSelectedForMigration
                 ..feedingFromDate = feedingFromDate
                 ..feedingUntilDate = feedingUntilDate
                 ..antiRobbing = antiRobbing

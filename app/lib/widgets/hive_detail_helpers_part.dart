@@ -620,7 +620,13 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
 
     if (hive.isQuarantined || cat == 'hans') return 'Hans';
     if (raw == 'anyacsere' || hive.isQueenReplacementActive) return 'anyacsere';
-    if (raw.contains('szezon')) return 'felszámol';
+    if (raw == 'egyesites_most' ||
+        (raw.contains('egyes') && raw.contains('most'))) {
+      return 'egyesítés: most';
+    }
+    if (raw.contains('egyes') || raw.contains('szezon')) {
+      return 'egyesítés: szezon v.';
+    }
     if (cat == 'cull' || raw.contains('selejt')) return 'selejt';
     if (hive.isDemaree || raw.contains('demaree') || raw.contains('szapor')) {
       return 'szaporító';
@@ -628,13 +634,13 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
     if (raw.contains('anyanevel')) return 'anyanevelő';
     if (raw == 'starter') return 'starter';
     if (cat == 'nurse' || raw.contains('dajka')) return 'dajka';
-    if (cat == 'donor' || raw.contains('donor')) return 'donor';
+    if (cat == 'donor' || raw.contains('donor')) return 'tartalék';
     if (cat == 'breeder' ||
         raw.contains('törzs') ||
         raw.contains('torzs') ||
         raw.contains('anyacsalad') ||
         raw == 'anya') {
-      return 'anyanevelő';
+      return 'anya';
     }
     if (cat == 'drone_breeder' || raw == 'apa' || raw.contains('apacsalad')) {
       return 'apa';
@@ -672,7 +678,9 @@ extension _HiveDetailHelpers on _HiveDetailSheetState {
     final String label = _getShortFamilyFunctionWord(hive);
     final Color color = label == 'Hans' || label == 'anyacsere'
         ? Colors.redAccent
-        : (label == 'selejt' || label == 'felszámol'
+        : (label == 'selejt' ||
+                  label == 'felszámol' ||
+                  label.startsWith('egyesítés')
               ? Colors.orangeAccent
               : (label == 'propolisz' || label == 'pollen'
                     ? Colors.amberAccent

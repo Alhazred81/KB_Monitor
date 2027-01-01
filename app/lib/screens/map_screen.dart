@@ -1264,8 +1264,10 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
     if (raw == 'anyacsere' || h.isQueenReplacementActive) {
       return const Icon(Icons.emergency, size: 26, color: Colors.white);
     }
-    if (raw.contains('szezon')) {
-      return const Icon(Icons.timer_off, size: 25, color: Colors.white);
+    if (raw.contains('egyesít') ||
+        raw.contains('egyesit') ||
+        raw.contains('szezon')) {
+      return const Icon(Icons.merge_type_rounded, size: 26, color: Colors.white);
     }
     if (cat == 'cull' || raw.contains('selejt')) {
       return const Icon(Icons.call_merge, size: 26, color: Colors.white);
@@ -2143,6 +2145,31 @@ class _MapAndScannerScreenState extends State<MapAndScannerScreen>
                 ),
                 child: const Center(
                   child: HiveTowerIcon(size: 14, color: Colors.amberAccent),
+                ),
+              ),
+            ),
+          if (h.isSelectedForMigration)
+            Positioned(
+              top: 1,
+              child: Container(
+                width: 24,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0284C7),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.white, width: 1.8),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black54,
+                      blurRadius: 4,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: const Icon(
+                  Icons.local_shipping_rounded,
+                  size: 14,
+                  color: Colors.white,
                 ),
               ),
             ),

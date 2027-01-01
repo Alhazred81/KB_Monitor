@@ -720,6 +720,7 @@ extension HiveRepositoryColony on HiveRepository {
     to.familyFunction = from.familyFunction;
     to.protocol = from.protocol;
     to.isDemaree = from.isDemaree;
+    to.isSelectedForMigration = from.isSelectedForMigration;
     to.temp = from.temp;
     to.humidity = from.humidity;
     to.extTemp = from.extTemp;
@@ -810,6 +811,7 @@ extension HiveRepositoryColony on HiveRepository {
         metadata: {
           'status': canonical.status,
           'family_function': canonical.familyFunction,
+          'selected_for_migration': canonical.isSelectedForMigration,
           if (canonical.protocol != null) 'protocol': canonical.protocol,
         },
       );
@@ -868,6 +870,38 @@ extension HiveRepositoryColony on HiveRepository {
     if (notify) _notifyListeners();
   }
 
+  /// Sets whether [targetHive] is selected for pastoral migration ("Kijelölés vándorlásra")
+  /// and persists/logs the change. Only production (`Termelés`) non-quarantined colonies
+  /// can be marked for migration (auto-assigns `'méz'` if enabled from another role).
+  bool setHiveMigrationSelection(HiveData targetHive, bool selected) {
+    if (!AuthService.instance.canEditHives) return false;
+    final HiveData hive = _canonicalHive(targetHive);
+    if (hive.isQuarantined && selected) return false;
+    final bool effective = !hive.isQuarantined && selected;
+    if (effective && resolveHiveFamilyFunctionGroup(hive) != 'Termelés') {
+      if (hive.isDemaree) {
+        setHiveDemareeMode(hive, false);
+      }
+      hive.familyFunction = 'méz';
+      if (!identical(hive, targetHive)) {
+        targetHive.familyFunction = 'méz';
+      }
+    }
+    hive.isSelectedForMigration = effective;
+    if (!identical(hive, targetHive)) {
+      targetHive.isSelectedForMigration = effective;
+    }
+    updateHive(
+      hive,
+      skipRelapseCheck: true,
+      historyEventType: 'vandorlas_kijeloles',
+      historyDescription: effective
+          ? 'Család kijelölve vándorlásra.'
+          : 'Vándorlási kijelölés visszavonva.',
+    );
+    return true;
+  }
+
   /// Activates the emergency HANS quarantine protocol (American Foulbrood /
   /// "Nyúlós költésrothadás") on [hive].
   ///
@@ -882,6 +916,7 @@ extension HiveRepositoryColony on HiveRepository {
     }
     hive.protocol = 'hans';
     hive.familyFunction = 'Hans';
+    hive.isSelectedForMigration = false;
     hive.status = 'flashing_red';
     hive.feedingMode = 'off';
     hive.isQueuedForRefill = false;

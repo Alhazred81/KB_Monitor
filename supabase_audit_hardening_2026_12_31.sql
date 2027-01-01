@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS public.ntfy_site_channels (
 
 -- Feeding date window, anti-robbing flag, and tower sync timestamp on monitors
 ALTER TABLE public.monitors
+  ADD COLUMN IF NOT EXISTS selected_for_migration BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS feeding_from_date TEXT,
   ADD COLUMN IF NOT EXISTS feeding_until_date TEXT,
   ADD COLUMN IF NOT EXISTS anti_robbing BOOLEAN DEFAULT false,

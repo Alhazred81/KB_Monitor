@@ -14,6 +14,7 @@ import '../services/hive_repository.dart';
 import 'candy_icon.dart';
 import 'help_bubble.dart';
 import 'hive_tower_icon.dart';
+import 'honey_pot_icon.dart';
 import 'queen_replacement_dialog.dart';
 import 'sensor_history_chart_sheet.dart';
 import 'weak_colony_warning_dialog.dart';
@@ -64,6 +65,7 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
   bool? _isFunctionExpanded;
   bool? _isTreatmentExpanded;
   bool? _isHoneyStackExpanded;
+  String? _inlineFunctionGroup;
   bool? _uselessSwitchOn;
   int? _uselessPressCount;
   Timer? _uselessResetTimer;
@@ -175,6 +177,9 @@ class _HiveDetailSheetState extends State<HiveDetailSheet>
       _isFeederExpanded = section == 'feeder' && openNow;
       _isTowerExpanded = section == 'tower' && openNow;
       _isFunctionExpanded = section == 'function' && openNow;
+      if (_isFunctionExpanded == true) {
+        _inlineFunctionGroup = resolveHiveFamilyFunctionGroup(widget.hive);
+      }
       _isTreatmentExpanded = section == 'treatment' && openNow;
     });
   }

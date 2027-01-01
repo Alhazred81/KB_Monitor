@@ -109,15 +109,6 @@ static bool hexToBytes(const String& hex, uint8_t* out, size_t expectedBytes) {
     return true;
 }
 
-static void buildGcmIv(
-    const uint8_t nonce8[RADIO_CRYPTO_NONCE_LEN],
-    const uint8_t senderMac[6],
-    uint8_t iv12[12]
-) {
-    memcpy(iv12, nonce8, RADIO_CRYPTO_NONCE_LEN);
-    memcpy(iv12 + RADIO_CRYPTO_NONCE_LEN, senderMac + 2, 4);
-}
-
 /**
  * @brief Builds the 96-bit AES-GCM IV from the 8-byte nonce and lower 4 bytes of sender MAC.
  */

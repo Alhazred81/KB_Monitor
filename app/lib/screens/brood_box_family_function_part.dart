@@ -40,11 +40,11 @@ class FamilyFunctionScreen extends StatefulWidget {
 
 /// Manages category/sub-function/master-plan selection and applies role changes to [HiveRepository].
 class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
-  String _selectedCategory = 'Gyűjtő';
+  String _selectedCategory = 'Termelés';
   String _selectedSubFunction = 'méz';
   String _selectedPlanType = 'petes_mesterterv';
 
-  bool get _isBreedingCategory => _selectedCategory == 'Tenyész';
+  bool get _isBreedingCategory => _selectedCategory == 'Szaporítás';
 
   /// Initializes the UI selections from the hive's current function, flags, and active protocol.
   @override
@@ -54,72 +54,43 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
   }
 
   /// Maps the [hive]'s stored [familyFunction], quarantine/Demaree/equipment flags,
-  /// and active workflow protocol into the 3-level selector state.
+  /// and active workflow protocol into the 4-group selector state.
   void _syncSelectionFromHive(HiveData hive) {
-    final String raw = hive.familyFunction.trim();
-    final String lower = raw.toLowerCase();
-    final String cat = normalizeHiveFamilyFunctionCategory(raw);
+    _selectedCategory = resolveHiveFamilyFunctionGroup(hive);
+    _selectedSubFunction = resolveHiveSubFunctionId(hive);
 
-    if (hive.isQuarantined || cat == 'hans') {
-      _selectedCategory = 'Felszámol';
-      _selectedSubFunction = 'Hans';
-      _selectedPlanType = 'grumpy_cat';
-    } else if (lower == 'anyacsere' || hive.isQueenReplacementActive) {
-      _selectedCategory = 'Felszámol';
-      _selectedSubFunction = 'anyacsere';
-      _selectedPlanType = 'anyacsere_folyamat';
-    } else if (lower.contains('szezon')) {
-      _selectedCategory = 'Felszámol';
-      _selectedSubFunction = 'szezon végén';
-      _selectedPlanType = 'oxalsav_egyszeri';
-    } else if (cat == 'cull') {
-      _selectedCategory = 'Felszámol';
-      _selectedSubFunction = 'selejt';
-      _selectedPlanType = 'felerosites_mesterterv';
-    } else if (hive.isDemaree || lower.contains('szapor')) {
-      _selectedCategory = 'Tenyész';
-      _selectedSubFunction = 'szaporitas_demaree';
-      _selectedPlanType = 'demaree_szaporitas';
-    } else if (lower == 'starter') {
-      _selectedCategory = 'Tenyész';
-      _selectedSubFunction = 'starter';
-      _selectedPlanType = 'alcas_mesterterv';
-    } else if (cat == 'nurse') {
-      _selectedCategory = 'Tenyész';
-      _selectedSubFunction = 'dajka';
-      _selectedPlanType = 'alcas_mesterterv';
-    } else if (cat == 'donor') {
-      _selectedCategory = 'Tenyész';
-      _selectedSubFunction = 'donor';
-      _selectedPlanType = 'petes_mesterterv';
-    } else if (cat == 'breeder') {
-      _selectedCategory = 'Tenyész';
-      _selectedSubFunction = 'törzscsalád';
-      _selectedPlanType = 'oxalsav_sorozat';
-    } else if (cat == 'drone_breeder') {
-      _selectedCategory = 'Tenyész';
-      _selectedSubFunction = 'apa';
-      _selectedPlanType = 'hereskeret';
-    } else if (cat == 'reserve') {
-      _selectedCategory = 'Tenyész';
-      _selectedSubFunction = 'tartalék';
-      _selectedPlanType = 'petes_mesterterv';
-    } else if (cat == 'propolis' || hive.hasPropolisGrid) {
-      _selectedCategory = 'Gyűjtő';
-      _selectedSubFunction = 'propolisz';
-      _selectedPlanType = 'hereskeret';
-    } else if (cat == 'pollen' || hive.hasActivePollenTrap) {
-      _selectedCategory = 'Gyűjtő';
-      _selectedSubFunction = 'pollen';
-      _selectedPlanType = 'alcas_mesterterv';
-    } else if (lower.contains('méhméreg') || lower.contains('mehmereg')) {
-      _selectedCategory = 'Gyűjtő';
-      _selectedSubFunction = 'méhméreg';
-      _selectedPlanType = 'grumpy_cat';
-    } else {
-      _selectedCategory = 'Gyűjtő';
-      _selectedSubFunction = 'méz';
-      _selectedPlanType = 'petes_mesterterv';
+    switch (_selectedSubFunction) {
+      case 'Hans':
+      case 'méhméreg':
+        _selectedPlanType = 'grumpy_cat';
+        break;
+      case 'anyacsere':
+        _selectedPlanType = 'anyacsere_folyamat';
+        break;
+      case 'egyesites_szezon_vegen':
+        _selectedPlanType = 'oxalsav_egyszeri';
+        break;
+      case 'egyesites_most':
+      case 'selejt':
+        _selectedPlanType = 'felerosites_mesterterv';
+        break;
+      case 'starter':
+      case 'dajka':
+      case 'pollen':
+        _selectedPlanType = 'alcas_mesterterv';
+        break;
+      case 'anya':
+        _selectedPlanType = 'oxalsav_sorozat';
+        break;
+      case 'apa':
+      case 'propolisz':
+        _selectedPlanType = 'hereskeret';
+        break;
+      case 'tartalék':
+      case 'méz':
+      default:
+        _selectedPlanType = 'petes_mesterterv';
+        break;
     }
 
     if (hive.protocol != null && hive.protocol!.trim().isNotEmpty) {
@@ -132,9 +103,10 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     }
   }
 
-  /// Returns the grid items (ID, label, icon, default master plan) for the active category.
+  /// Returns the grid items (ID, label, icon, default master plan) for the active category
+  /// (`Termelés`, `Szaporítás`, `Tartalék`, `Megszüntet`).
   List<Map<String, dynamic>> _getSubFunctions() {
-    if (_selectedCategory == 'Gyűjtő') {
+    if (_selectedCategory == 'Termelés') {
       return [
         {
           'id': 'méz',
@@ -144,7 +116,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
         },
         {
           'id': 'pollen',
-          'label': 'Pollen',
+          'label': 'Virágpor',
           'icon': Icons.spa,
           'plan': 'alcas_mesterterv',
         },
@@ -161,7 +133,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
           'plan': 'grumpy_cat',
         },
       ];
-    } else if (_selectedCategory == 'Tenyész') {
+    } else if (_selectedCategory == 'Szaporítás') {
       return [
         {
           'id': 'dajka',
@@ -170,33 +142,24 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
           'plan': 'alcas_mesterterv',
         },
         {
-          'id': 'donor',
-          'label': 'Donor',
-          'icon': Icons.group,
-          'plan': 'petes_mesterterv',
-        },
-        {
           'id': 'starter',
           'label': 'Starter',
           'icon': Icons.bolt,
           'plan': 'alcas_mesterterv',
         },
         {
-          'id': 'törzscsalád',
-          'label': 'Törzscsalád',
+          'id': 'anya',
+          'label': 'Anya',
           'icon': Icons.workspace_premium,
           'plan': 'oxalsav_sorozat',
         },
         {'id': 'apa', 'label': 'Apa', 'icon': Icons.male, 'plan': 'hereskeret'},
-        {
-          'id': 'szaporitas_demaree',
-          'label': 'Szaporítás\n(Demaree)',
-          'icon': Icons.call_split,
-          'plan': 'demaree_szaporitas',
-        },
+      ];
+    } else if (_selectedCategory == 'Tartalék') {
+      return [
         {
           'id': 'tartalék',
-          'label': 'Tartalék / Raj',
+          'label': 'Tartalék',
           'icon': Icons.shield_outlined,
           'plan': 'petes_mesterterv',
         },
@@ -205,7 +168,7 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
       return [
         {
           'id': 'selejt',
-          'label': 'Selejt család',
+          'label': 'Selejt',
           'icon': Icons.call_merge,
           'plan': 'felerosites_mesterterv',
         },
@@ -216,9 +179,15 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
           'plan': 'anyacsere_folyamat',
         },
         {
-          'id': 'szezon végén',
-          'label': 'Szezon végén',
-          'icon': Icons.timer_off,
+          'id': 'egyesites_most',
+          'label': 'Egyesítés:\nmost',
+          'icon': Icons.merge_type_rounded,
+          'plan': 'felerosites_mesterterv',
+        },
+        {
+          'id': 'egyesites_szezon_vegen',
+          'label': 'Egyesítés:\nszezon végén',
+          'icon': Icons.event_available,
           'plan': 'oxalsav_egyszeri',
         },
         {
@@ -286,6 +255,11 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
       _selectedPlanType = item['plan'];
     });
 
+    const Set<String> productionIds = {'méz', 'pollen', 'propolisz', 'méhméreg'};
+    if (!productionIds.contains(item['id'])) {
+      widget.hive.isSelectedForMigration = false;
+    }
+
     if (item['id'] == 'anyacsere') {
       widget.hive.queenReplacementState = 'needs_replacement';
       widget.repository.setHiveWorkflowStep(
@@ -307,6 +281,11 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     } else {
       if (item['id'] == 'szaporitas_demaree') {
         widget.repository.setHiveDemareeMode(widget.hive, true);
+      } else if (widget.hive.isDemaree) {
+        widget.repository.setHiveDemareeMode(widget.hive, false);
+      }
+      if (widget.hive.queenReplacementState == 'needs_replacement') {
+        widget.hive.queenReplacementState = null;
       }
       widget.hive.familyFunction = _selectedSubFunction;
       widget.repository.updateHive(
@@ -408,9 +387,34 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     }
   }
 
-  /// Builds the 3-step colony function & master-plan selector UI.
+  /// Toggles pastoral migration selection ("Kijelölés vándorlásra") with quarantine safety check.
+  void _toggleMigrationSwitch(bool nextValue) {
+    if (widget.hive.isQuarantined) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            '⚠️ Karantén zárlat alatt álló kaptár nem jelölhető ki vándorlásra!',
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+    final bool ok = widget.repository.setHiveMigrationSelection(
+      widget.hive,
+      nextValue,
+    );
+    if (ok) {
+      setState(() {});
+    }
+  }
+
+  /// Builds the 4-group boxing-glove-friendly colony function, migration switch & master-plan selector UI.
   @override
   Widget build(BuildContext context) {
+    final subItems = _getSubFunctions();
+    final bool migOn = widget.hive.isSelectedForMigration;
+
     return Scaffold(
       backgroundColor: const Color(0xFF0F172A),
       appBar: AppBar(
@@ -422,15 +426,16 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
         ),
       ),
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // Live colony and tower state summary banner with conflict highlights.
               _buildLiveColonyAndTowerStateBanner(),
-              const SizedBox(height: 12),
-              // Step 1: High-level category buttons (Collector, Breeding, Decommission).
+              const SizedBox(height: 16),
+
+              // Step 1: Fixed 2x2 category grid (never jumps vertically!).
               const Text(
                 '1. Válassz kategóriát:',
                 style: TextStyle(
@@ -444,12 +449,12 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                 children: [
                   Expanded(
                     child: _buildCategoryButton(
-                      label: 'Gyűjtő',
+                      label: 'Termelés',
                       icon: Icons.opacity,
-                      isSelected: _selectedCategory == 'Gyűjtő',
+                      isSelected: _selectedCategory == 'Termelés',
                       onTap: () {
                         setState(() {
-                          _selectedCategory = 'Gyűjtő';
+                          _selectedCategory = 'Termelés';
                           final fnCat = normalizeHiveFamilyFunctionCategory(
                             widget.hive.familyFunction,
                           );
@@ -461,6 +466,11 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                               widget.hive.hasActivePollenTrap) {
                             _selectedSubFunction = 'pollen';
                             _selectedPlanType = 'alcas_mesterterv';
+                          } else if (widget.hive.familyFunction
+                              .toLowerCase()
+                              .contains('méhméreg')) {
+                            _selectedSubFunction = 'méhméreg';
+                            _selectedPlanType = 'grumpy_cat';
                           } else {
                             _selectedSubFunction = 'méz';
                             _selectedPlanType = 'petes_mesterterv';
@@ -472,30 +482,22 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: _buildCategoryButton(
-                      label: 'Tenyész',
+                      label: 'Szaporítás',
                       icon: Icons.workspace_premium,
-                      isSelected: _selectedCategory == 'Tenyész',
+                      isSelected: _selectedCategory == 'Szaporítás',
                       onTap: () {
                         setState(() {
-                          _selectedCategory = 'Tenyész';
-                          final fnCat = normalizeHiveFamilyFunctionCategory(
-                            widget.hive.familyFunction,
-                          );
-                          if (widget.hive.isDemaree) {
-                            _selectedSubFunction = 'szaporitas_demaree';
-                            _selectedPlanType = 'demaree_szaporitas';
-                          } else if (fnCat == 'donor') {
-                            _selectedSubFunction = 'donor';
-                            _selectedPlanType = 'petes_mesterterv';
-                          } else if (fnCat == 'breeder') {
-                            _selectedSubFunction = 'törzscsalád';
+                          _selectedCategory = 'Szaporítás';
+                          final curId = resolveHiveSubFunctionId(widget.hive);
+                          if (curId == 'starter') {
+                            _selectedSubFunction = 'starter';
+                            _selectedPlanType = 'alcas_mesterterv';
+                          } else if (curId == 'anya') {
+                            _selectedSubFunction = 'anya';
                             _selectedPlanType = 'oxalsav_sorozat';
-                          } else if (fnCat == 'drone_breeder') {
+                          } else if (curId == 'apa') {
                             _selectedSubFunction = 'apa';
                             _selectedPlanType = 'hereskeret';
-                          } else if (fnCat == 'reserve') {
-                            _selectedSubFunction = 'tartalék';
-                            _selectedPlanType = 'petes_mesterterv';
                           } else {
                             _selectedSubFunction = 'dajka';
                             _selectedPlanType = 'alcas_mesterterv';
@@ -504,24 +506,57 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                       },
                     ),
                   ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildCategoryButton(
+                      label: 'Tartalék',
+                      icon: Icons.shield_outlined,
+                      isSelected: _selectedCategory == 'Tartalék',
+                      onTap: () {
+                        // "Tartalék" is standalone — tapping the category directly applies it!
+                        setState(() {
+                          _selectedCategory = 'Tartalék';
+                          _selectedSubFunction = 'tartalék';
+                          _selectedPlanType = 'petes_mesterterv';
+                        });
+                        _onSubFunctionSelected({
+                          'id': 'tartalék',
+                          'label': 'Tartalék',
+                          'icon': Icons.shield_outlined,
+                          'plan': 'petes_mesterterv',
+                        });
+                      },
+                    ),
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: _buildCategoryButton(
-                      label: 'Felszámol',
+                      label: 'Megszüntet',
                       icon: Icons.cancel_outlined,
-                      isSelected: _selectedCategory == 'Felszámol',
+                      isSelected: _selectedCategory == 'Megszüntet',
                       onTap: () {
                         setState(() {
-                          _selectedCategory = 'Felszámol';
+                          _selectedCategory = 'Megszüntet';
+                          final curId = resolveHiveSubFunctionId(widget.hive);
                           if (widget.hive.isQuarantined) {
                             _selectedSubFunction = 'Hans';
                             _selectedPlanType = 'grumpy_cat';
                           } else if (widget.hive.isQueenReplacementActive) {
                             _selectedSubFunction = 'anyacsere';
                             _selectedPlanType = 'anyacsere_folyamat';
-                          } else {
-                            _selectedSubFunction = 'szezon végén';
+                          } else if (curId == 'egyesites_most') {
+                            _selectedSubFunction = 'egyesites_most';
+                            _selectedPlanType = 'felerosites_mesterterv';
+                          } else if (curId == 'egyesites_szezon_vegen') {
+                            _selectedSubFunction = 'egyesites_szezon_vegen';
                             _selectedPlanType = 'oxalsav_egyszeri';
+                          } else {
+                            _selectedSubFunction = 'selejt';
+                            _selectedPlanType = 'felerosites_mesterterv';
                           }
                         });
                       },
@@ -529,50 +564,82 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
 
-              // Step 2: 2-column grid of detailed sub-functions for the active category.
-              const Text(
-                '2. Válassz részletes funkciót:',
-                style: TextStyle(
-                  color: Colors.white70,
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
+              // Step 2: Sub-functions (standalone for Tartalék; 2-col grid for others + Vándorlás button inside Termelés).
+              if (_selectedCategory == 'Tartalék') ...[
+                SizedBox(
+                  width: double.infinity,
+                  height: 64,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.amber,
+                      foregroundColor: Colors.black,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                    ),
+                    onPressed: () => _onSubFunctionSelected({
+                      'id': 'tartalék',
+                      'label': 'Tartalék',
+                      'icon': Icons.shield_outlined,
+                      'plan': 'petes_mesterterv',
+                    }),
+                    icon: const Icon(Icons.check_circle_rounded, size: 26),
+                    label: const Text(
+                      'Tartalék funkció rögzítése',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-
-              Expanded(
-                child: GridView.builder(
+              ] else ...[
+                const Text(
+                  '2. Válassz részletes funkciót:',
+                  style: TextStyle(
+                    color: Colors.white70,
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 2,
-                    crossAxisSpacing: 16,
-                    mainAxisSpacing: 16,
-                    childAspectRatio: 1.2,
+                    crossAxisSpacing: 14,
+                    mainAxisSpacing: 14,
+                    childAspectRatio: 1.45,
                   ),
-                  itemCount: _getSubFunctions().length,
+                  itemCount: subItems.length,
                   itemBuilder: (context, index) {
-                    final item = _getSubFunctions()[index];
-                    final isSelected =
+                    final item = subItems[index];
+                    final bool isHans = item['id'] == 'Hans';
+                    final bool isSelected =
                         _selectedSubFunction == item['id'] ||
-                        (item['id'] == 'törzscsalád' &&
-                            _selectedSubFunction == 'anya');
+                        (item['id'] == 'anya' &&
+                            _selectedSubFunction == 'törzscsalád');
                     return ElevatedButton(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: isSelected
-                            ? Colors.amber
+                            ? (isHans ? Colors.redAccent : Colors.amber)
                             : const Color(0xFF1E293B),
                         foregroundColor: isSelected
-                            ? Colors.black
-                            : Colors.amberAccent,
+                            ? (isHans ? Colors.white : Colors.black)
+                            : (isHans ? Colors.redAccent : Colors.amberAccent),
                         side: BorderSide(
                           color: isSelected
-                              ? Colors.amberAccent
-                              : Colors.white24,
-                          width: isSelected ? 2 : 1,
+                              ? (isHans ? Colors.redAccent : Colors.amberAccent)
+                              : (isHans
+                                    ? Colors.redAccent.withAlpha(160)
+                                    : Colors.white24),
+                          width: isSelected ? 2.2 : 1.2,
                         ),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(24),
+                          borderRadius: BorderRadius.circular(22),
                         ),
                         elevation: 4,
                       ),
@@ -582,26 +649,30 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                         children: [
                           item['id'] == 'méz'
                               ? HoneyPotIcon(
-                                  size: 42,
+                                  size: 38,
                                   color: isSelected
                                       ? Colors.black
                                       : Colors.amberAccent,
                                 )
                               : Icon(
                                   item['icon'],
-                                  size: 42,
+                                  size: 38,
                                   color: isSelected
-                                      ? Colors.black
-                                      : Colors.amberAccent,
+                                      ? (isHans ? Colors.white : Colors.black)
+                                      : (isHans
+                                            ? Colors.redAccent
+                                            : Colors.amberAccent),
                                 ),
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 8),
                           Text(
                             item['label'],
                             textAlign: TextAlign.center,
                             style: TextStyle(
-                              fontSize: 16,
+                              fontSize: 15,
                               fontWeight: FontWeight.bold,
-                              color: isSelected ? Colors.black : Colors.white,
+                              color: isSelected
+                                  ? (isHans ? Colors.white : Colors.black)
+                                  : Colors.white,
                             ),
                           ),
                         ],
@@ -609,10 +680,54 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                     );
                   },
                 ),
-              ),
+                // Dedicated glove-friendly Vándorlás toggle button inside Termelés (zero top-menu jumping!).
+                if (_selectedCategory == 'Termelés') ...[
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 62,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: migOn
+                            ? Colors.lightBlueAccent
+                            : const Color(0xFF1E293B),
+                        foregroundColor: migOn ? Colors.black : Colors.white,
+                        side: BorderSide(
+                          color: migOn
+                              ? Colors.lightBlueAccent
+                              : Colors.lightBlueAccent.withAlpha(150),
+                          width: migOn ? 2.4 : 1.4,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        elevation: migOn ? 4 : 2,
+                      ),
+                      onPressed: () => _toggleMigrationSwitch(!migOn),
+                      icon: Icon(
+                        migOn
+                            ? Icons.check_circle_rounded
+                            : Icons.local_shipping_outlined,
+                        size: 26,
+                        color: migOn ? Colors.black : Colors.lightBlueAccent,
+                      ),
+                      label: Text(
+                        migOn
+                            ? 'Vándorlásra kijelölve (BE)'
+                            : 'Vándorlás kijelölése',
+                        style: TextStyle(
+                          color: migOn ? Colors.black : Colors.white,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
               const SizedBox(height: 16),
 
-              // Step 3 (Breeding only): Horizontal master-plan template picker and launch button.
+              // Step 3 (Szaporítás only): Horizontal master-plan template picker and launch button.
               if (_isBreedingCategory) ...[
                 _buildPlanSelector(),
                 const SizedBox(height: 12),
@@ -646,13 +761,19 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                           widget.hive,
                           true,
                         );
+                      } else if (widget.hive.isDemaree) {
+                        widget.repository.setHiveDemareeMode(
+                          widget.hive,
+                          false,
+                        );
                       }
+                      widget.hive.isSelectedForMigration = false;
                       widget.hive.familyFunction = _selectedSubFunction;
                       widget.repository.updateHive(
                         widget.hive,
                         historyEventType: 'funkcio_valtozas',
                         historyDescription:
-                            'Tenyész funkció rögzítve: $_selectedSubFunction.',
+                            'Szaporítás funkció rögzítve: $_selectedSubFunction.',
                       );
                       widget.repository.schedulePlanForHive(
                         widget.hive.id,
@@ -836,6 +957,12 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
                       : Colors.lightBlueAccent,
                   warning: feederConflict,
                 ),
+              if (hive.isSelectedForMigration)
+                chip(
+                  icon: Icons.local_shipping_rounded,
+                  text: 'Vándorlásra kijelölve',
+                  color: Colors.lightBlueAccent,
+                ),
               if (hive.isDemaree)
                 chip(
                   icon: Icons.call_split,
@@ -972,7 +1099,8 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
     );
   }
 
-  /// Builds a top-level category selector button (`Gyűjtő`, `Tenyész`, `Felszámol`).
+  /// Builds a boxing-glove-friendly top-level category selector button
+  /// (`Termelés`, `Szaporítás`, `Tartalék`, `Megszüntet`).
   Widget _buildCategoryButton({
     required String label,
     required IconData icon,
@@ -983,30 +1111,35 @@ class _FamilyFunctionScreenState extends State<FamilyFunctionScreen> {
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 16),
+        constraints: const BoxConstraints(minHeight: 58),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
         decoration: BoxDecoration(
           color: isSelected ? Colors.teal.shade700 : const Color(0xFF1E293B),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: isSelected ? Colors.tealAccent : Colors.white24,
-            width: isSelected ? 2 : 1,
+            width: isSelected ? 2.2 : 1.2,
           ),
         ),
-        child: Column(
+        child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
               icon,
               color: isSelected ? Colors.white : Colors.tealAccent,
-              size: 26,
+              size: 24,
             ),
-            const SizedBox(height: 6),
-            Text(
-              label,
-              style: TextStyle(
-                color: isSelected ? Colors.white : Colors.white70,
-                fontWeight: FontWeight.bold,
-                fontSize: 14,
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: isSelected ? Colors.white : Colors.white70,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                ),
               ),
             ),
           ],

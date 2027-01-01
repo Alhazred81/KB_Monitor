@@ -26,6 +26,10 @@
 #define BOSS_BLE_MANUFACTURER_ID   0xBEE5
 // Stolen hive distress / SOS beacon Manufacturer ID (0xBEE6 -> LE: 0xE6, 0xBE)
 #define STOLEN_BLE_MANUFACTURER_ID 0xBEE6
+// Authorized-presence hive movement BLE ping Manufacturer ID (0xBEE7 -> LE: 0xE7, 0xBE)
+// Emitted only when an authorized 0xBEE5 phone was just verified nearby so the phone app
+// can scream immediately if a non-migrating hive is lifted during pastoral loading.
+#define MOTION_BLE_MANUFACTURER_ID 0xBEE7
 // Maximum number of authorized phone keys stored in the local BLE keyring
 #define MAX_AUTH_BLE_KEYS          12
 
@@ -243,4 +247,23 @@ bool scanForAuthorizedBlePhone(
     uint32_t scanDurationMs = 2600,
     int8_t minRssi = -75,
     String* outMatchedWho = nullptr
+);
+
+/**
+ * @brief Emits a short (~380 ms) non-connectable 0xBEE7 BLE advertisement burst
+ *        reporting that this monitor was physically moved while an authorized
+ *        beekeeper phone was verified nearby.
+ *
+ * Allows the mobile app to sound an immediate wrong-hive siren if at least one
+ * hive is selected for pastoral migration and a non-selected ("stay here") hive
+ * is lifted by mistake.
+ *
+ * @param tiltDeg Peak measured tilt angle in degrees.
+ * @param eventSeq Monotonic 16-bit sequence counter for client-side deduplication.
+ * @param burstMs Advertisement burst duration in milliseconds (default 380 ms).
+ */
+void broadcastAuthorizedMotionPingBle(
+    float tiltDeg,
+    uint16_t eventSeq,
+    uint32_t burstMs = 380
 );

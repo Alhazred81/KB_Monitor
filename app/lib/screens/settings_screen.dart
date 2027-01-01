@@ -269,6 +269,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Simulates a BLE `0xBEE7` movement signal from a hive that is NOT marked for
+  /// pastoral migration while at least one other hive IS marked for migration.
+  void _simulateWrongMigrationMoveAlarm() {
+    final hives = widget.repository.hives;
+    if (hives.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nincs kaptár a teszteléshez.')),
+      );
+      return;
+    }
+    if (!widget.repository.hasAnyHiveSelectedForMigration) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Előbb jelölj ki legalább 1 termelő kaptárt vándorlásra, majd válassz egy NEM kijelölt kaptárt!',
+          ),
+          backgroundColor: Colors.orange.shade800,
+        ),
+      );
+      return;
+    }
+    var target = hives.firstWhere(
+      (h) => h.id == _selectedTestHiveId,
+      orElse: () => hives.first,
+    );
+    if (target.isSelectedForMigration) {
+      final nonSelected = hives
+          .where((h) => !h.isSelectedForMigration)
+          .toList();
+      if (nonSelected.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(
+              'Minden kaptár ki van jelölve vándorlásra — nincs helyben maradó kaptár a teszthez!',
+            ),
+            backgroundColor: Colors.orange.shade800,
+          ),
+        );
+        return;
+      }
+      target = nonSelected.first;
+    }
+
+    final bool triggered = widget.repository.handleDetectedHiveMovement(
+      hiveMacOrId: target.id,
+      tiltDeg: 22.5,
+      source: 'BLE monitor (TESZT)',
+      isTest: true,
+    );
+    if (triggered && mounted) {
+      Navigator.of(context).pop();
+    }
+  }
+
   /// Simulates theft/tamper alarms across syrup pumps, waterer, and weather station.
   void _simulateDeviceTheftAlarms() {
     for (final p in widget.repository.allSyrupPumps) {
@@ -864,6 +918,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                               label: const Text(
                                 'Lopásriasztás szimulálása (P5 + villogás)',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.lightBlueAccent,
+                                side: const BorderSide(
+                                  color: Colors.lightBlueAccent,
+                                ),
+                                minimumSize: const Size(double.infinity, 44),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed: _simulateWrongMigrationMoveAlarm,
+                              icon: const Icon(
+                                Icons.local_shipping_outlined,
+                                size: 19,
+                              ),
+                              label: const Text(
+                                'Vándorlási téves mozdítás teszt (BLE sziréna)',
                                 style: TextStyle(fontWeight: FontWeight.bold),
                               ),
                             ),
